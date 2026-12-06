@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="peers-status" content="On track for March 14; waiting on a pricing page call before content lock.">
+  <title>Website Relaunch</title>
+  <link rel="stylesheet" href="_peers/kit.css">
+  <script src="_peers/peers.js"></script>
+  <script src="_peers/kit.js"></script>
+</head>
+<body>
+  <main class="pk-space">
+    <div class="pk-eyebrow">Projects · Owner: Sam</div>
+    <h1 class="pk-title">Relaunch on March 14</h1>
+    <p class="pk-lead">Relaunching the company site on March 14 with a clearer story, 0.8s mobile loads on staging, and a three-field contact form.</p>
+
+    <section class="pk-stats" aria-label="Key numbers">
+      <div class="pk-stat">
+        <div class="pk-k">Go live</div>
+        <div class="pk-v">Mar 14</div>
+        <div class="pk-d">Content lock Mar 6</div>
+      </div>
+      <div class="pk-stat">
+        <div class="pk-k">Pages approved</div>
+        <div class="pk-v">2 <small>of 5</small></div>
+        <div class="pk-d pk-warn">1 blocked on legal</div>
+      </div>
+      <div class="pk-stat">
+        <div class="pk-k">Open tasks</div>
+        <div class="pk-v" id="open-count">3 <small>of 5</small></div>
+        <div class="pk-d pk-up">2 closed before lock</div>
+      </div>
+      <div class="pk-stat">
+        <div class="pk-k">Mobile load</div>
+        <div class="pk-v">0.8s</div>
+        <div class="pk-d pk-up">Under 1.0s goal</div>
+      </div>
+    </section>
+
+    <div class="pk-grid">
+      <div class="pk-col">
+        <section class="pk-card pk-urgent" data-card="decision" data-from="Projects/Website Relaunch/Launch plan.md#Open decision;Projects/Website Relaunch/Content inventory.md">
+          <div class="pk-card-h">
+            <h2>Pricing page decision</h2>
+            <button type="button" class="pk-from">from Launch plan</button>
+          </div>
+          <p class="pk-q">Launch March 14 without the enterprise pricing tier, or hold until March 17?</p>
+          <p>Legal sign-off on enterprise tier wording is expected by March 9, three days after content lock.</p>
+          <div class="pk-btns">
+            <button type="button" class="pk-btn pk-primary" data-ask="Launch March 14 without the enterprise pricing tier and add it after legal sign-off. Update Launch plan.md and Decisions.md.">Launch without enterprise tier</button>
+            <button type="button" class="pk-btn" data-ask="Hold the website launch until March 17 so the enterprise pricing tier ships with legal sign-off. Update Launch plan.md and Decisions.md.">Hold until March 17</button>
+          </div>
+        </section>
+
+        <section class="pk-card" data-card="timeline" data-from="Projects/Website Relaunch/Launch plan.md#Milestones">
+          <div class="pk-card-h">
+            <h2>Timeline</h2>
+            <button type="button" class="pk-from">from Launch plan</button>
+          </div>
+          <div class="pk-timeline" style="--done: 25%">
+            <div class="pk-ms pk-done">
+              <span class="pk-pt">✓</span>
+              <span class="pk-when">Nov 22</span>
+              <div class="pk-t">Story &amp; nav</div>
+            </div>
+            <div class="pk-ms pk-now">
+              <span class="pk-pt"></span>
+              <span class="pk-when">Mar 6</span>
+              <div class="pk-t">Content lock</div>
+            </div>
+            <div class="pk-ms">
+              <span class="pk-pt"></span>
+              <span class="pk-when">Mar 11</span>
+              <div class="pk-t">Mobile QA</div>
+            </div>
+            <div class="pk-ms">
+              <span class="pk-pt"></span>
+              <span class="pk-when">Mar 14</span>
+              <div class="pk-t">Go live</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="pk-card" data-card="next-actions" data-from="Projects/Website Relaunch/Launch plan.md#Before we launch">
+          <div class="pk-card-h">
+            <h2>Next actions</h2>
+            <button type="button" class="pk-from">from Launch plan</button>
+          </div>
+          <div class="pk-list" id="open-tasks">
+            <div class="pk-li">
+              <span class="pk-due" aria-hidden="true"></span>
+              <div class="pk-t">Finish mobile QA<small>Maya</small></div>
+              <span class="pk-when">Mar 11</span>
+            </div>
+            <div class="pk-li">
+              <span class="pk-due" aria-hidden="true"></span>
+              <div class="pk-t">Redirect old blog URLs<small>140 URLs with inbound links</small></div>
+              <span class="pk-when">Mar 13</span>
+            </div>
+            <div class="pk-li">
+              <span class="pk-due" aria-hidden="true"></span>
+              <div class="pk-t">Set up analytics goals<small>Before launch</small></div>
+              <span class="pk-when">Mar 13</span>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="pk-col">
+        <section class="pk-card" data-card="closed-week" data-from="Projects/Website Relaunch/Launch plan.md#Closed this week">
+          <div class="pk-card-h">
+            <h2>Closed this week</h2>
+            <button type="button" class="pk-from">from Launch plan</button>
+          </div>
+          <div class="pk-list">
+            <div class="pk-li">
+              <span class="pk-ok" aria-hidden="true">✓</span>
+              <div class="pk-t">Approve the homepage story<small>Sam</small></div>
+              <span class="pk-when">Nov 21</span>
+            </div>
+            <div class="pk-li">
+              <span class="pk-ok" aria-hidden="true">✓</span>
+              <div class="pk-t">Confirm the navigation<small>Sam</small></div>
+              <span class="pk-when">Nov 22</span>
+            </div>
+            <div class="pk-li">
+              <span class="pk-ok" aria-hidden="true">✓</span>
+              <div class="pk-t">Trim Contact page to 3 fields<small>Maya</small></div>
+              <span class="pk-when">Nov 23</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="pk-card" data-card="decisions" data-from="Projects/Website Relaunch/Decisions.md">
+          <div class="pk-card-h">
+            <h2>Decisions</h2>
+            <button type="button" class="pk-from">from Decisions</button>
+          </div>
+          <div class="pk-list">
+            <div class="pk-li">
+              <div class="pk-t">Static site generator<small>Host on existing CDN for speed</small></div>
+              <span class="pk-when">Oct 21</span>
+            </div>
+            <div class="pk-li">
+              <div class="pk-t">One contact form<small>Sales and support share a topic picker</small></div>
+              <span class="pk-when">Oct 28</span>
+            </div>
+            <div class="pk-li">
+              <div class="pk-t">Keep top 20 blog posts<small>Redirect 140 older URLs</small></div>
+              <span class="pk-when">Nov 22</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="pk-card" data-card="what-changed" data-from="Projects/Website Relaunch/Launch plan.md#Recent changes;Projects/Website Relaunch/Content inventory.md">
+          <div class="pk-card-h">
+            <h2>What changed</h2>
+            <button type="button" class="pk-from">from Launch plan, Content inventory</button>
+          </div>
+          <div class="pk-list">
+            <div class="pk-li">
+              <div class="pk-t">Staging mobile load hit 0.8s<small>Beats the 1.0s target</small></div>
+              <span class="pk-pill">Faster</span>
+            </div>
+            <div class="pk-li">
+              <div class="pk-t">Pricing page marked Blocked<small>Waiting on legal review</small></div>
+              <span class="pk-pill">Blocked</span>
+            </div>
+            <div class="pk-li">
+              <div class="pk-t">140 blog URLs mapped for redirects<small>Preserves inbound search links</small></div>
+              <span class="pk-pill">Note</span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <footer class="pk-sources">
+      <span>Built from</span>
+      <span class="pk-pill">Launch plan</span>
+      <span class="pk-pill">Content inventory</span>
+      <span class="pk-pill">Decisions</span>
+      <span class="pk-pill">Overview</span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      if (!window.peers || typeof window.peers.tasks !== "function") return;
+      window.peers.tasks("Projects/Website Relaunch").then(function (tasks) {
+        if (!Array.isArray(tasks) || !tasks.length) return;
+        var open = tasks.filter(function (t) { return !t.done; });
+        var countEl = document.getElementById("open-count");
+        if (countEl) {
+          countEl.textContent = String(open.length) + " ";
+          var small = document.createElement("small");
+          small.textContent = "of " + String(tasks.length);
+          countEl.appendChild(small);
+        }
+        var list = document.getElementById("open-tasks");
+        if (!list || !open.length) return;
+        list.textContent = "";
+        open.forEach(function (t) {
+          var row = document.createElement("div");
+          row.className = "pk-li";
+          var dot = document.createElement("span");
+          dot.className = "pk-due";
+          dot.setAttribute("aria-hidden", "true");
+          var body = document.createElement("div");
+          body.className = "pk-t";
+          body.textContent = t.title;
+          if (t.section) {
+            var sub = document.createElement("small");
+            sub.textContent = t.section;
+            body.appendChild(sub);
+          }
+          row.appendChild(dot);
+          row.appendChild(body);
+          list.appendChild(row);
+        });
+      }).catch(function () { /* keep static fallback */ });
+    })();
+  </script>
+</body>
+</html>

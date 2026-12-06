@@ -61,6 +61,10 @@
       "maxLength": 200,
       "pattern": "^(?!/)(?!.*(^|/)\\.)(?!.*\\\\)[^\\u0000-\\u001f]*\\.(ts|mts|js|mjs|cjs|py)$",
       "description": "A Node (.ts, .js) or Python (.py) file in the app folder that serves HTTP on $PORT. Peers runs it on demand in a sandbox once the owner allows it; the app's pages call it under `_api/`."
+    },
+    "space": {
+      "type": "boolean",
+      "description": "Whether this app folder is its agent's space."
     }
   }
 }

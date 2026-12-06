@@ -49,6 +49,37 @@ test("a schedule fires once per slot, a missed slot once, into one conversation 
   }
 });
 
+test("a schedule with fresh_thread starts a new unread conversation each run (#2)", async () => {
+  const fx = await makeVault({ start: "2026-11-06T07:00:00.000Z" });
+  try {
+    const bot = botFor(fx.app, "Projects/Alpha");
+    fx.app.updateSettings({ tz: "UTC" });
+    assert.throws(
+      () => fx.app.updateBot(bot, { triggers: [{ id: "bad", kind: "schedule", every: "day", prompt: "p", fresh_thread: "yes" as never }] }),
+      /invalid fresh_thread/,
+    );
+    fx.app.updateBot(bot, { triggers: [{ id: "weekly", kind: "schedule", every: "day", at: "08:00", fresh_thread: true, prompt: "Weekly review", enabled: true }] });
+    assert.equal(await fx.app.tick(), 0, "does not fire for a past slot");
+    fx.clock.advance!(60 * 60_000 + 1000); // 08:00:01
+    assert.equal(await fx.app.tick(), 1);
+    await fx.settle();
+    fx.clock.advance!(24 * 60 * 60_000); // next day 08:00:01
+    assert.equal(await fx.app.tick(), 1);
+    await fx.settle();
+    const threads = fx.app.conversations.list(bot);
+    assert.equal(threads.length, 2, "each run gets its own conversation");
+    for (const t of threads) {
+      assert.equal(t.origin, "trigger");
+      assert.equal(t.unread, true);
+      const msgs = await fx.app.conversations.messages(t.id);
+      assert.deepEqual(msgs.map((m) => m.role), ["trigger", "bot"]);
+      assert.match(msgs[0]!.text, /Weekly review/);
+    }
+  } finally {
+    await fx.close();
+  }
+});
+
 test("file triggers batch, skip their own bot and trigger-started runs, and cap per hour (#4)", async () => {
   const fx = await makeVault();
   try {

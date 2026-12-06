@@ -1,5 +1,13 @@
 /** Shapes the server returns (src/vault/app.ts, server.ts). */
 
+export type UserInfo = {
+  id: string;
+  name: string;
+  role: "owner" | "member";
+  created_at?: string;
+  disabled_at?: string | null;
+};
+
 export type BotStatus = {
   id: string;
   name: string;
@@ -16,15 +24,25 @@ export type BotStatus = {
   needs_review: boolean;
   /** working, waiting (for an approval in T3), idle or paused */
   state: string;
+  activity?: string;
+  /** Visible work and approvals, with the latest step last. */
+  active_threads?: { thread_id: string; state: "working" | "waiting"; activity?: string }[];
   unread: number;
+  open_asks?: number;
+  ask_question?: string;
   conversations: number;
   last_error?: string;
   next_run?: { at: string; label: string };
+  /** The title of its most recent conversation. */
+  last_line?: string;
+  /** When it last did something, ISO time. */
+  last_active?: string;
+  space?: { root: string; entry: string; ok?: boolean; problems?: number; stale?: number; status?: string; built_at?: string; latest_version?: number };
   model: { provider?: string; model?: string; thinking?: string };
 };
 
 export type Trigger =
-  | { id: string; kind: "schedule"; every: "minutes" | "hours" | "day" | "weekday" | "week"; n?: number; at?: string; day?: string; heartbeat?: boolean; prompt: string; enabled?: boolean }
+  | { id: string; kind: "schedule"; every: "minutes" | "hours" | "day" | "weekday" | "week"; n?: number; at?: string; day?: string; heartbeat?: boolean; fresh_thread?: boolean; prompt: string; enabled?: boolean }
   | { id: string; kind: "file_change"; path: string; prompt: string; enabled?: boolean };
 
 export type BotDef = {
@@ -51,6 +69,7 @@ export type Layout = {
   inbox?: string;
   archive?: string;
   readonly: string[];
+  sources: string[];
   hidden: string[];
   rules: string[];
 };
@@ -76,11 +95,134 @@ export type PageData = {
   author_name: string;
   updated_at: string;
   owner: string;
+  /** Latest history version number when this page has recorded versions (ADR 0021). */
+  version?: number;
+  /** Version number that was current right before a restore (`POST /api/file/restore`). */
+  previous_version?: number;
   /** Generated content the layout marks read-only. */
   readonly?: boolean;
+  /** Permanent source material agents read and cite, and never change. */
+  source?: boolean;
   content?: string;
   /** How the page differs from what you last saw; absent when you have seen it as it is. */
-  change?: { created: boolean; author: string; author_name: string; at: string; hunks: Hunk[]; outside_scope: boolean };
+  change?: {
+    created: boolean;
+    author: string;
+    author_name: string;
+    at: string;
+    hunks: Hunk[];
+    outside_scope: boolean;
+    /** History version number matching the text these marks compare against, when kept. */
+    base_n?: number;
+  };
+};
+
+export type PageVersion = {
+  n: number;
+  author: string;
+  author_name: string;
+  at: string;
+  size: number;
+  current: boolean;
+  after_delete_at?: string;
+};
+
+export type PageVersionsResponse = {
+  versions: PageVersion[];
+  deleted?: boolean;
+  deleted_at?: string;
+  deleted_by?: string;
+  deleted_by_name?: string;
+  can_restore?: boolean;
+};
+
+export type DeletedPageSummary = {
+  path: string;
+  deleted_at: string;
+  deleted_by: string;
+  deleted_by_name: string;
+  size: number;
+  versions: number;
+  last_n: number;
+  readonly?: boolean;
+};
+
+export type DeletedPageInfo = {
+  path: string;
+  deleted_at: string;
+  deleted_by: string;
+  deleted_by_name: string;
+  can_restore: boolean;
+  versions: PageVersion[];
+};
+
+export type SearchHit = {
+  line: number;
+  excerpt: string;
+};
+
+export type SearchResult = {
+  path: string;
+  kind: TreeNode["kind"];
+  match: "name" | "text";
+  line?: number;
+  excerpt?: string;
+  hits?: SearchHit[];
+  total_hits?: number;
+};
+
+export type SpaceCard = { id: string; title: string; from: string[] };
+
+export type SpaceProblem = {
+  code: "no-entry" | "no-kit" | "no-status" | "no-cards" | "card-id" | "no-from" | "from-missing" | "from-unread";
+  text: string;
+  card?: string;
+};
+
+export type CheckedSpaceCard = {
+  id: string;
+  title: string;
+  from: string[];
+  stale: boolean;
+};
+
+export type SpaceCheck = {
+  ok: boolean;
+  problems: SpaceProblem[];
+  cards: CheckedSpaceCard[];
+  status?: string;
+  built_at?: string;
+};
+
+export type SpaceReport = {
+  space: NonNullable<BotStatus["space"]>;
+  check: SpaceCheck;
+};
+
+export type SpaceVersion = {
+  n: number;
+  at: string;
+  author: string;
+  ok: boolean;
+};
+
+export type SourceRow = {
+  path: string;
+  title: string;
+  kind: TreeNode["kind"];
+  updated_at: string;
+  inside: boolean;
+  cited_by: { path: string; title: string; heading?: string }[];
+};
+
+export type TrailNote = {
+  path: string;
+  title: string;
+  heading?: string;
+  found: boolean;
+  updated_at?: string;
+  line?: number;
+  sources: SourceRow[];
 };
 
 /** An app opened for this device (ADR 0006): where its frame loads, and what it asks for. */
@@ -112,7 +254,8 @@ export type AppServerInfo = {
 };
 
 export type Quote = { exact: string; prefix?: string; suffix?: string };
-export type Target = { lines?: [number, number]; quote?: Quote; label?: string };
+export type Target = { lines?: [number, number]; quote?: Quote; label?: string; card?: string };
+export type SpaceInfo = { path: string; cards: SpaceCard[]; status: string; pinStates?: boolean; spaceTools?: boolean; kitless?: boolean };
 
 export type Note = {
   annotation_id: string;
@@ -121,7 +264,7 @@ export type Note = {
   doc_blob?: string | null;
   tool: "select" | "pen" | "arrow";
   anchor?: Target & { to?: Target; page?: number; region?: [number, number, number, number] };
-  ink?: { paths: string[]; frame: { width: number; height: number } } | null;
+  ink?: { paths: string[]; frame: { width: number; height: number; tip?: [number, number] } } | null;
   instruction?: string;
   attachment_id?: string | null;
   status: "draft" | "sent" | "working" | "applied" | "answered" | "declined" | "done" | "unresolved" | "failed";
@@ -131,14 +274,17 @@ export type Note = {
   sent_at?: string | null;
   created_at: string;
   updated_at?: string;
+  user_id?: string;
+  author_name?: string;
 };
 
 export type ThreadView = {
   id: string;
   bot_id: string;
   title: string;
-  origin: "chat" | "notes" | "trigger" | "mention" | "manual" | "setup";
+  origin: "chat" | "notes" | "trigger" | "mention" | "manual" | "setup" | "brief";
   state: "working" | "idle" | "failed" | "waiting";
+  activity?: string;
   error?: string;
   created_at: string;
   updated_at: string;
@@ -147,7 +293,128 @@ export type ThreadView = {
   archived: boolean;
   trigger_id?: string;
   from_thread?: string;
-  model?: { provider: string; model: string };
+  model?: { provider: string; model: string; thinking?: string };
+  ask?: { message_id?: string; question: string; answers: string[] };
+};
+
+export type BotActivityEvent = { bot_id: string; thread_id: string; activity: string | null };
+export type ThreadStateEvent = { bot_id: string; thread_id: string; state: ThreadView["state"]; archived?: boolean };
+export type LiveThreadUpdate = BotActivityEvent | ThreadStateEvent;
+
+export type TodayAsk = {
+  bot_id: string;
+  bot: string;
+  thread_id: string;
+  message_id?: string;
+  question: string;
+  answers: string[];
+  at: string;
+};
+
+export type RunUsageStatus = "reported" | "partial" | "unavailable";
+export type BucketUsageStatus = RunUsageStatus | "none";
+
+export type RunMessageSummary = {
+  run_id: string;
+  status: string;
+  duration_ms: number | null;
+  tokens: number | null;
+  usage_status: RunUsageStatus;
+  steps: number;
+  error_message?: string;
+};
+
+export type RunRecord = {
+  run_id: string;
+  thread_id: string;
+  thread_title?: string;
+  bot_id: string;
+  origin: string;
+  provider: string | null;
+  model: string | null;
+  status: string;
+  error_class: string | null;
+  error_message: string | null;
+  requested_at: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  duration_ms: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cached_input_tokens: number | null;
+  cache_creation_tokens: number | null;
+  reasoning_tokens: number | null;
+  total_tokens: number | null;
+  usage_status: RunUsageStatus;
+  steps: number;
+};
+
+export type RunStep = {
+  run_id: string;
+  item_id: string;
+  seq: number;
+  kind: string;
+  tool_name: string | null;
+  target_path: string | null;
+  in_vault?: boolean | null;
+  summary: string | null;
+  status: string | null;
+  exit_code: number | null;
+  additions: number | null;
+  deletions: number | null;
+  started_at: string | null;
+  completed_at: string | null;
+};
+
+export type RunDetailResponse = {
+  run: RunRecord;
+  steps: RunStep[];
+  steps_pruned?: boolean;
+};
+
+export type UsageBucket = {
+  runs: number;
+  duration_ms: number;
+  tokens: number | null;
+  usage_status: BucketUsageStatus;
+  input_tokens: number;
+  output_tokens: number;
+  cached_input_tokens: number;
+  cache_creation_tokens: number;
+  reasoning_tokens: number;
+};
+
+export type DayUsage = {
+  date: string;
+  runs: number;
+  duration_ms: number;
+  tokens: number | null;
+  usage_status: BucketUsageStatus;
+};
+
+export type BotUsageReport = {
+  bot_id: string;
+  tz: string;
+  today: UsageBucket;
+  last_7_days: UsageBucket;
+  this_month: UsageBucket;
+  days: DayUsage[];
+};
+
+export type AgentUsageRow = {
+  bot_id: string;
+  name: string;
+  runs: number;
+  duration_ms: number;
+  tokens: number | null;
+  usage_status: BucketUsageStatus;
+};
+
+export type VaultUsageReport = {
+  tz: string;
+  month: string;
+  total: UsageBucket;
+  agents: AgentUsageRow[];
 };
 
 export type Message = {
@@ -156,19 +423,102 @@ export type Message = {
   text: string;
   at: string;
   streaming: boolean;
+  plain?: true;
   notes?: { path: string; count: number };
   context?: string;
   pending?: boolean;
+  author_id?: string;
+  author_name?: string;
+  run_id?: string;
+  run?: RunMessageSummary;
 };
+
+export type MorningBrief = { day: string; at: string; bot_id: string; thread_id: string; lines: string[] };
+export type BriefSettings = { enabled: boolean; at: string };
+export type BriefStatus = {
+  paused: boolean; attempted: boolean; ready: boolean;
+  detail?: "working" | "waiting" | "failed" | "empty" | "unreadable" | "spent";
+  conversation?: { bot_id: string; thread_id: string };
+};
+export type BriefStart = "started" | "off" | "paused" | "already" | "busy" | "empty" | "not_due" | "failed";
 
 export type Conversation = { thread: ThreadView; messages: Message[]; notes: Note[] };
 
 export type Mentioned = { bot_id: string; name: string; thread_id: string };
 
-export type ModelChoice = { provider: "claude" | "codex"; model: string; label: string; isDefault: boolean; efforts: { id: string; label: string }[] };
+export type ModelChoice = { provider: "claude" | "codex" | "antigravity"; model: string; label: string; isDefault: boolean; efforts: { id: string; label: string }[] };
+
+export type TaskView = {
+  path: string;
+  line: number;
+  title: string;
+  done: boolean;
+  todo?: string;
+  priority?: string;
+  tags?: string[];
+  deadline?: string;
+  scheduled?: string;
+  date?: string;
+  bot_id: string;
+  bot: string;
+};
+
+export type StateResponse = {
+  vault: { id: string; name: string; owner: string; tz: string };
+  user?: UserInfo;
+  users?: UserInfo[];
+  layout: Layout | null;
+  settings: {
+    default_model: { provider?: string; model?: string; thinking?: string };
+    origin: string | null;
+    t3_origin: string | null;
+    brief?: BriefSettings;
+    brief_status?: BriefStatus;
+  };
+  engine: { kind: string; providers: { provider: string; ready: boolean; message?: string }[] };
+  t3?: { available: boolean };
+  demo: boolean;
+  bots: BotStatus[];
+  epoch: string;
+  seq: number;
+  device: string;
+};
+
+export type T3Links = {
+  pair_url: string;
+  url: string;
+  thread_url?: string;
+};
+
+export type PushQuietHours = {
+  from: string;
+  to: string;
+  tz: string;
+};
+
+export type PushPrefs = {
+  asks: boolean;
+  waiting: boolean;
+  replies: boolean;
+  failures: boolean;
+  brief?: boolean;
+  quiet: PushQuietHours | null;
+};
+
+export type PushStatus = {
+  available: boolean;
+  reason?: "no_https_origin";
+  public_key?: string;
+  subscribed: boolean;
+  last_error?: string;
+  prefs: PushPrefs;
+};
 
 export type Route =
   | { view: "today" }
+  | { view: "tasks" }
+  | { view: "needs" }
   | { view: "page"; path: string }
+  | { view: "sources"; bot: string }
   | { view: "settings" }
   | { view: "bot"; id: string };

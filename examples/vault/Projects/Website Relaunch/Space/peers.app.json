@@ -1,0 +1,8 @@
+{
+  "name": "Website Relaunch",
+  "entry": "index.html",
+  "space": true,
+  "reads": [
+    "Projects/Website Relaunch/**"
+  ]
+}

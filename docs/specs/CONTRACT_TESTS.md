@@ -38,3 +38,32 @@ Rules that JSON Schema cannot express. Each has a number; the tests that enforce
    the data API with the app's scope (#7). Every proxied request checks the current grant, and
    taking the grant back stops the server and the app's tokens. Without a working sandbox it
    does not start unless the operator turns the sandbox off. (`tests/appserver.test.ts`)
+10. **Every container runtime keeps the same isolation boundary** (ADR 0004, ADR 0008). Whether
+    Peers runs under Apple's `container`, Podman or Docker, it publishes only on host loopback
+    (`127.0.0.1`), mounts only `/vault` and `/state`, never enables privileged mode, host
+    sockets, SSH forwarding or nested virtualization, sets `no-new-privileges` on Podman and
+    Docker, and maps non-root Linux host UIDs without running as root. (`tests/box.test.ts`)
+11. **Per-user view isolation and role boundaries** (ADR 0014). Each paired device belongs to one
+    user; disabling a user immediately stops their sessions, pairing codes, app tokens, and live
+    SSE streams. Unsent (`draft` and `unresolved`) annotations and user-scoped SSE events are
+    visible only to their author, and editing or deleting another user's draft returns `403`.
+    Members cannot call owner-only administration routes (`403`), and the last active owner cannot
+    be disabled or demoted (`409`). (`tests/multiuser.test.ts`)
+12. **One morning brief per vault date** (LAYOUT §18). Only an owner enables or starts it.
+    The date is claimed before dispatch, catch-up stays within the same local date, and the
+    private conversation never adds to unread or Needs you. (`tests/morning-brief.test.ts`,
+    `tests/server.test.ts`)
+13. **A failed comment is sent again only on request** (LAYOUT §16.6). A plain
+    annotation send skips failures. An explicit retry names one failed comment and its
+    failure version, belongs to its author, and delivers once across concurrent requests.
+    It runs the ordinary anchor check before delivery. (`tests/notes.test.ts`)
+14. **A redo keeps one annotation** (LAYOUT §16.6). It replaces the lost place of
+    the author's existing annotation once. It cannot create an annotation, change an
+    already-redone place, or take a place held by another draft of the author.
+    (`tests/notes.test.ts`)
+15. **Undo waits for the original comment's removal** (LAYOUT §16.6). A restore
+    saves a draft under a new key only after the original record is gone. Replaying
+    that key restores one draft. (`tests/notes.test.ts`)
+16. **Morning-brief live steps are private** (ADR 0039). Only owners receive a brief
+    step or its clear through the event stream or see it in an agent's or conversation's
+    status. (`tests/server.test.ts`)

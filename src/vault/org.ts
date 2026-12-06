@@ -228,10 +228,11 @@ class Parser {
     const rows = this.lines.slice(from, to);
     const cells = (l: string): string[] => l.trim().replace(/^\|/, "").replace(/\|\s*$/, "").split("|").map((c) => c.trim());
     const isRule = (l: string): boolean => /^\s*\|[-+:\s|]*$/.test(l) && l.includes("-");
-    const dataRows = rows.filter((l) => !isRule(l));
-    const hasHead = rows.length > 1 && isRule(rows[1]!);
+    const dataRows = rows.map((text, i) => ({ text, line: from + i + 1 })).filter((row) => !isRule(row.text));
+    const hasHead = rows.length > 1 && !isRule(rows[0]!) && isRule(rows[1]!);
     const head = hasHead ? cells(rows[0]!) : [];
-    const body = (hasHead ? dataRows.slice(1) : dataRows).map(cells);
+    const bodyRows = hasHead ? dataRows.slice(1) : dataRows;
+    const body = bodyRows.map((row) => cells(row.text));
     const width = Math.max(head.length, ...body.map((r) => r.length));
     const pad = (r: string[]): string[] => [...r, ...Array(Math.max(0, width - r.length)).fill("")];
     return {
@@ -239,6 +240,8 @@ class Parser {
       align: Array(width).fill(null),
       head: hasHead ? pad(head).map(parseOrgInline) : [],
       rows: body.map((r) => pad(r).map(parseOrgInline)),
+      ...(hasHead ? { headLine: from + 1 } : {}),
+      rowLines: bodyRows.map((row) => row.line),
       line: [from + 1, to],
     };
   }

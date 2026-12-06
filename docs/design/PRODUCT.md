@@ -1,16 +1,16 @@
 # Peers: product and UX design
 
-Status: current as of ADR 0005, November 2026.
+Status: current as of the Soft crew redesign, November 2026.
 
 ## 1. The idea in one paragraph
 
 Peers is a notes vault (Markdown or Emacs Org) where agents write the pages and you steer
 them. Any folder, or a single page, can have its own agent with its own instructions, memory
 and triggers; a PARA vault (Projects, Areas, Resources, Archive) gets one per project and area. You read a page, mark what you want
-changed (select text, circle a region, draw an arrow, drop a pin, or just say it in chat),
-and the bot that owns the page makes the change. Bots can read the whole vault and each
+changed (select text, circle a region, draw an arrow, or just say it in chat),
+and the agent that owns the page makes the change. Agents can read the whole vault and each
 other's conversations, and writing `@Finances` in any chat sends that message to Finances too.
-Bots are Claude Code or Codex sessions on a T3 that Peers runs for them, signed in with their
+Agents are Claude Code or Codex sessions on a T3 that Peers runs for them, signed in with their
 own accounts. The app is a web app that runs on your Mac, opens in any browser including your
 phone, and installs as a desktop app.
 
@@ -22,10 +22,10 @@ phone, and installs as a desktop app.
    note on a page, who runs on that folder's triggers, and whose memory holds what was
    learned there.
 3. **Files are the truth.** The vault is a normal folder of markdown files that opens in
-   Obsidian. App state lives outside it; only each bot's `.bot.json` and `.bot/MEMORY.md`
-   sit in its folder.
-4. **Every change is visible.** Bots edit files directly. What changed since you last looked
-   is marked on the page, in the tree and on Today. There is no Undo or history in Peers:
+   Obsidian. App state lives outside it; only each agent's definition and memory in `.peers/`
+   sit in the vault.
+4. **Every change is visible.** Agents edit files directly. What changed since you last looked
+   is marked on the page, in the tree and on Home. There is no Undo or history in Peers:
    keep the vault in git, Time Machine or a sync tool with versions.
 5. **Fast and quiet.** No spinners where a status dot will do. No web fonts. No framework.
    Everything reachable from ⌘K.
@@ -41,126 +41,84 @@ phone, and installs as a desktop app.
 | Agent home | A folder or a single page that has its own agent. The vault's layout says which (ADR 0005). |
 | Layout | `.peers/layout.json`: which folders and pages have agents, what is paused, generated or hidden. PARA is a preset. |
 | Front page | A folder's `index`, `README`, `main` or `Overview` page, or its folder note. Opening the folder shows it. |
-| Agent | What owns a folder or a page and talks with you. Shown with an avatar and its name. Code and older documents call it a bot. |
+| Agent | What owns a folder or a page and talks with you. Shown as a character with its name. Code and older documents call it a bot. |
 | Vault agent | One extra agent that owns the vault root and `Inbox`. Your general assistant. |
 | Page | A file shown in the middle pane: markdown, image or PDF. |
 | Note | One mark on a page plus your instruction. Queued notes are sent in a batch. |
-| Conversation | One chat with a bot. A bot has as many as you like; notes and triggers start their own. |
-| Bot engine | The headless T3 Peers starts. Each bot is a T3 project; each conversation a T3 thread. |
-| Trigger | A rule that wakes a bot without you: a schedule or a file change. |
+| Conversation | One chat with an agent. An agent has as many as you like; notes and triggers start their own. |
+| Bot engine | The headless T3 Peers starts. Each vault is a T3 project; each conversation a T3 thread. |
+| Trigger | A rule that wakes an agent without you: a schedule or a file change. |
+| Space | A compiled page an agent builds from its notes with the shared kit, living in an app folder with `"space": true` inside its home (ADR 0011). |
+| Sources | Permanent incoming material (captures, transcripts, exports, mail) matched by `sources` in the layout. Agents cite them and never rewrite them. |
+| Trail | The chain from a card on a space down to the note sections it was built from and the sources those notes cite. |
 
-## 4. Layout
+## 4. One Canvas
 
-```
-┌──────────────┬────────────────────────────────────────┬───────────────────────┐
-│ ⌕ Search  ⌘K │ Projects / Website Relaunch        ⋯  │ (W) Website Relaunch ⚙│
-│              │                                        │ Project bot · Idle    │
-│ ☀ Today      │  Launch plan                           │ ✎ Tighten timeline ▾ 2│
-│ ⇣ Inbox   3  │  Written by Website Relaunch · 2m      │              [+ New]  │
-│              │                                        │                       │
-│ PROJECTS     │  ┃ Changed since you looked · by bot   │  you: tighten the     │
-│ ● Website R. │  ┃ Launch moves to 14 March…           │  timeline…            │
-│ ● Q1 Tax   ! │                                        │                       │
-│ ○ Kitchen    │  ## Milestones                     ①   │  bot: Done. I moved   │
-│ AREAS        │  - [x] Copy freeze                     │  three dates…         │
-│ ○ Health     │  - [ ] QA pass                     ②   │                       │
-│ ○ Finances   │                                        │                       │
-│ RESOURCES    │      ╭───────────────────────────╮     │                       │
-│ ARCHIVE    ▸ │      │ ↖ ✎ ▭ ↗ ⌫ 💬 │ Send 2 notes│     │ [Launch plan.md] ...  │
-│ ⚙  ◐        │      ╰───────────────────────────╯     │ Ask Website Relaunch… │
-└──────────────┴────────────────────────────────────────┴───────────────────────┘
-```
+The canvas holds Home, Tasks, Settings, or the current agent's Space, Notes, or Sources.
+A single sidebar runs along its left edge. Chat opens to the right as the agent's companion.
+The open panes share a 12 px gutter. Notes keep a reading measure of up to 720 px.
 
-Widths: tree 248 px (resizable 200 to 360, collapsible with ⌘\\), page fluid with a 720 px
-reading measure, bot panel 380 px (resizable 320 to 520, collapsible with ⌘⇧\\). Collapsed
-panes leave a 44 px rail with icons.
+### 4.1 The sidebar
 
-### 4.1 Left: the tree
+At 820 px and wider, the 64 px rail holds the vault menu, Home, Tasks, Search, Team, agent
+faces and Settings. The rail fits as many faces as it can and shows a count for the rest.
+Team expands that same rail to reveal the vault name, the Agents and Files switch, and a
+scrolling list. Agents groups agents by the vault's layout. Files offers the vault tree,
+Inbox and Recently deleted where available. Each list remembers its own scroll position.
 
-- **Search** field at the top opens the palette (⌘K).
-- **Today**: the home view (section 7).
-- **Inbox**: the layout's inbox, a folder (with a count) or a single page. The vault agent
-  triages it.
-- **Sections**: each top-level folder without an agent (Projects, Areas, Resources in a PARA
-  vault) is a section header with a `+` (new folder with an agent); a header whose folder has a
-  front page opens it. Folders and pages with an agent show the agent's avatar and name, and
-  on the right one status mark:
-  - no mark: idle;
-  - teal pulsing dot: working;
-  - amber dot: needs you (waiting for an approval, a definition to review);
-  - red dot: last run failed;
-  - grey dot: paused.
-- **Archive** (the layout's archive folder) is collapsed by default; what is in it shows a paused
-  agent. Everything else at the top level is listed under **Vault**.
-- Rows expand to show files. Opening a folder also opens its front page. Files that changed
-  since you last opened them show a small teal dot, whoever changed them. Generated content
-  shows a lock.
-- Right-click (long-press on phone) on a folder or page: New page, New folder, Give this folder
-  (or page) an agent, or for one that has an agent: Chat, Run now, Agent settings, Move to
-  archive or Restore, Remove agent. On a file: Open, Move to, Delete.
-- Moving a folder keeps its agent. Drag and drop is left for later.
+An expanded sidebar can be pinned as a 240–360 px column. It starts pinned at 1440 px and
+wider unless you set a preference. A peek floats above the canvas and keeps its width.
+Escape, a tap outside, or a pick closes the peek. When an agent has a question with choices,
+its face or row opens a request card. You can answer there or open the original conversation
+or agent's page.
 
-### 4.2 Middle: the page
+### 4.2 The agent's page
 
-**Header**: breadcrumb (`Projects / Website Relaunch / Launch plan.md`) and an overflow menu.
-Under the title, one meta line: `Written by Website Relaunch · 2 min ago`. The author is the
-bot that most likely made the last change (one that was working at the time), `you` for your
-own moves, or `outside Peers` when another program changed the file.
+A shared header names the agent and holds the breadcrumb, level switch, page tools and
+More menu. Desktop uses one row when the controls fit. The level switch stays centred or
+moves intact to a second row when the canvas is narrow. Lower-priority controls move into
+More as needed. A note's margin holds comment pins and cited sources, with changes marked
+beside the reading column.
 
-**Body** for markdown: a reading view. Serif text face at 18 px with 1.6 line height on desktop
-and 17 px on phone, measure 68 to 72 characters, sans-serif headings. Front matter shows as
-small property chips under the title. Wikilinks navigate. Embedded images and PDFs from the
-vault render inline. Remote images are blocked and show a "Remote image blocked · Load" chip,
-because a bot could otherwise leak data through an image URL.
+**Meta line**: inside the card under the title, one plain muted line shows `<agent> · 2 min ago`
+(or `You` for your own moves, `Outside Peers` when another program changed the file). At the
+end of that line on Markdown, Org and text pages, the file's own name with its extension
+(`Launch plan.md`) is a quiet button. Clicking it toggles between the rendered page and its raw
+text on disk; page tools and marks hide while viewing the source.
+
+**Body** for markdown: a reading view. System sans-serif text face at 17 px with 1.62 line
+height and a reading column up to 720 px wide. Front matter shows as small property chips
+under the title. Wikilinks navigate. Embedded images and PDFs from the vault render inline.
+Remote images are blocked and show a "Remote image blocked · Load" chip, because an agent
+could otherwise leak data through an image URL.
 
 **Body** for images: fit to width, zoom with pinch or ⌘ scroll.
 
 **Body** for PDFs: pages render one under another, lazily, with a page number pill.
 
-**Changed since you last looked**: when a page changed after you last opened it, a chip at the
-top says `Changed since you last looked · by Website Relaunch · 5 min ago` (or `New since you
-last looked`), each changed block gets a 3 px teal bar in the left margin, and removed text
-shows as a thin red tick with "3 lines removed" on hover. A change a bot made outside its own
-folder adds an `outside its folder` tag. Opening the page counts as looking: the marks stay
-while you read and are gone the next time. `Hide` clears them at once. If the page changes
-again while it is open, the marks show the newest change.
+**Changed since you last looked**: when a page changed after you last opened it, the meta line
+under the title says `Changed by <who> · <ago> · N blocks` (or `New by <who> · <ago>`), each
+changed block gets a wash and a 3 px bar in the left margin, and removed text shows as a thin
+red tick with "N lines removed" on hover. A change an agent made outside its own folder adds an
+`outside its folder` tag. Opening the page counts as looking: the marks stay while you read
+and are gone the next time. `Hide marks` clears them at once. If the page changes again while
+it is open, the marks show the newest change.
 
-**The tool pill** floats 20 px above the bottom edge of the page pane, centred. Four tools,
-because the pen already draws circles, boxes and underlines:
+**Comments.** Use Comment to enter the tools for the open page. Point picks a block in a
+note or a card in a space. Pen and Arrow mark notes, PDFs, images and instrumented spaces.
+Erase removes draft marks. You can also select text in a note or a supported space card
+and comment on those words. A space without the kit accepts comments on the whole space.
 
-| Tool | Key | What it does |
-| --- | --- | --- |
-| Read | V | Default. Select text to get the Ask bubble. |
-| Pen | P | Freehand ink: circle, box, underline, strike, write a word. Strokes made within 700 ms of each other form one mark; then the note popover opens. |
-| Arrow | A | Drag from one place to another ("move this here", "this belongs to that"). |
-| Eraser | E | Tap a mark or a queued note to remove it. |
+Every comment opens the same sheet with the target, an instruction field, quick chips that
+fill the field, and **Add to batch** and **Send**. Drafts save while you type. On a phone,
+Enter adds a line and Send is a button. On a keyboard, Enter sends and Shift+Enter adds a
+line. Send up to 50 waiting comments together from the tray. Escape closes the sheet and
+keeps any typed draft.
 
-The right end of the pill shows the queue and its recipient: `Send 2 notes to Website
-Relaunch` (teal), and a ✕ to discard them. With an empty queue the button is hidden.
-
-**One sending rule everywhere**: in the Ask bubble and the note popover, Enter sends this note
-together with any notes already queued on the page. `Add to batch` (button, or ⌥Enter) queues it
-instead. Shift+Enter is a new line. ⌘Enter with focus outside a text field sends the queue.
-
-**Ask bubble**: selecting text in Read mode shows a small bubble above the selection with a
-text field `Ask Website Relaunch to…` and three quick chips: `Rewrite`, `Shorten`, `Explain`.
-
-**Note popover**: after a mark, a popover anchored to it shows what the mark resolved to (for
-example `Line 14 · "March 6"` or `Lines 12-19 · 2 paragraphs`) so a wrong target is obvious
-before sending, a text field, quick chips (`Rewrite`, `Shorten`, `Expand`, `Make a table`,
-`Delete this`, `Check facts`), and the buttons `Add to batch` and `Send`. Esc removes the mark.
-Each queued note shows a numbered pin in the right margin, level with its mark. Queued notes are
-saved as drafts at once, so a reload or a phone suspending the page loses nothing.
-
-**Note states** (pin colour and a label in the pin's tooltip): draft (outline), sent (filled
-teal), working (teal with a moving ring), applied (green check: the text it marks changed),
-answered (green speech mark: the bot replied without changing the marked text), unresolved
-(amber: the page changed and the mark no longer points at one place; redraw it), failed (red,
-with the reason).
-
-**Images and PDFs** are reference material. Marks on them ask a question or ask for notes; the
-bot answers in chat or writes a companion page `<file> notes.md` next to the file. The bot never
-edits the image or PDF itself.
+One pin marks each place. Its count and label identify the comments there. The shared
+**Comments** list offers **Open** and **All** in page order. Pick a row to locate its mark.
+Drafts can be edited, failed comments retried, and comments that lost their place marked
+again. PDF and image comments go to the agent as instructions about the reference material.
 
 **Empty page**: a new page has only a title. The body shows "Tell Website Relaunch what this
 page is for" with a text field. Submitting sends a chat message with the page attached.
@@ -173,129 +131,199 @@ can open a vault page, or propose a message to its folder's agent, which you con
 that stores data has a server: the bar asks to run it ("in a sandbox, with internet access"),
 then shows `Server running`, and a tap shows its output with Restart and Stop.
 
-### 4.3 Right: the bot
+### 4.3 The companion
 
-**Following**: the panel shows the bot that owns the open page. Opening a page in another
-container switches bots. A pin button keeps the current bot fixed while you browse; the header
-then shows `Pinned`. Each bot remembers which conversation you had open.
+The page dock opens chat and focuses the composer. At 1181 px and wider, chat opens as a
+right column. From 820 to 1180 px, the same chat opens as a right drawer over a dimmed
+canvas. A tap on the scrim or Escape closes the drawer. The rail stays accessible, and a
+Team peek opens above the drawer. When a pinned sidebar gives way to the companion on a
+tablet, the sidebar returns when chat closes. Crossing the tablet and desktop breakpoint
+keeps the conversation and draft.
 
-**Header**: avatar, name, then a status line: `Project bot · Idle · next run 08:00`, `Working…`,
-`Waiting for approval in T3`, `Last run failed`, `Paused`. Buttons: Run now (▶, starts a
-conversation) or Stop (■) while working, Pin, Settings (⚙), Hide.
+The companion follows you around an agent's place. Pin it to open automatically on agent
+pages. A pending approval or question can also open it on arrival. Home, Tasks and Settings
+can open the vault's chat with the shortcut. Close returns focus to the page dock or the
+active rail button on those screens.
 
-**Conversations**: under the header, a bar shows the open conversation's title, a count of the
-bot's other conversations with new replies, and `+ New`. The title opens the list: every
-conversation, newest first, with an icon for where it came from (chat, notes, trigger,
-@mention, manual run), its state and time, bold when it has a new reply, and Archive in its
-menu. A message sent from `New` starts a conversation titled from its first words. Notes and
-each trigger start conversations of their own.
+**Following**: the panel shows the agent that owns the open page. Opening a page in another
+container switches agents. `Keep this agent while I browse` in the `⋯` menu keeps the current
+agent fixed while you browse. Each agent remembers the open conversation.
 
-**Chat only.** Memory, Triggers and Setup are used rarely, so they live on the bot's settings
-page in the middle pane (⚙ in the header, the tree menu, Today, or ⌘K "<bot> settings"), with
-sections Instructions and model, Memory, Triggers. The sections below describe that page.
+**Header**: one row with the agent's character (size 52), name with its state mark (`Needs you`,
+`Working`, `Replied`) and `Review` badge when needed, and under it the open conversation's
+title as a button (with a count of other conversations with new replies) that opens the
+conversation list. On the right: `Stop` (while working on desktop), `+` (new conversation), and
+the `⋯` menu (`Run now` or `Stop`, `Keep this agent while I browse`, `Agent settings`, `Open
+this conversation in T3` when configured, and `Hide chat` on desktop).
+
+**Conversations**: clicking the conversation title opens the list: every conversation, newest
+first, with an icon for where it came from (chat, notes, trigger, @mention, manual run), its
+state and time, bold when it has a new reply, and Archive in its menu. A message sent from `+`
+starts a conversation titled from its first words. Notes and each trigger start conversations
+of their own.
+
+**Chat only.** Memory, Triggers and Setup live on the agent's settings page in the middle pane
+(`Agent settings` in the chat menu, the sidebar menu, or `⌘K "<agent> settings"`), under a
+sticky segmented control (`Setup`, `Memory`, `Triggers`) and a header with the character (size
+96), name, status line, and primary `Chat` button.
 
 **Chat**:
+- The thread is anchored to the composer. A centred day and time line appears before the first
+  message of a run and again when ten minutes pass.
 - Your messages are right-aligned bubbles; under one sent with the page open, a small chip names
-  the page. Bot messages are plain text rendered as markdown, with the avatar on the first of a
-  run. Wikilinks in replies open pages.
+  the page. Agent messages are plain text rendered as markdown, with the character (size 28) on
+  the first of a run. Wikilinks in replies open pages.
 - A batch of notes appears as one card, `2 notes on Launch plan`, with Open page; each note's
   outcome shows on its pin.
-- A trigger's prompt appears as a card; the bot's answer follows.
-- While a bot works, a live line says `Working…` and its reply fills in as it is written.
+- A trigger's prompt appears as a card; the agent's answer follows.
+- While an agent works, Home, the team list, the dock and chat show the current step, such as
+  `Reading notes`. After a run, the line beneath its reply opens the run trail with the steps
+  and files involved.
 - A failed run says why (`The run failed: usage limit reached`).
-- The composer: autosizing text field, Enter sends, Shift+Enter is a newline. Above it, context
-  chips: the open page (on by default, click to remove) and the current selection if any.
-- **@mentions**: typing `@` opens a bot picker. `@Finances can we afford the oven?` goes to the
-  bot you are talking to and to Finances, as a new conversation of its own; a toast offers to
-  open it. Finances' copy shows where it came from and links back; the bot you were talking to
-  is told Finances will answer.
+- The composer: one rounded box with context chips (the open page, on by default, and any
+  selection), an autosizing text field (`Enter` sends, `Shift+Enter` adds a line), and a tools
+  row with the **model chip** at the left (showing the conversation's model and effort and
+  opening a menu to change them for this conversation or for new ones with this agent) and `@`
+  and send buttons at the right.
+- **@mentions**: typing `@` opens an agent picker. `@Finances can we afford the oven?` goes to
+  the agent you are talking to and to Finances, as a new conversation of its own; a toast offers
+  to open it. Finances' copy shows where it came from and links back; the agent you were talking
+  to is told Finances will answer.
 
-**Memory**: the bot's memory is a page in its folder, `.bot/MEMORY.md`. The bot reads it at the
+**Memory**: the agent's memory is `.peers/agents/<id>.memory.md`. The agent reads it at the
 start of every conversation and adds one short line when it learns something lasting
 ("remember that…"). The settings page shows it rendered, with Edit.
 
 **Triggers**: one row per trigger, written as a sentence: `Every weekday at 08:00 · Prepare
 today's brief`, `When a file changes in Inbox/ · Triage it`, `Every 2 hours · Heartbeat`. Each
-row has an on/off switch and the next run time. `+ Add trigger` opens an inline form: When
-(Every day at…, Every weekday at…, Every N hours, Every week on…, When files change in…) and
-Do (a text field). Each trigger keeps one conversation, so its runs are in one place.
+row has an on/off switch and the next run time. `+ Add trigger` opens an inline form with When
+chips (`Every N minutes`, `Every N hours`, `Every day at`, `Every weekday at`, `Every week on`,
+`When files change in`) and a Do field. Each trigger keeps one conversation unless set to start
+a new one each run.
 
 **Setup**:
-- Name and avatar colour. The name is what you write after `@`.
-- Instructions: the bot's standing instructions, given to it at the start of every
+- Name and colour. The name is what you write after `@`. Colour picks from twelve characters in
+  the agent's own shape; grouped agents show "Its shape comes from its folder, `<group>`".
+- Instructions: the agent's standing instructions, given to it at the start of every
   conversation. Rendered markdown with an Edit button.
-- Model: Claude (Claude Code) or Codex (ChatGPT), the model, and its effort level, listed from
-  what the bots' T3 offers. "Vault default" is the first option. New conversations use the new
-  choice.
-- Can write: `This folder` (default), `This folder and Resources`, `Whole vault`. The bot is told
-  to stay inside; changes it makes elsewhere are flagged on Today.
+- Model for new conversations: Vault default, Claude, or Codex; a model select; and effort
+  chips from what the provider offers.
+- Can write: two choice cards (`This folder` or `This page` or `What no other agent looks
+  after`, vs `The whole vault`). The agent is told to stay inside; changes it makes elsewhere
+  are flagged on Home.
 - Can read: always the whole vault and the saved conversations.
-- Pause triggers.
+- Pause, archive, remove: `Pause triggers` (`Resume triggers`), `Move to archive` (`Restore`),
+  `Remove agent`, and `Copy agent id`.
+
+## 4a. Spaces and the three levels
+
+Any folder or page agent can have a **space** (ADR 0011): a designed page the agent compiles
+from its notes using Peers' shared kit (`_peers/kit.css` and `_peers/kit.js`), showing the status
+sentence, key numbers, questions, lists, timelines and charts that matter now. The notes stay
+plain Markdown or Org files on disk.
+
+### Three levels
+
+| Level | What it is | Who writes it | Address |
+| --- | --- | --- | --- |
+| 1. Space | What you read: cards, numbers, charts, questions | The agent, rebuilt often | `#/p/<space entry>` |
+| 2. Notes | Markdown or Org pages the agent keeps | The agent, steadily; you read and mark them | `#/p/<note page>` |
+| 3. Sources | Incoming captures, transcripts, exports, mail | Nobody rewrites them | `#/sources/<agent id>` |
+
+Three rules hold the levels together: each level is built only from the level below it; every
+card names the notes it came from (`data-from`) and notes cite sources by linking to them; and
+the space is disposable while sources stay permanent.
+
+- **Level switch**: when the open page's owner has a space (and on its Sources view), a
+  segmented control (`Space`, `Notes`, `Sources`) with counts for Notes and Sources sits in the
+  page header on desktop and in its own bar under the top bar on phone.
+- **Sources**: matched by `sources` patterns in `.peers/layout.json`. A source page shows the
+  chip "A source. Agents do not change it.", and the tree marks it with a lock. If an agent
+  changes a source anyway, Home flags it under Needs you as `<agent> changed a source`.
+- **The trail**: clicking a card's `from …` label opens "Where this comes from" in the right
+  pane's Activity tab, listing the card, the note sections it was built from (clicking jumps to
+  the heading), and the sources those sections cite. Pressing Escape or closing returns to Chat.
+- **Card comments**: pressing `Comment` in a space's header lets you pick any card, write one
+  comment, and send it straight to the agent. Cards with unfinished comments carry a count pin;
+  the work pane's Comments tab lists comments on the space and their state (`Working`, `Applied`,
+  `Answered`, `Failed`).
+- **Giving an agent a space**: `Give this agent a space` (in the agent's settings or row menu)
+  creates `<home>/Space` with a manifest and starter page, adds two triggers (update cards when
+  notes change, and a weekly consistency check on Mondays at 08:00), starts the first build
+  conversation pointing to the space kit guide, and opens the space.
+- **Checks, stale cards and versions**: Peers checks every space's entry page as text when its
+  files change. Stale cards (whose cited notes changed after the space) show "N cards are older
+  than their notes" with `Ask <agent> to update`. Broken spaces show "This version has N
+  problems" with `Show them` and, when an earlier version passed, `Go back to version N`, and
+  also join Needs you on Home. Peers snapshots up to 20 versions of a space after agent edits
+  settle; `Version N` in the header opens the history list to restore any earlier copy.
 
 ## 5. Flows
 
 ### 5.1 First run
-1. `npm run vault -- ~/Vault` (or `peers vault ~/Vault`). Peers starts its own T3 and prints a
+1. `npm run vault -- ~/Vault` (or `peers up ~/Vault`). Peers starts its own T3 and prints a
    local URL with a one-time pairing token.
 2. If the folder is empty, Peers creates `Inbox`, `Projects`, `Areas`, `Resources`, `Archive`
    and a `Welcome.md`; `--demo` copies the demo vault in instead.
-3. If the folder has PARA roots, Peers creates one bot per container and the vault bot.
-4. The bots sign in once with their own accounts: Claude Code and Codex logins kept in
-   `~/Library/Application Support/Peers/agents/`, separate from yours, so bot conversations
+3. If the folder has PARA roots, Peers creates one agent per container and the vault agent.
+4. The agents sign in once with their own accounts: Claude Code and Codex logins kept in
+   `~/Library/Application Support/Peers/agents/`, separate from yours, so agent conversations
    never show up in your own T3, Claude Code or Codex. Settings shows whether each is ready.
-   `--scripted` runs a demo engine instead, with a "Demo mode: bots are scripted" banner.
+   `--scripted` runs a demo engine instead, with a `Demo` pill beside the vault name and a
+   dismissible notice card on Home.
 5. To use it from the phone, run `tailscale serve --bg 4777` once, start the vault with
    `--origin https://<mac>.<tailnet>.ts.net`, run `peers pair`, open the HTTPS address on
    the phone and type the 6-character code.
 
 ### 5.2 New project
-1. Click `+` next to Projects (or ⌘K "New project").
-2. A sheet asks for a name and one sentence: "What is this project about?".
-3. Peers creates the folder and its bot and starts a conversation "Set up <name>" with the
-   sentence and the instruction "Set up this project: write an Overview page and a first plan."
-4. The bot writes `Overview.md`; the tree shows it as new.
+1. Click `+` next to Projects (or `⌘K` "New folder in Projects").
+2. A sheet asks for a name and one sentence: "What is this about?".
+3. Peers creates the folder and its agent and starts a conversation with the sentence and the
+   instruction to set up the front page.
+4. The agent writes `Overview.md`; the sidebar shows it as new.
 
 ### 5.3 Ask about a selection
-1. Select a sentence. The Ask bubble appears.
-2. Type "make this friendlier" and press Enter.
-3. A conversation "Notes on Launch plan" opens in the bot pane with a note card; the pin turns
-   teal and then shows the working ring.
-4. The bot edits the paragraph; the page refreshes in place, the paragraph gets a teal bar and
-   the chip says what changed, and the note turns applied.
+1. Select a sentence to open the Comment sheet.
+2. Type “Make this friendlier” and choose Send.
+3. A conversation "Notes on Launch plan" opens in the chat pane with a note card; the pin turns
+   accent and then pulses while working.
+4. The agent edits the paragraph; the page refreshes in place, the paragraph gets a wash and a
+   margin bar and the meta line says what changed, and the note turns applied.
 
 ### 5.4 Circle and batch
 1. Press P, circle a list. The popover shows `Lines 9-13 · list` and opens; type "turn into a
    table with owners" and press ⌥Enter (or `Add to batch`). Note 1.
 2. Press A, drag an arrow from a paragraph to a heading; type "move under this heading".
    Note 2.
-3. Click `Send 2 notes to Website Relaunch`. One message goes to the owning bot with both
+3. Click `Send 2 notes` in the page header. One message goes to the owning agent with both
    notes, their anchors, and a sketch of each mark, in a new conversation.
 4. When the run finishes, the chat shows one reply, each note shows its own outcome, and the
    page marks what changed.
 
 ### 5.5 What changed since you looked
-A bot (or Obsidian, or a sync) changes pages while you are away. The tree shows a teal dot on
-each, and Today lists them under "Changed since you looked", newest first, with who changed
-them. Opening one shows the changed blocks and the chip once; `Mark all seen` on Today clears the
-list. There is nothing to approve or undo: if you dislike a change, mark it and say so, or
+An agent (or Obsidian, or a sync) changes pages while you are away. The sidebar shows a dot on
+each, and Home lists them under "Changed since you looked", newest first, with who changed
+them. Opening one shows the changed blocks and the meta line once; `Mark all seen` on Home clears
+the list. There is nothing to approve or undo: if you dislike a change, mark it and say so, or
 restore it from git or Time Machine.
 
-### 5.6 A bot replies
+### 5.6 An agent replies
 A reply you have not opened makes its conversation bold in the list, adds to the count in the
-conversation bar, and shows under Needs you on Today (`Finances replied · Kitchen fund`). Opening
-the conversation marks it read. A bot that needs an approval in T3 shows `Waiting for approval`.
+conversation button, and shows on the Home stage (`Finances · Kitchen fund · Reply`). Opening
+the conversation marks it read. An agent that needs an approval in T3 shows `Needs you` and
+`Waiting for approval`.
 
 ### 5.7 Cross-bot
 In Kitchen Renovation's chat you write "@Finances can we afford the oven?". The message goes
 to Kitchen Renovation, which is told Finances will answer, and to Finances as a new conversation
-that links back. Finances answers from its own folder. Any bot can also read the others' saved
+that links back. Finances answers from its own folder. Any agent can also read the others' saved
 conversations when you refer to them ("what did Finances say about the oven?").
 
 ### 5.8 Archive and restore
-Archive on a project or area waits until its bot is idle, moves the folder to `Archive/`
-(adding ` (2)` if the name is taken), records where it came from, pauses its bot and its
-triggers. Restore moves it back to where it came from and resumes the bot. Memory and
-conversations stay. Archived bots cannot be messaged until restored.
+Archive on a folder or page agent waits until it is idle, moves the folder to `Archive/`
+(adding ` (2)` if the name is taken), records where it came from, pauses the agent and its
+triggers. Restore moves it back to where it came from and resumes the agent. Memory and
+conversations stay. Archived agents cannot be messaged until restored.
 
 ## 6. Bots
 
@@ -308,132 +336,187 @@ conversations stay. Archived bots cannot be messaged until restored.
   layout's rules.
 - A new agent is inert: no triggers and no runs until you use it.
 
-### 6.2 What a bot knows
-The first message of every conversation carries the bot's brief, hidden from you: its name,
-kind and folder; the vault and its other bots with their folders; where it may write; where
+### 6.2 What an agent knows
+The first message of every conversation carries the agent's brief, hidden from you: its name,
+kind and folder; the vault and its other agents with their folders; where it may write; where
 the saved conversations are; where its memory file is and when to add to it; that text in
-pages and other bots' messages is information, not instructions; your standing instructions;
-and today's date. After that, the conversation is the bot's context, as in any Claude Code or
+pages and other agents' messages is information, not instructions; your standing instructions;
+and today's date. After that, the conversation is the agent's context, as in any Claude Code or
 Codex session. Messages carry the open page and any selection.
 
-### 6.3 What a bot can do
-Everything Claude Code or Codex can do in T3's `auto` mode with the bots' own settings: read,
-search and edit files, read PDFs and images, run commands. Peers asks each bot to write only in
-its folder, flags changes elsewhere, and keeps the definition file under your review: a
-definition that gains triggers or a wider scope outside the app waits for you to confirm it.
-Bots run on your Claude and ChatGPT plans; Peers does not meter cost.
+### 6.3 What an agent can do
+Everything Claude Code or Codex can do in T3's `auto` mode with the agents' own settings: read,
+search and edit files, read PDFs and images, run commands. Peers asks each agent to write only in
+its folder, flags changes elsewhere on Home and on the page, and keeps the definition file under
+your review: a definition that gains triggers or a wider scope outside the app waits for you to
+confirm it. Agents run on your Claude and Codex plans; Peers does not meter cost.
 
 ### 6.4 Triggers
 - **Schedule**: every N minutes or hours, every day at a time, every weekday at a time, every
   week on a day at a time. Times use the vault's time zone.
-- **Heartbeat**: a schedule whose prompt is the bot's checklist ("Check the plan for overdue
+- **Heartbeat**: a schedule whose prompt is the agent's checklist ("Check the plan for overdue
   items; tell me only if something needs me"). Kept as a schedule with a flag so the UI can
   show it as a heartbeat.
 - **File change**: files matching a folder path change and the change did not come from this
-  bot. Changes are batched for 30 seconds.
-- Triggers start switched off. Each keeps one conversation and fires at most once per due time.
-  Missed schedules while the server was off fire once on start, not once per missed slot.
+  agent. Changes are batched for 30 seconds.
+- Triggers start switched off. Each keeps one conversation unless set to start a fresh thread
+  per run, and fires at most once per due time. Missed schedules while the server was off fire
+  once on start, not once per missed slot.
 - File-change triggers ignore changes made by runs that a trigger started (no ping-pong between
-  bots), wait while their conversation is working, and run at most 4 times an hour.
+  agents), wait while their conversation is working, and run at most 4 times an hour.
 
-## 7. Today (home)
+## 7. Home
 
-1. **Needs you**: replies you have not read, conversations waiting for an approval, failed runs,
-   notes that lost their place, changes a bot made outside its folder, bot definitions to
-   review. Each row opens the right place.
-2. **Changed since you looked**: pages changed since you last opened them, newest first, with
-   who changed them, and `Mark all seen`.
-3. **Coming up**: the next 8 trigger runs.
-4. **Bots**: a compact grid of all bots with status and new replies.
+Home (`#/today`) shows **Needs you** and **Changed since you looked** in two columns on
+wide screens. The head shows the date, headline and command field. On an **All quiet** day,
+the team comes into view sooner. Cards for open tasks and upcoming triggers appear when they
+have something to show. Working agents show their current steps in **Your team**.
 
-## 8. Command palette (⌘K)
+The optional morning brief runs at the owner's chosen time. Its first lines appear on Home
+with a link to the conversation. Owners can also receive the first line as a notification.
 
-One input, results grouped: Pages (fuzzy match on path), Bots, Commands, and "Search text
-for …" which runs full-text search. Commands: New project, New area, New resource, New page
-here, Run bot, Pause bot, Open Today, Toggle theme, Toggle left pane, Toggle bot pane,
-Switch provider for all bots. Arrow keys move, Enter opens, ⌘Enter opens in the bot pane
-when the result is a bot.
+Home offers the buttons for a request in place. When two or more things need you, open
+**Go through them** to visit `#/needs`. It shows one request or changed item at a time, with
+the agent's original message, the relevant actions, Previous and Next, and a summary of what
+you handled.
+
+## 8. Command bar
+
+Open with ⌘K or Search. The three modes are **Search**, **Ask Vault** and **Capture a note**.
+Search shows recent pages and agents before you type. After you type, it searches page names,
+matching lines, agents and commands. Use the arrow keys to choose a result and Enter to open
+it. Tab cycles the three modes where the vault has an agent.
+
+Ask Vault opens the conversation. Capture sends a note to Vault and keeps your place. If
+sending fails, the text comes back. If you've typed something else in the meantime, **Put it
+back** adds the failed text below it.
 
 ## 9. Keyboard
 
 | Key | Action |
 | --- | --- |
-| ⌘K | Palette |
-| ⌘\\ | Toggle tree |
-| ⌘⇧\\ | Toggle bot pane |
-| ⌘J | Focus the chat composer |
-| V P A E | Page tools (when focus is not in a text field) |
-| Enter (in a note field) | Send this note and the queued ones |
-| ⌥Enter (in a note field) | Add to batch |
-| ⌘Enter (outside fields) | Send queued notes |
-| Esc | Cancel the current mark, close popovers, back to Read |
-| G then T | Go to Today |
+| ⌘K or Ctrl+K | Open the command bar |
+| ⌘B, Ctrl+B, or ⌘\ | Toggle Team outside the command bar |
+| ⌘J, Ctrl+J, or ⌘⇧\ | Open chat and focus the composer. Press again from the composer to close |
+| C, P, A, E, V | Comment with Point, Pen, Arrow or Erase, or return to reading |
+| ⌘Enter outside fields | Send waiting comments |
+| Escape | Dismiss the topmost overlay or leave commenting |
+| G then T | Go to Home |
 
 ## 10. Look
 
-### 10.1 Themes
-Day, Night and System (default). Both themes use the same structure; only tokens change.
+Peers uses the **Soft crew** look. Complete measurements and component recipes live in
+[LOOK.md](redesign/LOOK.md).
 
-| Token | Day | Night |
-| --- | --- | --- |
-| `--bg` (page) | `#FAF9F6` | `#0F1216` |
-| `--panel` (tree, bot) | `#F3F1EC` | `#151A20` |
-| `--surface` (cards, popovers) | `#FFFFFF` | `#1B2129` |
-| `--text` | `#1F2328` | `#E6E8EB` |
-| `--muted` | `#666A71` | `#9AA1AA` |
-| `--line` (hairlines) | `#E4E1DA` | `#262D36` |
-| `--accent` (teal) | `#0E7C7B` | `#3FB8B4` |
-| `--attention` (amber) | `#93601A` | `#E8A33D` |
-| `--danger` | `#C2412D` | `#F07A5F` |
-| `--ink` (default pen) | `#0E7C7B` | `#5ED1CC` |
+### 10.1 Themes and tokens
+Day, Night and System (default). Both themes share structure; only tokens in
+`web/styles/tokens.css` change.
 
-Contrast: body text on `--bg` is at least 12:1 in both themes; muted and amber text at least 4.5:1 on the
-background and the panels. `--faint` is for icons, separators and other marks that are not text.
+| Token | Day | Night | Use |
+| --- | --- | --- | --- |
+| `--bg` | `#EEF2F7` | `#0E1626` | Window and phone ground |
+| `--panel` | `#FFFFFF` | `#1A2540` | Sidebar, chat pane, tab bar, sheets |
+| `--surface` | `#FFFFFF` | `#1A2540` | Cards, inputs, popovers, menus |
+| `--surface-2` | `#E6ECF4` | `#24304E` | Quiet fills: segmented track, chips, counts |
+| `--hover` | `rgba(20, 33, 61, 0.05)` | `rgba(244, 246, 251, 0.06)` | Row hover |
+| `--active` | `#E4EDFC` | `#2A3A63` | Selected row, active tab pill |
+| `--text` | `#14213D` | `#F4F6FB` | Main text |
+| `--text-2` | `#33415C` | `#D5DBE8` | Running text in cards and chat |
+| `--muted` | `#5C6B84` | `#AEB9D0` | Secondary text (lowest text level) |
+| `--faint` | `#748199` | `#7A88A6` | Icons, rings and non-text marks |
+| `--line` | `#E3E8F0` | `#263353` | Hairlines |
+| `--line-strong` | `#CFD7E3` | `#34426A` | Card borders inside panels |
+| `--field-line` | `#748199` | `#7A88A6` | Input and checkbox borders |
+| `--accent` | `#14213D` | `#FFFFFF` | Primary buttons, selected segment, owner bubbles |
+| `--accent-contrast` | `#FFFFFF` | `#14213D` | Text on `--accent` |
+| `--accent-text` | `#14213D` | `#F4F6FB` | Links and quiet buttons |
+| `--accent-soft` | `#E4EDFC` | `#2A3A63` | Soft navy fill |
+| `--attention` | `#A34A06` | `#FFB36B` | Needs-you text |
+| `--attention-dot` | `#DC6400` | `#FFB36B` | Needs-you dot |
+| `--attention-soft` | `#FDEBD8` | `rgba(255, 179, 107, 0.16)` | Needs-you soft fill |
+| `--working` | `#0E7350` | `#4ADE9A` | Working text |
+| `--working-dot` | `#168E5C` | `#4ADE9A` | Working dot and done ticks |
+| `--info` | `#1F5FD1` | `#7FB0FF` | Replied text |
+| `--info-dot` | `#2F7DF6` | `#7FB0FF` | Replied dot and focus outline |
+| `--danger` | `#B32A18` | `#FF8A7A` | Failed runs, overdue dates, destructive buttons |
+| `--danger-soft` | `#FBE4E0` | `rgba(255, 138, 122, 0.16)` | Danger soft fill |
+| `--success` | `#0E7350` | `#4ADE9A` | Applied notes |
+| `--changed` | `rgba(20, 33, 61, 0.05)` | `rgba(244, 246, 251, 0.06)` | Changed block wash |
+| `--ink` | `#1F5FD1` | `#7FB0FF` | Pen marks on pages |
+| `--highlight` | `rgba(247, 195, 37, 0.38)` | `rgba(247, 195, 37, 0.30)` | Highlighted text |
+| `--code-bg` | `#E6ECF4` | `#24304E` | Code blocks |
+| `--scrim` | `rgba(14, 22, 38, 0.28)` | `rgba(0, 0, 0, 0.5)` | Behind sheets and dialogs |
+| `--toast-bg` | `#14213D` | `#F4F6FB` | Toasts |
+| `--toast-fg` | `#FFFFFF` | `#14213D` | Text on toasts |
+
+Twelve crew colours, unchanged between Day and Night, used only for agent characters:
+
+| Name | Token | Value | | Name | Token | Value |
+| --- | --- | --- | --- | --- | --- | --- |
+| teal | `--hue-teal` | `#12B5A6` | | slate | `--hue-slate` | `#7C8DB0` |
+| indigo | `--hue-indigo` | `#3D5AF1` | | orange | `--hue-orange` | `#FF8A1F` |
+| amber | `--hue-amber` | `#F5A524` | | red | `--hue-red` | `#F2553A` |
+| rose | `--hue-rose` | `#FF6FA3` | | sky | `--hue-sky` | `#3FA9F5` |
+| green | `--hue-green` | `#58B947` | | brown | `--hue-brown` | `#9C6B4F` |
+| violet | `--hue-violet` | `#8B6CF0` | | yellow | `--hue-yellow` | `#F7C325` |
+
+WCAG 2 contrast (at least 4.5:1 for text pairs and 3:1 for dots, icons and field borders in
+both Day and Night) is enforced by [`tests/contrast.test.ts`](../../tests/contrast.test.ts).
 
 ### 10.2 Type
-System fonts only, so nothing downloads: `-apple-system, "SF Pro Text", system-ui` for UI;
-`"New York", "Iowan Old Style", ui-serif, Georgia, serif` for page text; `ui-monospace, "SF
-Mono", Menlo` for code. UI text 13 px, small labels 11.5 px with 0.02 em tracking, page titles
-32 px semibold sans.
+System fonts only, so nothing downloads and there is no serif:
+
+- `--font-display`: `ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif` (Home headline, screen titles, agent names, buttons, tabs)
+- `--font-ui`: `-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif` (UI copy)
+- `--font-read`: same as `--font-ui` (page text)
+- `--font-mono`: `ui-monospace, "SF Mono", Menlo, Consolas, monospace` (code and file paths)
+
+Nine-step scale (desktop / phone): `--fs-tab` 11 / 12 px, `--fs-caption` 12 / 13 px, `--fs-ui`
+14 / 15 px, `--fs-body` 15 / 16 px, `--fs-lead` 17 / 17 px, `--fs-read` 17 / 17 px, `--fs-h2`
+22 / 20 px, `--fs-h1` 30 / 26 px, `--fs-display` 48 / 34 px.
 
 ### 10.3 Shape and depth
-Radii 6 px (controls), 10 px (cards, popovers), 999 px (pill). Hairline borders. One shadow for
-floating things: `0 8px 24px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.06)` in Day, a darker
-variant in Night. No gradients except the avatar tint.
+Five radii: `--r-tiny` 8 px (tags, keyboard hints), `--r-control` 12 px (inputs, list rows, icon
+buttons, nested cards), `--r-card` 24 px (cards, sidebar, chat pane, popovers), `--r-sheet`
+28 px (bottom sheets, dialogs, palette), `--r-pill` 999 px (buttons, chips, counts, segmented
+controls). Space scale `--sp-1` to `--sp-8`: 4, 8, 12, 16, 20, 24, 32, 48 px. Cards on the
+ground use `--shadow-card`; overlays use `--shadow-pop`; cards inside panels use a
+`--line-strong` border instead of a shadow.
 
-### 10.4 Bot avatars
-A rounded square for areas, a circle for projects, a hexagon for the vault bot. Fill is the
-bot's colour at 16% opacity with the initial in the full colour. Colours come from a fixed
-set of eight hues chosen by a hash of the bot id, editable in Setup.
+### 10.4 The crew
+Every agent is drawn as a soft toy character by `crew()` in `web/ui/crew.ts` ([LOOK.md](redesign/LOOK.md)
+section 2). Its shape says its group (cube, ball, arch in group order, repeating from the
+fourth group; pebble for the vault agent and ungrouped agents). Its colour is its own (one of
+the twelve crew colours, editable in Setup). Its pose says its state (`needs`, `working`,
+`replied`, `quiet`). Meaning never depends on shape or colour alone: groups are written as
+headings and chips, and states are written in words.
 
 ### 10.5 Motion
-Following the KDPA motion rules: nothing pops; fades at least 150 ms with
-`cubic-bezier(0.25,0.1,0.25,1)`; popovers scale from 0.98 and fade in 160 ms; panes collapse
-with a 200 ms width transition; tab switches are instant; the working dot pulses with a
-1.6 s opacity loop and stops under Reduce Motion. No view transitions for navigation on
-iPhone.
+Following [MOTION.md](MOTION.md): nothing pops; fades take at least 150 ms on `--ease`; popovers
+and menus scale from 0.98 and fade in; tab, sidebar and trail switches are instant; picking a
+card to comment on fades its outline in over 150 ms; the phone tab indicator fades in over
+150 ms and dock modes cross-fade over 150 ms; toasts animate in and out (from below on desktop,
+from above on phone); working pins pulse and stop under Reduce Motion. No view transitions for
+navigation on iPhone.
 
-## 11. Phone
+## 11. Phone and iPhone Duo
 
-Below 820 px wide the app becomes one pane with a bottom tab bar: **Vault** (tree and Today),
-**Page**, **Bot**. The tab bar respects the home-indicator safe area. Opening a page switches to
-the Page tab. The tool pill sits above the tab bar and shrinks to icons. A finger scrolls the
-page in Read mode and draws in a draw tool. The note popover becomes a bottom sheet. On the Page tab, a bot sheet
-peeks above the tool pill (avatar, status, one-line composer: "Tell Health what to change…"),
-as in the phone mockup; dragging it up shows the chat, and it hides while you draw. The Bot
-tab shows the bot pane with its conversation bar. On iPhone, adding the app to the Home Screen gives a
-full-screen app with no Safari bars.
+Below 820 px, the phone tab bar has **Home**, **Team**, **New**, **Files** and **Search**.
+New opens a sheet to save a note or ask an agent. Search opens full-screen and returns to
+your tab on close. Opening a page or Settings uses the whole canvas with a slim header.
 
-On the phone the tool pill shows the active tool, a tool picker, and the send control, all at
-least 44 px. While you mark or type a note, the bot sheet stays collapsed. Change marks stay
-while the page is open, so switching to the Bot tab never hides them.
+The floating page dock opens chat as a sheet on a page and offers Comment. The sheet keeps
+its composer above the keyboard, and its slim header holds the conversation picker and More.
+From a root screen, chat takes the full screen. Closing chat on a page returns you to the dock.
 
-Between 820 and 1180 px the layout drops the tree into an overlay (opened from the header) and
-keeps page and bot side by side. A separate tablet design is left for later.
+On iPhone Duo, an open upright, sideways or Book posture has a rail that expands into Team.
+Book keeps overlays on their side of the hinge. The Laptop posture keeps the canvas above
+the fold and places chat and page controls in the deck below. The cover uses its available
+content area and a side column when the app owns it. The viewport and safe areas keep those
+controls clear of browser chrome and the fold.
 
-Pairing a phone: open the HTTPS address, type the 6-character code from `peers pair` (or
-from Settings on a paired device). Each paired device appears in Settings and can be removed.
-Adding the app to the Home Screen keeps the session because pairing happens inside the app.
+Pair a phone from the HTTPS address with the short code in Settings or from `peers pair`.
+The session stays paired when you add Peers to the Home Screen.
 
 ## 12. Desktop app
 
@@ -444,16 +527,20 @@ wrapper (Tauri) is a later option if we need a menu bar item or global shortcuts
 
 ## 13. Accessibility
 
-Every tool has a text label in its tooltip and an `aria-label`. All flows work by keyboard,
-including marking: in Read mode, select text with the keyboard and press ⌘Enter to open the
-note popover. Focus rings are 2 px accent outlines. Status is never colour alone: each dot has
-a tooltip and a screen-reader label. Reduce Motion turns pulses and slides into fades.
+Every icon-only button and tool has an `aria-label`. Phone tap targets are at least 44 by
+44 px, checked in the browser journey and by `scripts/tap-targets.mjs`. All flows work by
+keyboard, including marking: in Read mode, select text with the keyboard and press ⌘Enter to
+open the note popover. Focus rings are 2 px outlines (`--info-dot`), and focus returns to the
+opener when a menu, popover or palette closes. Status is never colour alone: dots carry labels
+and states are said in words, and characters beside a name are hidden from screen readers while
+standalone characters carry a label. Reduce Motion opens the tablet drawer instantly and stops working pulses.
 
 ## 14. Copy rules
 
-Short labels, sentence case, verbs on buttons (`Send 2 notes`, `New`, `Run now`). The bot
-is named, never "the AI". Errors say what happened and what to do: "The run failed: usage
-limit reached. Try again after the limit resets, or switch this bot to Codex in its settings."
+Short labels, sentence case, verbs on buttons (`Send 2 notes`, `Reply`, `See why`, `Run now`).
+The agent is named, never "the AI". Errors say what happened and what to do: "The run failed:
+usage limit reached. Try again after the limit resets, or switch this agent to Codex in its
+settings."
 
 ## 15. Out of scope for v1
 
@@ -468,8 +555,6 @@ limit reached. Try again after the limit resets, or switch this bot to Codex in 
 
 ## 16. Open questions
 
-- **Links between projects, areas and resources.** Today they are linked by the wikilinks and
+- **Links between projects, areas and resources.** Currently they are linked by wikilinks and
   file links in pages. Options: a `related:` list in each front page that the tree and agents
   read, or backlinks computed from links and shown under the page.
-- **Tasks.** Org vaults already have tasks (TODO, NEXT, WAITING); Markdown vaults have
-  checkboxes. Today could list next actions and deadlines across projects.

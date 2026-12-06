@@ -86,7 +86,8 @@ export class Triggers {
         }
         if (row.last_slot >= slot.toISOString()) continue;
         this.db.prepare("UPDATE vault_triggers SET last_slot = ? WHERE bot_id = ? AND trigger_id = ?").run(slot.toISOString(), bot.def.id, s.id);
-        if (await this.fire(bot.def.id, s.id, `${s.prompt}\n\n(${describeSchedule(s)}; due ${slot.toISOString()})`, `Schedule: ${s.trigger.prompt}`)) started++;
+        if (await this.fire(bot.def.id, s.id, `${s.prompt}\n\n(${describeSchedule(s)}; due ${slot.toISOString()})`,
+          `Schedule: ${s.trigger.prompt}`, { fresh: !!s.trigger.fresh_thread })) started++;
       }
       // File triggers: after the batch window, within the hourly cap.
       for (const t of (bot.def.triggers ?? []).filter((x): x is FileTrigger => x.kind === "file_change" && !!x.enabled)) {
@@ -117,27 +118,21 @@ export class Triggers {
     return started;
   }
 
-  /** Run a trigger now: into its conversation, or a new one. */
-  async fire(botId: string, triggerId: string, text: string, title: string): Promise<boolean> {
+  /** Run a trigger now: into its conversation, or a new one when fresh is set. */
+  async fire(botId: string, triggerId: string, text: string, title: string, opts: { fresh?: boolean } = {}): Promise<boolean> {
     const key = `${botId}/${triggerId}`;
     if (this.firing.has(key)) return false;
     const bot = this.registry.get(botId);
     if (!bot) return false;
     this.firing.add(key);
     try {
-      const open = this.conversations.triggerThread(botId, triggerId);
-      if (open) await this.conversations.post(open.id, text).then(() => this.markUnread(open.id));
+      const open = opts.fresh ? undefined : this.conversations.triggerThread(botId, triggerId);
+      if (open) await this.conversations.post(open.id, text, { markRead: false });
       else await this.conversations.start(bot, text, { origin: "trigger", trigger_id: triggerId, title });
       return true;
     } finally {
       this.firing.delete(key);
     }
-  }
-
-  /** `post` marks a conversation read for the owner; a trigger run should not. */
-  private markUnread(threadId: string): void {
-    this.db.prepare("UPDATE vault_threads SET seen_at = NULL WHERE thread_id = ? AND seen_at IS NOT NULL")
-      .run(threadId);
   }
 
   /** Next runs, for Today and the settings page. */

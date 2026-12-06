@@ -111,6 +111,7 @@ test("GFM tables with alignment and escaped pipes", () => {
     assert.equal(b[0]!.rows.length, 2);
     assert.equal(plainText(b[0]!.rows[0]![0]!), "QA | sign-off");
     assert.deepEqual(b[0]!.line, [1, 4]);
+    assert.deepEqual([b[0]!.headLine, b[0]!.rowLines], [1, [3, 4]]);
   }
 });
 

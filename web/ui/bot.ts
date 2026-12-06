@@ -4,117 +4,1519 @@
  * switches between them or starts a new one. Writing @Name sends the message to that bot
  * too. Settings (instructions, model, memory, triggers) live on their own page.
  */
+import { COMMENT_STATES, commentActionTarget, commentPlaceLabel, ownsComment } from "../lib/comment-places.ts";
+import { isCommenting } from "../lib/comments.ts";
 import { parseMarkdown } from "../../src/vault/markdown.ts";
-import { h, replace } from "../lib/dom.ts";
+import { h, replace, watchKeyboard } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { renderBlocks } from "../lib/md-dom.ts";
 import { api } from "../lib/api.ts";
-import { ago, clock } from "../lib/time.ts";
+import { agentGroup, cleanOneLine, crewShape, HEADER_GIVE_RIGHT_STEPS, levelFor, selectGiveStepFrom, stripPageExt } from "../lib/agents.ts";
+import { chatComposerEnterAction, isLocalChatThread, phoneBotAlert, shouldShowComposerChips } from "../lib/chat.ts";
+import { CHOICE_REST_MS, didChoiceButtonsMove, RedrawHold, type ChoiceButtonBox } from "../lib/redraw-hold.ts";
+import { ago, clock, stamp } from "../lib/time.ts";
+import { chatSheetHeight, readKeyboardViewport } from "../lib/viewport.ts";
 import {
-  botById, COLOR_VAR, fail, go, loadState, loadThreads, newConversation, openThread, persist, rawUrl,
-  resolveRelative, resolveWiki, sendMessage, store, toast,
+  agentGroups, botById, chatDrafts, closeCompanion, COLOR_VAR, fail, go, goBack, isCompanionOpen, isMobile, isOrdinaryMode, isPhoneTabMode, loadConversation, loadState, loadThreads, loadToday, localChatThreads, newConversation, openThread, persist, rawUrl,
+  resolveRelative, resolveWiki, selectBot, sendMessage, setThreadModel, showChat, store, toast, toggleCompanion, toggleCompanionPin,
 } from "../state.ts";
-import type { BotDetail, BotStatus, Message, ModelChoice, ThreadView, Trigger } from "../types.ts";
-import { avatar, openMenu, statusText } from "./common.ts";
+import type { BotDetail, BotStatus, Conversation, Message, ModelChoice, Note, ThreadView, Trigger } from "../types.ts";
+import { appHeaderSlot, editSpaceComment, showSpaceCommentPlace } from "./apppage.ts";
+import { agentStateMark, canMarkCurrentPage, formatEffort, markToolsFor, openMenu, placeOverlayInDuo, skeletonLines, stateText, withButtonLoading } from "./common.ts";
+import { crew } from "./crew.ts";
+import { focusCompanionDock } from "./dock.ts";
+import { canSendScopedChoiceClick, deferHomeRedraw, measureHomeChoiceButtons, renderBookHomeRight } from "./home.ts";
+import { archiveFolder, openChatMenu, removeAgent, restoreFolder, stopBot } from "./menus.ts";
+import { commentButton, commentTray, deleteComment, redoComment, sendCommentAgain } from "./comments.ts";
+import { openCommentCount, pageComments } from "./comment-places.ts";
+import { onCommentDraftsChanged } from "./comment-drafts.ts";
+import { editNoteComment, showNoteCommentPlace } from "./notes.ts";
+import { openPalette } from "./palette.ts";
+import { renderRunTrail } from "./runs.ts";
+import { finishAfterSheetExit } from "./sheet-motion.ts";
+import { askAnswerButtons, onAskFlightExpire } from "./today.ts";
+import { trailView } from "./trail.ts";
+import { toggleTreePane } from "./tree.ts";
 
 let detailCache: { id: string; data: BotDetail } | undefined;
+let closeSheetFn: (() => void) | undefined;
+let nextSheetOpener: (() => HTMLElement | null) | undefined;
+let focusCommentRow: ((note: Note) => void) | undefined;
+
+export function openPageCommentsAt(note: Note, opener: () => HTMLElement | null): void {
+  const s = store.get();
+  if (s.route.view !== "page" || s.route.path !== note.path) return;
+  if (isMobile()) {
+    if (s.screen !== "chat" || s.paneTab !== "comments") openPhonePageChat(opener, "comments");
+  } else {
+    const owner = botById(s.page?.owner);
+    if (owner) selectBot(owner.id);
+    store.set({ paneTab: "comments", trail: null, trailData: null, showThreads: false });
+    if (!isCompanionOpen(s)) showChat();
+  }
+  focusCommentRow?.(note);
+}
+
+export function goToPageComments(note: Note): void {
+  const opener = document.activeElement;
+  const stop = store.on(["route", "page", "pageError"], (s) => {
+    if (s.route.view !== "page" || s.route.path !== note.path || s.pageError || s.deletedPage) {
+      stop();
+    } else if (s.page?.path === note.path) {
+      stop();
+      queueMicrotask(() => openPageCommentsAt(note, () => opener instanceof HTMLElement && opener.isConnected ? opener : null));
+    }
+  });
+  go({ view: "page", path: note.path });
+}
+
+/** Remember the control that opened the phone sheet, even on a touch tap without focus. */
+export function openPhonePageChat(opener: () => HTMLElement | null, tab: "chat" | "comments"): void {
+  const owner = botById(store.get().page?.owner);
+  if (owner) selectBot(owner.id);
+  nextSheetOpener = opener;
+  store.set({ paneTab: tab, trail: null, trailData: null, showThreads: false });
+  showChat();
+}
+
+/** Single predicate choosing the phone's form of the chat (LAYOUT.md C15.3). */
+function isPhoneChat(s = store.get()): boolean {
+  return isPhoneTabMode(s);
+}
+
+const finePointerMedia = typeof matchMedia === "function" ? matchMedia("(any-pointer: fine)") : null;
+function hasFinePointer(): boolean {
+  return finePointerMedia ? finePointerMedia.matches : true;
+}
+finePointerMedia?.addEventListener?.("change", () => {
+  chatRefs?.syncSendButton?.();
+});
+
+/** C8.9 redraw hold & choice-button rest state for the chat thread (LAYOUT.md C8.9, C15.3). */
+const threadRedrawHold = new RedrawHold({
+  isActive: () => Boolean(chatRefs?.thread.isConnected),
+  hasScrollEnd: typeof window !== "undefined" && "onscrollend" in window,
+});
+let threadTouchActive = false;
+let threadTouchScrolled = false;
+let threadPointerListenersAttached = false;
+let threadChoiceRestUntil = 0;
+let threadChoiceRestTimer: number | undefined;
+let lastRenderedThreadId: string | null = null;
+
+function threadEventElement(target: EventTarget | null): Element | null {
+  if (target instanceof Element) return target;
+  if (target instanceof Node) return target.parentElement;
+  return null;
+}
+
+function isInActiveThread(target: EventTarget | null): boolean {
+  const thread = chatRefs?.thread;
+  if (!thread || !thread.isConnected) return false;
+  const el = threadEventElement(target);
+  return Boolean(el && (el === thread || thread.contains(el)));
+}
+
+function isInChatPressArea(target: EventTarget | null): boolean {
+  const s = store.get();
+  if (s.screen === "chat" && isPhoneChat(s)) {
+    return Boolean(threadEventElement(target)?.closest(".bot-pane"));
+  }
+  return isInActiveThread(target);
+}
+
+function syncThreadChoiceRestClass(thread = chatRefs?.thread): void {
+  if (!thread || !thread.isConnected) return;
+  thread.classList.toggle("choices-resting", Date.now() < threadChoiceRestUntil);
+}
+
+function clearThreadChoiceRest(thread = chatRefs?.thread): void {
+  threadChoiceRestUntil = 0;
+  if (typeof window !== "undefined") clearTimeout(threadChoiceRestTimer);
+  threadChoiceRestTimer = undefined;
+  thread?.classList.remove("choices-resting");
+}
+
+function updateThreadChoiceRest(before: readonly ChoiceButtonBox[] | null, thread: HTMLElement): void {
+  if (before === null) {
+    clearThreadChoiceRest(thread);
+    return;
+  }
+  const after = measureHomeChoiceButtons(thread);
+  if (didChoiceButtonsMove(before, after)) {
+    threadChoiceRestUntil = Math.max(threadChoiceRestUntil, Date.now() + CHOICE_REST_MS);
+    syncThreadChoiceRestClass(thread);
+    if (typeof window !== "undefined") {
+      clearTimeout(threadChoiceRestTimer);
+      threadChoiceRestTimer = window.setTimeout(() => {
+        threadChoiceRestTimer = undefined;
+        syncThreadChoiceRestClass();
+      }, Math.max(0, threadChoiceRestUntil - Date.now()));
+    }
+  } else {
+    syncThreadChoiceRestClass(thread);
+  }
+}
+
+function ensureThreadPointerListeners(): void {
+  if (threadPointerListenersAttached || typeof window === "undefined") return;
+  threadPointerListenersAttached = true;
+  window.addEventListener("pointerdown", (e: PointerEvent) => {
+    if (e.pointerType !== "mouse") {
+      if (!e.isPrimary) return;
+    } else if (e.button !== 0) {
+      return;
+    }
+    if (isInChatPressArea(e.target)) {
+      threadRedrawHold.hold();
+    }
+  }, true);
+  window.addEventListener("pointerup", (e: PointerEvent) => {
+    if (e.pointerType !== "mouse" && !e.isPrimary) return;
+    const wasScrolled = threadTouchScrolled;
+    threadTouchActive = false;
+    threadTouchScrolled = false;
+    if (wasScrolled) threadRedrawHold.releaseAfterScroll();
+    else threadRedrawHold.releaseSoon();
+  }, true);
+  window.addEventListener("touchstart", (e: TouchEvent) => {
+    if (!isInChatPressArea(e.target)) return;
+    const fresh = !threadTouchActive;
+    threadTouchActive = true;
+    if (fresh) {
+      threadTouchScrolled = false;
+      if (!threadRedrawHold.isHeld() || threadRedrawHold.isScrollSettling()) {
+        threadRedrawHold.hold();
+      }
+    }
+  }, { capture: true, passive: true });
+  window.addEventListener("touchend", (e: TouchEvent) => {
+    if (!threadTouchActive || e.touches.length > 0) return;
+    threadTouchActive = false;
+    if (threadTouchScrolled) {
+      threadTouchScrolled = false;
+      threadRedrawHold.releaseAfterScroll();
+    }
+  }, { capture: true, passive: true });
+  window.addEventListener("touchcancel", (e: TouchEvent) => {
+    if (!threadTouchActive || e.touches.length > 0) return;
+    threadTouchActive = false;
+    threadTouchScrolled = false;
+    threadRedrawHold.releaseNow();
+  }, { capture: true, passive: true });
+  window.addEventListener("pointercancel", () => {
+    if (threadTouchActive) {
+      threadTouchScrolled = true;
+      threadRedrawHold.holdScroll();
+      return;
+    }
+    threadRedrawHold.releaseNow();
+  }, true);
+  window.addEventListener("scroll", (e: Event) => {
+    if (!isInActiveThread(e.target)) return;
+    if (threadTouchActive) {
+      threadTouchScrolled = true;
+      threadRedrawHold.holdScroll();
+      threadRedrawHold.onScroll();
+    } else if (threadRedrawHold.isScrollSettling()) {
+      threadRedrawHold.onScroll();
+    }
+  }, { capture: true, passive: true });
+  window.addEventListener("scrollend", (e: Event) => {
+    if (!isInActiveThread(e.target)) return;
+    threadRedrawHold.onScrollEnd();
+  }, { capture: true, passive: true });
+  window.addEventListener("contextmenu", () => {
+    threadTouchActive = false;
+    threadTouchScrolled = false;
+    threadRedrawHold.releaseNow();
+  }, true);
+  window.addEventListener("dragend", () => {
+    threadRedrawHold.releaseSoon();
+  }, true);
+  window.addEventListener("click", () => {
+    threadRedrawHold.releaseAfterClick();
+  }, true);
+  window.addEventListener("blur", (e: Event) => {
+    if (e.target === window) {
+      threadTouchActive = false;
+      threadTouchScrolled = false;
+      threadRedrawHold.releaseNow();
+    }
+  });
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") {
+        threadTouchActive = false;
+        threadTouchScrolled = false;
+        threadRedrawHold.releaseNow();
+      }
+    });
+  }
+  onAskFlightExpire(() => {
+    if (chatRefs?.thread.isConnected) updateChat();
+  });
+}
+
+export function dismissBotChat(): void {
+  const s = store.get();
+  if (s.screen !== "chat") return;
+  if (isMobile() && s.chatFrom === "page" && closeSheetFn) {
+    closeSheetFn();
+  } else {
+    store.set({
+      screen: s.chatFrom,
+      ...(isPhoneChat(s) && s.paneTab !== "chat" ? { paneTab: "chat" } : {}),
+    });
+  }
+}
+
+export function startNewBotConversation(): void {
+  newConversation();
+  focusComposer();
+}
 
 export function mountBot(pane: HTMLElement): void {
-  const rail = h("div", { class: "rail" },
-    h("button", { class: "icon-btn", title: "Show chat (⌘⇧\\)", "aria-label": "Show chat", onclick: () => toggleBotPane() }, icon("sidebarRight", 18)));
+  ensureThreadPointerListeners();
+  try {
+    document.documentElement.classList.toggle("slow-motion", localStorage.getItem("peers.slowMotion") === "1");
+  } catch { /* private mode */ }
+
+  const isSheetOpen = (): boolean => {
+    const s = store.get();
+    return isMobile() && s.screen === "chat" && s.chatFrom === "page";
+  };
+
+  let closing = false;
+  let stopCloseMotion: (() => void) | undefined;
+  let closingPageChatOpenRevision: number | undefined;
+  let restoreFocusOnClose = false;
+  let wasSheetOpen = false;
+  let sheetOpener: (() => HTMLElement | null) | null = null;
+  let stopWaitingForDock: (() => void) | undefined;
+
+  const inertBackground = new Set<HTMLElement>();
+  const setSheetBackgroundInert = (inert: boolean): void => {
+    const app = pane.closest<HTMLElement>('[data-peers-app="1"], #app.app') ?? document.querySelector<HTMLElement>('[data-peers-app="1"]');
+    const selectors = store.get().duo.coverRail !== "none" ? ".page-pane, .tree-pane" : ".page-pane, .tree-pane, .tabbar";
+    const targets = new Set(inert ? app?.querySelectorAll<HTMLElement>(selectors) : undefined);
+    for (const el of inertBackground) {
+      if (targets.has(el)) continue;
+      el.inert = false;
+      el.removeAttribute("aria-hidden");
+      inertBackground.delete(el);
+    }
+    for (const el of targets) {
+      el.inert = true;
+      el.setAttribute("aria-hidden", "true");
+      inertBackground.add(el);
+    }
+  };
+
+  const sheetFocusables = (): HTMLElement[] =>
+    [...pane.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )].filter((el) => {
+      if (el.closest(".hidden")) return false;
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden") return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+
+  const scrim = h("div", { class: "chat-scrim", "aria-hidden": "true" });
+  pane.before(scrim);
+
+  let afterSheetClose: (() => void) | undefined;
+  const cancelClose = (): void => {
+    afterSheetClose = undefined;
+    stopCloseMotion?.();
+    stopCloseMotion = undefined;
+    closingPageChatOpenRevision = undefined;
+    closing = false;
+    pane.classList.remove("sheet-out");
+    scrim.classList.remove("sheet-out");
+  };
+
+  const closeIsCurrent = (s = store.get()): boolean =>
+    closingPageChatOpenRevision === s.pageChatOpenRevision;
+
+  const finishClose = (): void => {
+    if (!isSheetOpen()) {
+      cancelClose();
+      return;
+    }
+    stopCloseMotion = undefined;
+    closingPageChatOpenRevision = undefined;
+    closing = false;
+    restoreFocusOnClose = true;
+    const s = store.get();
+    store.set({
+      screen: s.chatFrom,
+      ...(s.trail
+        ? { trail: null, trailData: null, paneTab: "chat" }
+        : (s.paneTab !== "chat" ? { paneTab: "chat" } : {})),
+    });
+    const after = afterSheetClose;
+    afterSheetClose = undefined;
+    if (after) requestAnimationFrame(after);
+  };
+
+  const closeSheet = (fromDrag = false): void => {
+    if (closing || !isSheetOpen()) return;
+    closeModelMenu?.(false);
+    void getComputedStyle(pane).transform;
+    void getComputedStyle(scrim).opacity;
+    closingPageChatOpenRevision = store.get().pageChatOpenRevision;
+    closing = true;
+    pane.classList.add("sheet-out");
+    scrim.classList.add("sheet-out");
+    if (fromDrag) {
+      pane.style.transform = "";
+      scrim.style.opacity = "";
+    }
+    stopCloseMotion = finishAfterSheetExit(pane, scrim, () => {
+      if (closeIsCurrent()) finishClose();
+    });
+  };
+  closeSheetFn = () => closeSheet();
+
+  const closeOrBack = (): void => {
+    if (isSheetOpen()) closeSheet();
+    else goBack();
+  };
+
+  scrim.addEventListener("click", () => {
+    if (isSheetOpen()) closeSheet();
+  });
+
+  const duoDeckScroll = h("div", { class: "duo-deck-scroll" });
+  const duoDeckBar = h("div", { class: "duo-deck-bar hidden", "aria-label": "Deck controls" }, duoDeckScroll);
+  const grab = h("div", { class: "grab" });
+  const sheetHandle = h("div", { class: "sheet-handle", "aria-hidden": "true" }, grab);
+  const paneBack = h("button", { class: "icon-btn pane-bar-back", "aria-label": "Back", onclick: () => closeOrBack() }, icon("chevronLeft", 20));
+  const paneTabs = h("div", { class: "pane-tabs", role: "tablist", "aria-label": "Work pane" });
+  const paneClose = h("button", { class: "icon-btn pane-bar-close", type: "button", title: "Close chat", "aria-label": "Close chat", onclick: () => closeSheet() }, icon("x", 18));
+  const paneOrdinaryActions = h("div", { class: "pane-bar-actions hidden" });
+  const paneBar = h("div", { class: "pane-bar hidden" }, paneBack, paneTabs, paneOrdinaryActions);
   const head = h("div", { class: "bot-head" });
-  const bar = h("div", { class: "conv-bar" });
   const body = h("div", { class: "bot-body" });
-  pane.append(rail, head, bar, body);
+  let alertEl: HTMLElement | undefined;
+  let lastConvHasAsk = false;
+  pane.append(duoDeckBar, sheetHandle, paneBar, head, body);
+
+  const DRAG_SLOP = 6;
+  let drag: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    baseY: number;
+    dy: number;
+    active: boolean;
+    fromControl: boolean;
+    reduced: boolean;
+    samples: { y: number; t: number }[];
+  } | null = null;
+
+  const activateDrag = (): void => {
+    if (!drag || drag.active) return;
+    drag.active = true;
+    if (closing) cancelClose();
+    try { pane.setPointerCapture(drag.pointerId); } catch { /* synthetic event */ }
+    if (!drag.reduced) {
+      pane.classList.add("dragging");
+      scrim.classList.add("dragging");
+      pane.style.transform = `translateY(${drag.dy}px)`;
+      const h = pane.offsetHeight || 1;
+      scrim.style.opacity = String(Math.max(0, 1 - drag.dy / h));
+    }
+  };
+
+  const onDragMove = (e: PointerEvent): void => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    if (!drag.active) {
+      const deltaY = e.clientY - drag.startY;
+      const deltaX = Math.abs(e.clientX - drag.startX);
+      if (deltaY > DRAG_SLOP && deltaY > deltaX) activateDrag();
+      else return;
+    }
+    drag.samples.push({ y: e.clientY, t: e.timeStamp });
+    while (drag.samples.length > 2 && e.timeStamp - drag.samples[0]!.t > 100) {
+      drag.samples.shift();
+    }
+    drag.dy = Math.max(0, drag.baseY + (e.clientY - drag.startY));
+    if (!drag.reduced) {
+      pane.style.transform = `translateY(${drag.dy}px)`;
+      const h = pane.offsetHeight || 1;
+      scrim.style.opacity = String(Math.max(0, 1 - drag.dy / h));
+    }
+  };
+
+  const endDrag = (e: PointerEvent, cancelled: boolean): void => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    window.removeEventListener("pointermove", onDragMove);
+    window.removeEventListener("pointerup", onDragUp);
+    window.removeEventListener("pointercancel", onDragCancel);
+    const d = drag;
+    drag = null;
+    try {
+      if (pane.hasPointerCapture(d.pointerId)) pane.releasePointerCapture(d.pointerId);
+    } catch { /* not captured */ }
+    if (!d.active) return;
+    if (d.fromControl) {
+      const swallow = (ev: MouseEvent): void => { ev.preventDefault(); ev.stopPropagation(); };
+      pane.addEventListener("click", swallow, true);
+      queueMicrotask(() => pane.removeEventListener("click", swallow, true));
+    }
+    const last = d.samples[d.samples.length - 1]!;
+    const stale = e.timeStamp - last.t > 80;
+    let velocity = 0;
+    if (!cancelled && !stale) {
+      if (e.clientY !== last.y && e.timeStamp > last.t) {
+        d.samples.push({ y: e.clientY, t: e.timeStamp });
+      }
+      const cutoff = e.timeStamp - 100;
+      let ref = d.samples[0]!;
+      for (const sample of d.samples) {
+        if (sample.t >= cutoff) { ref = sample; break; }
+      }
+      const cur = d.samples[d.samples.length - 1]!;
+      const dt = cur.t - ref.t;
+      if (dt > 0) velocity = (cur.y - ref.y) / dt;
+    }
+    const h = pane.offsetHeight || 1;
+    const shouldClose = !cancelled && (d.dy > h * 0.25 || velocity > 0.5);
+    if (!d.reduced) {
+      // Commit the dragged position with transitions disabled before re-enabling transitions.
+      void pane.offsetHeight;
+      if (shouldClose && d.dy >= h - 1) {
+        pane.classList.remove("dragging");
+        scrim.classList.remove("dragging");
+        pane.style.transform = "";
+        scrim.style.opacity = "";
+        finishClose();
+        return;
+      }
+      pane.classList.remove("dragging");
+      scrim.classList.remove("dragging");
+      if (shouldClose) {
+        closeSheet(true);
+      } else {
+        pane.style.transform = "";
+        scrim.style.opacity = "";
+      }
+    } else if (shouldClose) {
+      closeSheet(true);
+    }
+  };
+
+  const onDragUp = (e: PointerEvent): void => endDrag(e, false);
+  const onDragCancel = (e: PointerEvent): void => endDrag(e, true);
+
+  const onDragStart = (e: PointerEvent): void => {
+    if (!isSheetOpen() || store.get().duo.mode === "closed-landscape" || e.button > 0 || drag) return;
+    const fromControl = Boolean((e.target as Element | null)?.closest("button, a, input, textarea, select"));
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const curY = reduced ? 0 : Math.max(0, new DOMMatrix(getComputedStyle(pane).transform).m42 || 0);
+    drag = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      baseY: curY,
+      dy: curY,
+      active: false,
+      fromControl,
+      reduced,
+      samples: [{ y: e.clientY, t: e.timeStamp }],
+    };
+    window.addEventListener("pointermove", onDragMove);
+    window.addEventListener("pointerup", onDragUp);
+    window.addEventListener("pointercancel", onDragCancel);
+    if (!fromControl) {
+      e.preventDefault();
+      activateDrag();
+    }
+  };
+
+  sheetHandle.addEventListener("pointerdown", onDragStart);
+  paneBar.addEventListener("pointerdown", onDragStart);
+  head.addEventListener("pointerdown", onDragStart);
+  body.addEventListener("pointerdown", (e) => {
+    if ((e.target as Element | null)?.closest(".trail-head, .comments-head")) onDragStart(e);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (!isSheetOpen() || closing) return;
+    if (document.querySelector(".menu:not(.hidden), .modal:not(.hidden), .palette:not(.hidden), .model-pop:not(.hidden), .popover:not(.hidden)")) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeSheet();
+      return;
+    }
+    if (e.key === "Tab") {
+      const list = sheetFocusables();
+      if (!list.length) {
+        e.preventDefault();
+        pane.focus();
+        return;
+      }
+      const first = list[0]!;
+      const last = list[list.length - 1]!;
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!active || active === first || !pane.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !pane.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  });
+
+  const syncVisualViewport = (): void => {
+    const s = store.get();
+    const sheetOpen = isSheetOpen();
+    const phoneScreenOpen = isPhoneChat(s) && s.screen === "chat" && !sheetOpen;
+    if (!sheetOpen && !phoneScreenOpen) {
+      pane.style.removeProperty("--sheet-bottom");
+      pane.style.removeProperty("--sheet-h");
+      pane.classList.remove("kb-open", "kb-tight");
+      return;
+    }
+    if (isPhoneChat(s) && threadRedrawHold.defer(syncVisualViewport, "viewport", () => pane.isConnected)) return;
+    const { room, kb, kbOpen } = readKeyboardViewport();
+    const wasKbOpen = pane.classList.contains("kb-open");
+    const thread = chatRefs?.thread.isConnected ? chatRefs.thread : null;
+    const wasAtBottom = thread ? thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80 : false;
+    if (kbOpen) {
+      const isSideSheet = s.duo.mode === "closed-landscape";
+      const sheetH = sheetOpen
+        ? chatSheetHeight(room, true, isSideSheet)
+        : Math.max(0, Math.floor(room));
+      pane.classList.add("kb-open");
+      pane.classList.toggle("kb-tight", room < 220);
+      pane.style.setProperty("--sheet-bottom", `${kb}px`);
+      pane.style.setProperty("--sheet-h", `${sheetH}px`);
+      if (chatRefs?.phoneForm) chatRefs.syncHeight?.();
+      if (thread && (!wasKbOpen || wasAtBottom)) {
+        thread.scrollTop = thread.scrollHeight;
+      }
+    } else {
+      pane.classList.remove("kb-open", "kb-tight");
+      pane.style.removeProperty("--sheet-bottom");
+      pane.style.removeProperty("--sheet-h");
+      if (chatRefs?.phoneForm) chatRefs.syncHeight?.();
+    }
+  };
+
+  window.visualViewport?.addEventListener("resize", syncVisualViewport);
+  window.visualViewport?.addEventListener("scroll", syncVisualViewport);
+  window.addEventListener("resize", syncVisualViewport);
+
+  const syncSheet = (): void => {
+    const s = store.get();
+    const open = isSheetOpen();
+    const bot = botById(s.botId);
+    if (open) {
+      stopWaitingForDock?.();
+      stopWaitingForDock = undefined;
+      // An open can also arrive after finishClose changes the store but before this sync.
+      const reopened = restoreFocusOnClose || (closing && !closeIsCurrent(s));
+      restoreFocusOnClose = false;
+      if (nextSheetOpener) {
+        sheetOpener = nextSheetOpener;
+        nextSheetOpener = undefined;
+      } else if (!wasSheetOpen) {
+        const active = document.activeElement;
+        sheetOpener = active instanceof HTMLElement
+          && active !== document.body
+          && active !== document.documentElement
+          && !pane.contains(active) ? () => active : null;
+      }
+      pane.setAttribute("role", "dialog");
+      pane.setAttribute("aria-modal", "true");
+      pane.setAttribute("aria-label", `Chat with ${bot?.name ?? "agent"}`);
+      pane.tabIndex = -1;
+      setSheetBackgroundInert(true);
+      if (!wasSheetOpen || reopened) {
+        cancelClose();
+        pane.style.transform = "";
+        scrim.style.opacity = "";
+        pane.classList.remove("dragging");
+        scrim.classList.remove("dragging");
+        syncVisualViewport();
+        queueMicrotask(() => {
+          if (!isSheetOpen() || closing) return;
+          if (chatRefs?.input.isConnected) {
+            chatRefs.input.focus({ preventScroll: true });
+          } else if (!pane.contains(document.activeElement)) {
+            (sheetFocusables()[0] ?? pane).focus({ preventScroll: true });
+          }
+        });
+      }
+    } else {
+      pane.removeAttribute("role");
+      pane.removeAttribute("aria-modal");
+      pane.removeAttribute("tabindex");
+      pane.setAttribute("aria-label", "Bot");
+      setSheetBackgroundInert(false);
+      const shouldRestore = restoreFocusOnClose || wasSheetOpen;
+      const opener = sheetOpener;
+      restoreFocusOnClose = false;
+      if (wasSheetOpen || closing) {
+        sheetOpener = null;
+        // Defer class cleanup so app.ts renderLayout() hides the pane on data-screen change first.
+        queueMicrotask(() => {
+          if (isSheetOpen()) return;
+          cancelClose();
+          pane.style.transform = "";
+          scrim.style.opacity = "";
+          pane.classList.remove("dragging");
+          scrim.classList.remove("dragging");
+          syncVisualViewport();
+          if (shouldRestore) {
+            const previous = opener?.();
+            const target = (previous?.isConnected ? previous : null)
+              ?? (isMobile() ? document.querySelector<HTMLElement>(".dock:not(.hidden) .field, .duo-rail-ask") : null);
+            if (target?.isConnected && target.closest(".dock") && readKeyboardViewport().kbOpen) {
+              const route = store.get().route;
+              stopWaitingForDock = watchKeyboard(() => {
+                if (readKeyboardViewport().kbOpen) return;
+                stopWaitingForDock?.();
+                stopWaitingForDock = undefined;
+                queueMicrotask(() => {
+                  if (!isSheetOpen() && store.get().route === route) target.focus({ preventScroll: true });
+                });
+              });
+            } else if (target?.isConnected) {
+              target.focus({ preventScroll: true });
+            }
+          }
+        });
+      } else {
+        syncVisualViewport();
+      }
+    }
+    wasSheetOpen = open;
+  };
+
+  const isSpaceOpen = (): boolean => {
+    const s = store.get();
+    return levelFor(s.route, s.page, s.bots)?.level === "space";
+  };
+
+  const isBookHomeRight = (): boolean => {
+    const s = store.get();
+    return s.duo.mode === "folded-book" && s.route.view === "today" && !s.homeChat;
+  };
+
+  let focusedCommentsPath: string | undefined;
+  let filterPath: string | undefined;
+  let commentFilter: "open" | "all" = "open";
+  let flashRow: Animation | undefined;
+  let flashingRowKey: string | undefined;
+  const retryingComments = new Set<string>();
+  let keepEmptyComments = false;
+  let focusAfterDelete: { key: string; index: number } | undefined;
+  let commentsSignature: string | undefined;
+
+  const useCommentCanvas = (action: () => void, edit = false): void => {
+    if (isSheetOpen()) {
+      afterSheetClose = action;
+      closeSheet();
+    } else if (pane.parentElement?.classList.contains("companion-drawer")) {
+      closeCompanion();
+      queueMicrotask(() => {
+        action();
+        if (!edit) focusCompanionDock();
+      });
+    } else {
+      action();
+    }
+  };
+
+  const showCommentPlace = (note: Note, edit = false): void => {
+    if (note.status === "unresolved") return;
+    useCommentCanvas(() => {
+      const s = store.get();
+      if (s.route.view !== "page" || s.route.path !== note.path || s.page?.path !== note.path) return;
+      if (edit) {
+        const restoreFocus = () => {
+          const current = store.get();
+          if (isOrdinaryMode(current) && !isCompanionOpen(current)) {
+            return document.querySelector<HTMLElement>(".companion-dock");
+          }
+          if (current.paneTab !== "comments" || (isMobile() && current.screen !== "chat")) return null;
+          return body.querySelector<HTMLElement>(`[data-comment-action="edit"][data-comment-key="${CSS.escape(note.client_key)}"]`);
+        };
+        if (s.page.kind === "app") editSpaceComment(note, restoreFocus);
+        else editNoteComment(note, restoreFocus);
+      } else if (s.page.kind === "app") showSpaceCommentPlace(note);
+      else showNoteCommentPlace(note);
+    }, edit);
+  };
+
+  const renderComments = (): Node => {
+    const s = store.get();
+    const { all, open } = pageComments(s);
+    const items = commentFilter === "open" ? open : all;
+    const oldList = body.querySelector<HTMLElement>(".comments-list");
+    const priorTop = oldList?.scrollTop ?? 0;
+    const active = document.activeElement as HTMLElement | null;
+    const activeKey = active?.closest(".comments-view") ? active.dataset.commentKey : undefined;
+    const activeAction = active?.closest(".comments-view") ? active.dataset.commentAction : undefined;
+    const activeFilter = active?.closest(".comments-view") ? active.dataset.commentFilter : undefined;
+    const cards = s.space?.path === s.page?.path ? s.space?.cards : undefined;
+    const multiUser = s.users.length > 1;
+    const rows = items.map((n, index) => {
+      const card = cards?.find((card) => card.id === n.anchor?.card);
+      const author = multiUser ? n.author_name || s.users.find((u) => u.id === n.user_id)?.name
+        || (!n.annotation_id && n.status === "draft" ? s.user?.name : "Unknown author") : "";
+      const state = n.status === "working" ? "state working"
+        : n.status === "failed" || n.status === "unresolved" ? "state needs" : "comment-state";
+      const place = commentPlaceLabel(n, card);
+      const row = h("button", {
+        class: "comment-row", type: "button", dataset: { commentKey: n.client_key },
+        onclick: () => showCommentPlace(n),
+      },
+      h("span", { class: "comment-card" }, place),
+      n.instruction ? h("span", { class: "comment-text" }, n.instruction) : null,
+      h("span", { class: "comment-meta" },
+        author ? h("span", { class: "comment-author" }, `${author} · `) : null,
+        h("span", { class: state }, COMMENT_STATES[n.status].word)),
+      n.reason ? h("span", { class: "comment-reason" }, n.reason) : null) as HTMLButtonElement;
+      const actions: HTMLButtonElement[] = [];
+      if (ownsComment(n, s.user?.id)) {
+        const action = (name: string, label: string, run: () => void, busy = false) => h("button", {
+          type: "button", class: "btn quiet", dataset: { commentKey: n.client_key, commentAction: name },
+          "aria-label": `${label} comment: ${commentActionTarget(n, place)}`,
+          "aria-disabled": busy ? "true" : undefined,
+          onclick: () => { if (!busy) run(); },
+        }, label) as HTMLButtonElement;
+        if (n.status === "draft") actions.push(action("edit", "Edit", () => showCommentPlace(n, true)));
+        if (n.status === "unresolved") actions.push(action("redo", "Redo", () => useCommentCanvas(() => redoComment(n))));
+        if (n.status === "failed") {
+          const busy = retryingComments.has(n.client_key);
+          actions.push(action("send-again", busy ? "Sending…" : "Send again", () => {
+            if (retryingComments.has(n.client_key)) return;
+            retryingComments.add(n.client_key);
+            renderBody();
+            void sendCommentAgain(n).finally(() => {
+              retryingComments.delete(n.client_key);
+              if (store.get().paneTab === "comments") renderBody();
+            });
+          }, busy));
+        }
+        if (["draft", "unresolved", "failed"].includes(n.status)) {
+          actions.push(action("delete", "Delete", () => {
+            keepEmptyComments = true;
+            focusAfterDelete = { key: n.client_key, index };
+            deleteComment(n);
+          }, retryingComments.has(n.client_key)));
+        }
+      }
+      const element = actions.length
+        ? h("div", { class: "comment-row-group", role: "group", "aria-label": place },
+          row, h("div", { class: "comment-row-actions" }, actions)) : row;
+      return { row, element, actions };
+    });
+    const filter = h("div", { class: "comments-filter", role: "group", "aria-label": "Show comments" },
+      (["open", "all"] as const).map((value) => h("button", {
+        class: "btn quiet", type: "button", dataset: { commentFilter: value },
+        "aria-pressed": String(commentFilter === value),
+        onclick: () => {
+          if (commentFilter === value) return;
+          commentFilter = value;
+          body.querySelector(".comments-list")?.scrollTo(0, 0);
+          renderBody();
+        },
+      }, value === "open" ? "Open" : "All")));
+    const list = h("div", { class: "comments-list" }, rows.length ? rows.map(({ element }) => element)
+      : h("p", { class: "comments-empty" }, "No open comments."));
+    queueMicrotask(() => {
+      if (!list.isConnected) return;
+      list.scrollTop = priorTop;
+      const focusedRow = rows.find(({ row }) => row.dataset.commentKey === activeKey);
+      const afterDelete = focusAfterDelete;
+      const removed = afterDelete && !rows.some(({ row }) => row.dataset.commentKey === afterDelete.key);
+      if (removed) focusAfterDelete = undefined;
+      const nextFocus = (removed
+        ? rows[Math.min(afterDelete.index, rows.length - 1)]?.row ?? filter.querySelector<HTMLElement>('[data-comment-filter="open"]')
+        : focusedRow?.actions.find((action) => action.dataset.commentAction === activeAction) ?? focusedRow?.row)
+        ?? [...filter.querySelectorAll("button")].find((button) => button.dataset.commentFilter === activeFilter);
+      nextFocus?.focus({ preventScroll: true });
+      if (flashingRowKey) {
+        const row = rows.find(({ row }) => row.dataset.commentKey === flashingRowKey)?.row;
+        if (row) animateCommentRow(row);
+      }
+    });
+    if (!isPhoneChat(s)) return h("div", { class: "comments-view" }, filter, list);
+    const openCount = openCommentCount(s);
+    const heading = h("h2", {
+      tabindex: -1,
+      "aria-label": openCount > 0 ? `Comments, ${openCount} open` : "Comments",
+    }, "Comments");
+    const path = s.page?.path;
+    const hadHeadingFocus = body.querySelector(".comments-head h2") === document.activeElement;
+    if (s.screen === "chat" && (path !== focusedCommentsPath || hadHeadingFocus)) {
+      queueMicrotask(() => {
+        if (!heading.isConnected || store.get().screen !== "chat") return;
+        heading.focus({ preventScroll: true });
+        focusedCommentsPath = path;
+      });
+    }
+    const commentsHead = h("div", { class: "comments-head" },
+      heading,
+      openCount > 0 ? h("span", { class: "count", "aria-hidden": "true" }, String(openCount)) : null,
+      h("button", {
+        class: "icon-btn comments-close",
+        type: "button",
+        title: "Close chat",
+        "aria-label": "Close chat",
+        onclick: () => closeOrBack(),
+      }, icon("x", 18)));
+    return h("div", { class: "comments-view" }, commentsHead, filter, list);
+  };
+
+  const renderTabs = (focusTab?: "chat" | "comments"): void => {
+    const s = store.get();
+    const active = document.activeElement as HTMLButtonElement | null;
+    const restoreTab = focusTab ?? (active && paneTabs.contains(active) ? active.dataset.paneTab : undefined);
+    if (isPhoneChat(s)) {
+      paneBar.classList.add("hidden");
+      paneTabs.classList.add("hidden");
+      if (paneClose.isConnected) paneClose.remove();
+      paneOrdinaryActions.classList.add("hidden");
+      replace(paneOrdinaryActions);
+      replace(paneTabs);
+      return;
+    }
+    const show = pageComments(s).all.length > 0 || (keepEmptyComments && s.paneTab === "comments");
+    const trailOpen = isSpaceOpen() && Boolean(s.trail);
+    const showBar = show && !trailOpen;
+    paneBar.classList.toggle("hidden", !showBar);
+    paneTabs.classList.toggle("hidden", !showBar);
+    const hideChatHead = show && (trailOpen || s.paneTab !== "chat");
+    if (isSheetOpen() && hideChatHead && !trailOpen) {
+      if (!paneClose.isConnected) paneBar.append(paneClose);
+    } else if (paneClose.isConnected) {
+      paneClose.remove();
+    }
+    const showOrdinaryBarActions = isOrdinaryMode(s) && hideChatHead && !trailOpen;
+    paneOrdinaryActions.classList.toggle("hidden", !showOrdinaryBarActions);
+    if (showOrdinaryBarActions) {
+      replace(
+        paneOrdinaryActions,
+        h("button", {
+          class: ["icon-btn companion-pin-btn", s.companionPinned && "active"],
+          type: "button",
+          title: s.companionPinned ? "Unpin companion" : "Pin companion",
+          "aria-label": s.companionPinned ? "Unpin companion" : "Pin companion",
+          "aria-pressed": s.companionPinned ? "true" : "false",
+          onclick: () => toggleCompanionPin(),
+        }, icon("pin", 16)),
+        h("button", {
+          class: "icon-btn chat-collapse-btn companion-close-btn",
+          type: "button",
+          title: "Close companion (⌘J)",
+          "aria-label": "Close companion",
+          onclick: () => { closeCompanion(); focusCompanionDock(); },
+        }, icon("x", 16)),
+      );
+    } else {
+      replace(paneOrdinaryActions);
+    }
+    if (!showBar) { replace(paneTabs); return; }
+    const openCount = openCommentCount(s);
+    const tabs: { id: "chat" | "comments"; label: string; count?: number }[] = [
+      { id: "chat", label: "Chat" },
+      { id: "comments", label: "Comments", ...(openCount > 0 ? { count: openCount } : {}) },
+    ];
+    const buttons: HTMLButtonElement[] = [];
+    for (let i = 0; i < tabs.length; i++) {
+      const tab = tabs[i]!;
+      const selected = s.paneTab === tab.id;
+      const btn = h("button", {
+        type: "button",
+        role: "tab",
+        dataset: { paneTab: tab.id },
+        "aria-selected": selected ? "true" : "false",
+        "aria-label": tab.count ? `${tab.label}, ${tab.count} open` : undefined,
+        tabindex: selected ? 0 : -1,
+        onclick: () => {
+          const cur = store.get();
+          if (cur.trail || cur.paneTab !== tab.id) {
+            store.set({ trail: null, trailData: null, paneTab: tab.id });
+          }
+        },
+        onkeydown: (e: KeyboardEvent) => {
+          let nextIdx = -1;
+          if (e.key === "ArrowRight") nextIdx = (i + 1) % tabs.length;
+          else if (e.key === "ArrowLeft") nextIdx = (i + tabs.length - 1) % tabs.length;
+          else if (e.key === "Home") nextIdx = 0;
+          else if (e.key === "End") nextIdx = tabs.length - 1;
+          if (nextIdx >= 0) {
+            e.preventDefault();
+            const nextId = tabs[nextIdx]!.id;
+            store.set({ trail: null, trailData: null, paneTab: nextId });
+            renderTabs(nextId);
+          }
+        },
+      }, tab.label, tab.count ? h("span", { class: "count" }, String(tab.count)) : null) as HTMLButtonElement;
+      buttons.push(btn);
+    }
+    replace(paneTabs, ...buttons);
+    if (restoreTab) {
+      buttons.find((b) => b.dataset.paneTab === restoreTab)?.focus({ preventScroll: true });
+    }
+  };
+
+  let deckMeasuring = false;
+  let lastDeckPageKey = "";
+  let deckMo: MutationObserver | undefined;
+
+  const syncDeckFade = (): void => {
+    if (duoDeckBar.classList.contains("hidden") || !duoDeckScroll.isConnected) {
+      delete duoDeckBar.dataset.deckScroll;
+      delete duoDeckBar.dataset.deckFade;
+      return;
+    }
+    const maxScroll = Math.max(0, duoDeckScroll.scrollWidth - duoDeckScroll.clientWidth);
+    if (maxScroll <= 1) {
+      if (duoDeckBar.dataset.deckScroll !== "0") duoDeckBar.dataset.deckScroll = "0";
+      if (duoDeckBar.dataset.deckFade !== "none") duoDeckBar.dataset.deckFade = "none";
+      return;
+    }
+    if (duoDeckBar.dataset.deckScroll !== "1") duoDeckBar.dataset.deckScroll = "1";
+    const atLeft = duoDeckScroll.scrollLeft <= 1;
+    const atRight = duoDeckScroll.scrollLeft >= maxScroll - 1;
+    const fade = atLeft && atRight ? "none" : atLeft ? "right" : atRight ? "left" : "both";
+    if (duoDeckBar.dataset.deckFade !== fade) duoDeckBar.dataset.deckFade = fade;
+  };
+
+  const fitDeckBar = (): void => {
+    if (deckMeasuring) return;
+    if (duoDeckBar.classList.contains("hidden") || !duoDeckBar.isConnected || !duoDeckScroll.isConnected) {
+      delete duoDeckBar.dataset.deckGive;
+      delete duoDeckBar.dataset.deckScroll;
+      delete duoDeckBar.dataset.deckFade;
+      return;
+    }
+    if (duoDeckBar.clientWidth <= 0) return;
+    deckMeasuring = true;
+    try {
+      const prevStep = duoDeckBar.dataset.deckGive;
+      const fits = (): boolean =>
+        duoDeckScroll.scrollWidth <= duoDeckScroll.clientWidth + 0.5
+        && duoDeckBar.scrollWidth <= duoDeckBar.clientWidth + 0.5;
+      const res = selectGiveStepFrom(HEADER_GIVE_RIGHT_STEPS, (step) => {
+        duoDeckBar.dataset.deckGive = step;
+        return fits();
+      });
+      if (duoDeckBar.dataset.deckGive !== res.step) duoDeckBar.dataset.deckGive = res.step;
+      if (res.fitted && duoDeckScroll.scrollLeft !== 0) duoDeckScroll.scrollLeft = 0;
+      if (res.step === "6" && prevStep !== "6") {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && active.matches(".deck-discard") && duoDeckBar.contains(active)) {
+          duoDeckBar.querySelector<HTMLElement>(".deck-send")?.focus({ preventScroll: true });
+        }
+      }
+      syncDeckFade();
+    } finally {
+      deckMo?.takeRecords();
+      deckMeasuring = false;
+    }
+  };
+
+  duoDeckScroll.addEventListener("scroll", syncDeckFade, { passive: true });
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(() => fitDeckBar()).observe(duoDeckBar);
+  }
+  if (typeof MutationObserver === "function") {
+    deckMo = new MutationObserver(() => fitDeckBar());
+    deckMo.observe(duoDeckScroll, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["class", "hidden"],
+    });
+  }
+
+  const renderDeckBar = (): void => {
+    const s = store.get();
+    if (s.duo.mode !== "folded-l") {
+      duoDeckBar.classList.add("hidden");
+      replace(duoDeckScroll);
+      replace(duoDeckBar, duoDeckScroll);
+      delete duoDeckBar.dataset.deckGive;
+      delete duoDeckBar.dataset.deckScroll;
+      delete duoDeckBar.dataset.deckFade;
+      duoDeckScroll.scrollLeft = 0;
+      lastDeckPageKey = "";
+      return;
+    }
+    duoDeckBar.classList.remove("hidden");
+    const pageKey = s.route.view === "page" ? `page:${s.route.path}` : s.route.view;
+    if (pageKey !== lastDeckPageKey) {
+      lastDeckPageKey = pageKey;
+      duoDeckScroll.scrollLeft = 0;
+    }
+    const lvl = levelFor(s.route, s.page, s.bots);
+    const isSpace = lvl?.level === "space" && s.route.view === "page" && s.page?.kind === "app" && s.page.path === s.route.path;
+    const canMark = canMarkCurrentPage(s);
+    const hasSource = s.route.view === "page" && !!s.page && (s.page.kind === "page" || s.page.kind === "text") && s.page.content !== undefined;
+    const marking = canMark && isCommenting(s);
+    const teamBtn = h("button", {
+      type: "button",
+      class: ["btn small deck-btn", s.treeOpen && "active"],
+      dataset: { tap: "extended" },
+      "aria-expanded": s.treeOpen ? "true" : "false",
+      onclick: () => toggleTreePane(),
+    }, icon("agents", 16), h("span", null, "Team"));
+    const homeBtn = h("button", {
+      type: "button",
+      class: ["btn small deck-btn", s.route.view === "today" && "active"],
+      dataset: { tap: "extended" },
+      "aria-current": s.route.view === "today" ? "page" : undefined,
+      onclick: () => go({ view: "today" }),
+    }, icon("home", 16), h("span", null, "Home"));
+    const tasksBtn = h("button", {
+      type: "button",
+      class: ["btn small deck-btn", s.route.view === "tasks" && "active"],
+      dataset: { tap: "extended" },
+      "aria-current": s.route.view === "tasks" ? "page" : undefined,
+      onclick: () => go({ view: "tasks" }),
+    }, icon("tasks", 16), h("span", null, "Tasks"));
+    const searchBtn = h("button", {
+      type: "button",
+      class: "btn small deck-btn",
+      dataset: { tap: "extended" },
+      onclick: () => openPalette(),
+    }, icon("search", 16), h("span", null, "Search"));
+    const rightControls: Node[] = [];
+    let sendBtn: HTMLElement | null = null;
+    if (isSpace && !marking) rightControls.push(appHeaderSlot);
+    if (isSpace || canMark) {
+      const comment = commentButton("deck", undefined, isSpace);
+      comment.update(s);
+      rightControls.push(comment.button);
+    }
+    if (canMark && (!isSpace || marking)) {
+      const tools = h("span", { class: ["deck-tools", !marking && "tools-idle"] }, markToolsFor(s).map((tool) => {
+        const active = s.tool === tool.tool;
+        return h("button", {
+          type: "button",
+          class: ["btn small deck-btn", active && "active"],
+          dataset: { tap: "extended", tool: tool.tool },
+          "aria-pressed": String(active),
+          "aria-label": tool.label,
+          onclick: () => store.set({ tool: tool.tool }),
+        }, icon(tool.icon, 15), h("span", null, tool.label));
+      }));
+      rightControls.push(tools);
+    }
+    if (isSpace || canMark) {
+      const tray = commentTray("deck");
+      tray.update(s);
+      if (tray.discard && !tray.discard.classList.contains("hidden")) rightControls.push(tray.discard);
+      if (!tray.send.classList.contains("hidden")) sendBtn = tray.send;
+    }
+    if (hasSource) {
+      rightControls.push(h("button", {
+        type: "button",
+        class: ["btn small deck-btn", s.showSource && "active"],
+        dataset: { tap: "extended" },
+        "aria-pressed": s.showSource ? "true" : "false",
+        onclick: () => store.set({ showSource: !store.get().showSource, tool: "read" }),
+      }, icon("code", 15), h("span", null, "Source")));
+    }
+    replace(duoDeckScroll, teamBtn, homeBtn, tasksBtn, searchBtn, h("span", { class: "duo-deck-spacer" }), ...rightControls);
+    replace(duoDeckBar, duoDeckScroll, sendBtn);
+    fitDeckBar();
+  };
 
   const renderHead = (): void => {
     const s = store.get();
+    const sameChat = s.screen === "chat" && !s.showThreads
+      && lastRenderedThreadId === `${s.botId}\0${s.threadId ?? ""}`;
+    // The alert above a request can shift its buttons as much as a change to the thread.
+    if (sameChat && isPhoneChat(s) && threadRedrawHold.defer(renderHead, "head", () => {
+      const current = store.get();
+      return pane.isConnected && current.screen === "chat" && !current.showThreads;
+    })) return;
     const bot = botById(s.botId);
-    if (!bot) { replace(head); return; }
+    alertEl?.remove();
+    alertEl = undefined;
+    const bookHomeRight = isBookHomeRight();
+    pane.classList.toggle("is-book-home", bookHomeRight);
+    if (bookHomeRight) {
+      head.classList.add("hidden");
+      return;
+    }
+    const spaceOpen = isSpaceOpen();
+    const hideChatHead = (spaceOpen && Boolean(s.trail)) || (s.paneTab === "comments" && pageComments(s).all.length > 0);
+    head.classList.toggle("hidden", hideChatHead);
+    if (hideChatHead) return;
+    const phone = isMobile();
+    const phoneChat = isPhoneChat(s);
+    const sheetOpen = isSheetOpen();
+    const hasCoverRail = s.duo.coverRail !== "none";
+    const verticalFloatingClose = s.duo.mode === "open-vertical";
+    const homeChatClose = (s.duo.mode === "folded-book" || s.duo.mode === "open-horizontal")
+      && s.route.view === "today"
+      && s.homeChat;
+    const backBtn = (phoneChat ? !sheetOpen : (phone && !spaceOpen && !sheetOpen && !hasCoverRail))
+      ? h("button", { class: "icon-btn", "aria-label": "Back", onclick: () => closeOrBack() }, icon("chevronLeft", 20))
+      : null;
+    const closeBtn = (phoneChat ? sheetOpen : (!hasCoverRail && (sheetOpen || verticalFloatingClose || homeChatClose)))
+      ? h("button", {
+          class: ["icon-btn", homeChatClose && "duo-home-chat-close"],
+          type: "button",
+          title: "Close chat",
+          "aria-label": "Close chat",
+          onclick: () => {
+            if (sheetOpen) closeSheet();
+            else if (homeChatClose) store.set({ homeChat: false });
+            else store.set({ botCollapsed: true });
+          },
+        }, icon("x", 18))
+      : null;
+    const ordinary = !phone && s.duo.mode === "none";
+    const pinPaneBtn = ordinary
+      ? h("button", {
+          class: ["icon-btn companion-pin-btn", s.companionPinned && "active"],
+          type: "button",
+          title: s.companionPinned ? "Unpin companion" : "Pin companion",
+          "aria-label": s.companionPinned ? "Unpin companion" : "Pin companion",
+          "aria-pressed": s.companionPinned ? "true" : "false",
+          onclick: () => toggleCompanionPin(),
+        }, icon("pin", 16))
+      : null;
+    const hidePaneBtn = ordinary
+      ? h("button", {
+          class: "icon-btn chat-collapse-btn companion-close-btn",
+          type: "button",
+          title: "Close companion (⌘J)",
+          "aria-label": "Close companion",
+          onclick: () => { closeCompanion(); focusCompanionDock(); },
+        }, icon("x", 16))
+      : null;
+    if (!bot) { replace(head, backBtn, pinPaneBtn, hidePaneBtn, closeBtn); return; }
     const running = bot.state === "working";
-    replace(head,
-      h("div", { class: "bot-id" },
-        avatar(bot, 36),
-        h("div", { class: "who" },
-          h("div", { class: "name" }, h("span", null, bot.name),
-            bot.needs_review ? h("span", { class: "badge" }, "Review") : null),
-          h("div", { class: "status", title: statusText(bot, s.activity[bot.id]) }, statusText(bot, s.activity[bot.id]))),
-        running
-          ? h("button", { class: "icon-btn", title: "Stop", "aria-label": "Stop", onclick: () => stop(bot) }, icon("pause", 16))
-          : h("button", { class: "icon-btn", title: "Run now", "aria-label": "Run now", onclick: () => runNow(bot) }, icon("play", 16)),
-        h("button", {
-          class: ["icon-btn", s.pinned && "active"], title: s.pinned ? "Unpin (follow the page)" : "Pin this agent",
-          "aria-label": s.pinned ? "Unpin" : "Pin", onclick: () => store.set({ pinned: !s.pinned }),
-        }, icon("pin", 16)),
-        // Memory, triggers and setup are used rarely, so they live on their own page.
-        h("button", { class: "icon-btn", title: "Agent settings: instructions, memory, triggers", "aria-label": "Agent settings", onclick: () => go({ view: "bot", id: bot.id }) }, icon("settings", 16)),
-        h("button", { class: "icon-btn desktop-only", title: "Hide (⌘⇧\\)", "aria-label": "Hide chat", onclick: () => toggleBotPane() }, icon("sidebarRight", 16))));
-  };
-
-  const renderBar = (): void => {
-    const s = store.get();
-    const bot = botById(s.botId);
-    if (!bot) { replace(bar); return; }
+    const stateMark = agentStateMark(bot, undefined, { includeReplied: true, useDockReply: phoneChat && s.chatFrom === "page" });
+    const statusLabel = stateText(bot);
     const current = s.threads.find((t) => t.id === s.threadId);
     const others = s.threads.filter((t) => t.id !== s.threadId && t.unread).length;
-    replace(bar,
-      h("button", {
-        class: ["conv-current", s.showThreads && "open"], "aria-expanded": s.showThreads ? "true" : "false",
-        title: "Conversations", onclick: () => store.set({ showThreads: !s.showThreads }),
+    const moreBtn = h("button", {
+      class: "icon-btn",
+      title: "More",
+      "aria-label": "More",
+      "aria-haspopup": "menu",
+      onclick: () => {
+        const cur = store.get();
+        const curBot = botById(cur.botId) ?? bot;
+        const openConv = openThreadFor(cur);
+        const keepLive = cur.duo.mode === "folded-book" || cur.duo.mode === "folded-l";
+        openChatMenu(moreBtn, curBot, {
+          openConvId: openConv?.id,
+          keepLive,
+          onHideChat: () => toggleBotPane(),
+          ...(isPhoneChat(cur) ? { onNewConversation: () => { newConversation(); focusComposer(); } } : {}),
+        });
       },
-        icon(current ? originIcon(current) : "comment", 14),
-        // Not a second "New" button: a quiet label until there is a conversation to show.
-        s.threadId === "new" || !current
-          ? h("span", { class: "conv-title placeholder" }, s.threads.length ? "New conversation" : "No conversations yet")
-          : h("span", { class: "conv-title" }, current.title),
-        others ? h("span", { class: "count", title: `${others} other conversation${others === 1 ? "" : "s"} with new replies` }, String(others)) : null,
-        h("span", { class: "conv-caret" }, icon("chevronDown", 13))),
-      h("button", { class: "btn small", title: "New conversation", "aria-label": "New conversation", onclick: () => { newConversation(); focusComposer(); } },
-        icon("plus", 13), "New"));
+    }, icon("more", 16));
+    const convTitle = !current
+      ? h("span", { class: "conv-title placeholder" }, s.threads.length ? "New conversation" : "No conversations yet")
+      : h("span", { class: "conv-title" }, current.title);
+    const convContent = stateMark ? [stateMark, h("span", { class: "conv-sep", "aria-hidden": "true" }, "·"), convTitle] : [convTitle];
+    replace(head,
+      h("div", { class: "bot-id" },
+        backBtn,
+        crew(bot, phoneChat ? 36 : (!phone && s.duo.mode === "none" ? 38 : 52)),
+        h("div", { class: "who" },
+          h("div", { class: "name" },
+            h("span", null, bot.name),
+            !phone && bot.needs_review ? h("span", { class: "badge" }, "Review") : null),
+          h("span", { class: "status sr-only" }, statusLabel),
+          h("button", {
+            class: ["conv-current", s.showThreads && "open"],
+            dataset: { tap: "extended" },
+            "aria-expanded": s.showThreads ? "true" : "false",
+            title: "Conversations",
+            onclick: () => store.set({ showThreads: !s.showThreads }),
+          },
+            ...convContent,
+            others ? h("span", { class: "count", title: `${others} other conversation${others === 1 ? "" : "s"} with new replies` }, String(others)) : null,
+            h("span", { class: "conv-caret" }, icon("chevronDown", 13)))),
+        !phone && running
+          ? h("button", {
+              class: "icon-btn",
+              title: "Stop",
+              "aria-label": "Stop",
+              onclick: (e: Event) => void withButtonLoading(e.currentTarget as HTMLButtonElement, () => stopBot(bot), ""),
+            }, icon("pause", 16))
+          : null,
+        !phoneChat && !(hasCoverRail && s.duo.mode === "closed-portrait")
+          ? h("button", {
+              class: "icon-btn",
+              title: "New conversation",
+              "aria-label": "New conversation",
+              onclick: () => { newConversation(); focusComposer(); },
+            }, icon("plus", 16))
+          : null,
+        moreBtn,
+        pinPaneBtn,
+        hidePaneBtn,
+        closeBtn));
+    const conv = s.conversation?.thread.id === s.threadId
+      ? s.conversation
+      : null;
+    const convHasAsk = conv ? Boolean(conv.thread.ask) : Boolean(current?.ask);
+    lastConvHasAsk = convHasAsk;
+    if (phoneChat) {
+      const decision = phoneBotAlert({
+        bot,
+        showThreads: s.showThreads,
+        threadId: s.threadId,
+        convHasAsk,
+        threads: s.threads,
+      });
+      if (decision.show) {
+        alertEl = h("div", { class: ["bot-alert", decision.tone], role: "status" }, decision.text ?? statusLabel);
+        head.after(alertEl);
+      }
+    } else {
+      const askInThread = !s.showThreads && convHasAsk;
+      const showAlert = Boolean(
+        bot.needs_review
+        || bot.state === "waiting"
+        || ((bot.open_asks ?? 0) > 0 && !askInThread)
+        || bot.last_error
+        || bot.paused
+        || bot.state === "paused",
+      );
+      if (showAlert) {
+        const alertTone = bot.needs_review ? "attention"
+          : (bot.paused || bot.state === "paused") ? ""
+          : (bot.state === "waiting" || ((bot.open_asks ?? 0) > 0 && !askInThread)) ? "attention"
+          : bot.last_error ? "error"
+          : "";
+        alertEl = h("div", { class: ["bot-alert", alertTone], role: "status" }, statusLabel);
+        head.after(alertEl);
+      }
+    }
   };
 
   const renderBody = (): void => {
     const s = store.get();
+    if (s.screen !== "chat" || s.paneTab !== "comments" || s.trail || !isPhoneChat(s)
+      || (!keepEmptyComments && !pageComments(s).all.length)) {
+      focusedCommentsPath = undefined;
+    }
+    if (isBookHomeRight()) {
+      const existingRight = body.querySelector<HTMLElement>(".home-book-right");
+      if (existingRight && deferHomeRedraw(() => { if (isBookHomeRight()) renderBody(); }, "book-right")) {
+        return;
+      }
+      closeModelMenu?.(false);
+      chatRefs = undefined;
+      if (existingRight) {
+        const keepTop = existingRight.scrollTop;
+        renderBookHomeRight(existingRight);
+        existingRight.scrollTop = keepTop;
+      } else {
+        replace(body, renderBookHomeRight());
+      }
+      return;
+    }
+    if (isSpaceOpen() && s.trail) {
+      closeModelMenu?.(false);
+      chatRefs = undefined;
+      replace(body, trailView(isSheetOpen() ? () => closeSheet() : undefined, { phoneForm: isPhoneChat(s) }));
+      return;
+    }
+    const comments = s.paneTab === "comments" ? pageComments(s) : undefined;
+    if (comments && (keepEmptyComments || comments.all.length)) {
+      const signature = JSON.stringify([s.page?.path, s.screen, isPhoneChat(s), commentFilter,
+        comments.all, comments.open.map((note) => note.client_key), s.space?.cards, s.user, s.users, [...retryingComments]]);
+      if (signature === commentsSignature && body.firstElementChild?.matches(".comments-view")) return;
+      commentsSignature = signature;
+      closeModelMenu?.(false);
+      chatRefs = undefined;
+      replace(body, renderComments());
+      return;
+    }
     const bot = botById(s.botId);
-    if (!bot) { chatRefs = undefined; replace(body, h("div", { class: "thread" }, h("div", { class: "thread-empty" }, "Open a page to talk to its agent."))); return; }
-    if (s.showThreads) { chatRefs = undefined; replace(body, threadList(bot)); return; }
-    if (!chatRefs || chatRefs.botId !== bot.id || !chatRefs.thread.isConnected) replace(body, chatView(bot));
-    else updateChat();
+    if (!bot) { closeModelMenu?.(false); chatRefs = undefined; replace(body, h("div", { class: "thread" }, h("div", { class: "thread-empty" }, "Open a page to talk to its agent."))); return; }
+    if (s.showThreads) { closeModelMenu?.(false); chatRefs = undefined; replace(body, threadList(bot)); return; }
+    if (!chatRefs || chatRefs.botId !== bot.id || !chatRefs.thread.isConnected) {
+      closeModelMenu?.(false);
+      replace(body, chatView(bot));
+      updateChat();
+      updateModelChip();
+    } else updateChat();
   };
 
-  store.on(["botId", "bots", "pinned", "activity"], renderHead);
-  store.on(["botId", "threads", "threadId", "showThreads"], renderBar);
-  store.on(["botId", "showThreads"], () => { detailCache = undefined; chatRefs = undefined; renderBody(); });
-  store.on(["threads", "threadId"], () => { if (store.get().showThreads) renderBody(); });
-  store.on(["conversation", "threadId", "page", "selection", "bots"], () => updateChat());
+  let phoneChatForm = isPhoneChat();
+  const syncChatForm = (): boolean => {
+    const next = isPhoneChat();
+    if (next) pane.dataset.chatForm = "phone";
+    else delete pane.dataset.chatForm;
+    if (next !== phoneChatForm) {
+      phoneChatForm = next;
+      return true;
+    }
+    return false;
+  };
+  syncChatForm();
+
+  store.on(["duo", "layoutTick"], () => {
+    if (!syncChatForm()) return;
+    const wasFocused = Boolean(chatRefs && document.activeElement === chatRefs.input);
+    const prevCaret = chatRefs ? readCaret(chatRefs.input) : undefined;
+    closeModelMenu?.(false);
+    chatRefs = undefined;
+    renderTabs();
+    renderHead();
+    renderBody();
+    syncSheet();
+    const nextInput = currentChatInput();
+    if (wasFocused && nextInput?.isConnected) {
+      nextInput.focus({ preventScroll: true });
+      if (prevCaret) {
+        const len = nextInput.value.length;
+        nextInput.setSelectionRange(Math.min(prevCaret.start, len), Math.min(prevCaret.end, len));
+      }
+    }
+  });
+  const syncCommentPath = (): void => {
+    const { route } = store.get();
+    const path = route.view === "page" ? route.path : undefined;
+    if (filterPath === path) return;
+    filterPath = path;
+    commentFilter = "open";
+    flashingRowKey = undefined;
+    focusAfterDelete = undefined;
+    keepEmptyComments = false;
+  };
+  const syncCommentViews = (): void => {
+    const s = store.get();
+    if (s.paneTab === "comments" && !keepEmptyComments && !pageComments(s).all.length) {
+      store.set({ paneTab: "chat" });
+      return;
+    }
+    renderTabs();
+    if (s.paneTab === "comments") renderBody();
+  };
+  const animateCommentRow = (row: HTMLButtonElement): void => {
+    if (flashRow?.effect instanceof KeyframeEffect && flashRow.effect.target === row) return;
+    const elapsed = flashRow?.currentTime;
+    flashRow?.cancel();
+    const animation = row.animate([{ backgroundColor: "var(--accent-soft)" }, { backgroundColor: "transparent" }], {
+      duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 120 : 850,
+    });
+    if (typeof elapsed === "number") animation.currentTime = elapsed;
+    flashRow = animation;
+    animation.onfinish = () => {
+      if (flashRow !== animation) return;
+      flashRow = undefined;
+      flashingRowKey = undefined;
+    };
+  };
+  focusCommentRow = (note) => {
+    requestAnimationFrame(() => {
+      const s = store.get();
+      if (s.page?.path !== note.path || s.paneTab !== "comments") return;
+      const { all, open } = pageComments(s);
+      if (commentFilter === "open" && all.some((item) => item.client_key === note.client_key)
+        && !open.some((item) => item.client_key === note.client_key)) {
+        commentFilter = "all";
+        renderBody();
+      }
+      const row = [...body.querySelectorAll<HTMLButtonElement>(".comment-row")]
+        .find((button) => button.dataset.commentKey === note.client_key);
+      if (!row) return;
+      row.scrollIntoView({ block: "nearest" });
+      row.focus({ preventScroll: true });
+      flashRow?.cancel();
+      flashRow = undefined;
+      flashingRowKey = note.client_key;
+      animateCommentRow(row);
+    });
+  };
+  store.on(["route", "page", "bots", "paneTab", "trail", "homeChat", "duo"], () => {
+    syncCommentPath();
+    renderTabs(); renderHead(); renderBody();
+  });
+  store.on(["companionPinned"], () => { renderTabs(); renderHead(); });
+  store.on(["today", "todayError"], () => {
+    if (!isBookHomeRight()) return;
+    renderBody();
+  });
+  store.on(["screen", "chatFrom"], () => {
+    renderTabs();
+    renderHead();
+    const cur = store.get();
+    if ((isSpaceOpen() && cur.trail) || (isPhoneChat(cur) && cur.paneTab === "comments")) renderBody();
+  });
+  store.on(["page", "notes", "users", "space"], syncCommentViews);
+  onCommentDraftsChanged(() => { syncCommentViews(); renderDeckBar(); });
+  store.on(["trailData"], () => { if (isSpaceOpen() && store.get().trail) renderBody(); });
+  store.on(["route", "page", "tool", "notes", "showSource", "treeOpen", "space", "duo", "layoutTick"], renderDeckBar);
+  store.on(["botId", "bots", "pinned", "threads", "threadId", "showThreads", "layout", "layoutTick", "duo"], () => {
+    renderHead();
+    if (isBookHomeRight()) renderBody();
+  });
+  store.on(["conversation"], (s) => {
+    const conv = s.conversation?.thread.id === s.threadId
+      ? s.conversation
+      : null;
+    const current = s.threads.find((t) => t.id === s.threadId);
+    const hasAsk = conv ? Boolean(conv.thread.ask) : Boolean(current?.ask);
+    if (hasAsk !== lastConvHasAsk) {
+      lastConvHasAsk = hasAsk;
+      renderHead();
+    }
+  });
+  store.on(["botId", "showThreads"], () => { closeModelMenu?.(false); detailCache = undefined; chatRefs = undefined; renderBody(); });
+  store.on(["threads", "threadId", "chatDraftRevision"], () => { if (store.get().showThreads) renderBody(); });
+  store.on(["conversation", "threadId", "page", "selection", "bots", "user", "users", "chatDraftRevision"], () => updateChat());
+  store.on(["botId", "threads", "threadId", "draftModel"], updateModelChip);
+  store.on(["screen", "chatFrom", "pageChatOpenRevision", "botId", "bots", "layoutTick", "duo"], syncSheet);
+  renderTabs();
+  renderDeckBar();
   renderHead();
-  renderBar();
   renderBody();
+  syncSheet();
 }
 
 export function toggleBotPane(): void {
-  const v = !store.get().botCollapsed;
+  const s = store.get();
+  if (isOrdinaryMode(s)) {
+    const wasOpen = isCompanionOpen(s);
+    toggleCompanion();
+    if (wasOpen) focusCompanionDock();
+    return;
+  }
+  if (s.route.view === "today" || (s.duo.mode === "none" && (s.route.view === "tasks" || s.route.view === "settings" || s.route.view === "needs"))) {
+    const next = !s.homeChat;
+    store.set({ homeChat: next, ...(next && s.botCollapsed ? { botCollapsed: false } : {}) });
+    return;
+  }
+  const v = !s.botCollapsed;
   store.set({ botCollapsed: v });
   persist("botCollapsed", v ? "1" : "0");
 }
 
+function currentChatInput(): HTMLTextAreaElement | undefined {
+  return chatRefs?.input;
+}
+
 function focusComposer(): void {
   setTimeout(() => chatRefs?.input.focus(), 30);
-}
-
-async function runNow(bot: BotStatus): Promise<void> {
-  try {
-    const r = await api.post<{ thread_id: string }>(`/api/bots/${bot.id}/run`);
-    toast(`${bot.name} is on it`);
-    openThread(bot.id, r.thread_id);
-  } catch (err) { fail(err); }
-}
-
-async function stop(bot: BotStatus): Promise<void> {
-  try {
-    await api.post(`/api/bots/${bot.id}/stop`);
-    toast(`Stopped ${bot.name}`);
-  } catch (err) { fail(err); }
 }
 
 async function detail(id: string): Promise<BotDetail> {
@@ -132,23 +1534,46 @@ function originIcon(t: ThreadView): string {
 
 function threadList(bot: BotStatus): Node {
   const s = store.get();
-  const rows = s.threads.map((t) => h("div", { class: ["conv-row", t.id === s.threadId && "current", t.unread && "unread"] },
-    h("button", { class: "conv-open", onclick: () => openThread(bot.id, t.id) },
+  const phoneChat = isPhoneChat(s);
+  const newRow = phoneChat
+    ? h("div", { class: "conv-row conv-row-new", role: "listitem" },
+        h("button", {
+          class: "conv-open",
+          type: "button",
+          onclick: () => { newConversation(); focusComposer(); },
+        },
+          icon("plus", 16),
+          h("div", { class: "conv-text" },
+            h("div", { class: "conv-name" }, "New conversation"))))
+    : null;
+  const rows = s.threads.map((t) => h("div", { class: ["conv-row", t.id === s.threadId && "current", t.unread && "unread"], role: "listitem" },
+    h("button", { class: "conv-open", type: "button", onclick: () => openThread(bot.id, t.id) },
       icon(originIcon(t), 15),
       h("div", { class: "conv-text" },
         h("div", { class: "conv-name" }, t.title),
         h("div", { class: "conv-meta" },
-          t.state === "working" ? "Working… · " : t.state === "failed" ? "Failed · " : t.state === "waiting" ? "Waiting for approval · " : "",
-          t.origin === "trigger" ? "Trigger · " : t.origin === "mention" ? "Mentioned · " : t.origin === "notes" ? "Notes · " : "",
+          t.state === "working"
+            ? [h("span", { class: "shimmer-text working" }, cleanOneLine(t.activity) || "Working…"), " · "]
+            : t.state === "failed" ? "Failed · " : t.state === "waiting" ? "Waiting for approval · " : "",
+          t.origin === "trigger" ? "Trigger · " : t.origin === "mention" ? "Mentioned · " : t.origin === "notes" ? "Comments · " : "",
           ago(t.updated_at))),
       t.unread ? h("span", { class: "dot changed", "aria-label": "new reply" }) : null),
     h("button", {
-      class: "icon-btn", "aria-label": `More for ${t.title}`,
+      class: "icon-btn", type: "button", "aria-label": `More for ${t.title}`,
       onclick: (e: MouseEvent) => openMenu([
         { label: "Archive", icon: "archive", run: () => void archive(bot, t) },
       ], { x: e.clientX - 140, y: e.clientY + 8 }),
     }, icon("more", 14))));
+  const drafts = localChatThreads(bot.id).map((draft) => h("div", {
+    class: ["conv-row", "conv-row-draft", draft.id === s.threadId && "current"], role: "listitem",
+  }, h("button", { class: "conv-open", type: "button", onclick: () => openThread(bot.id, draft.id) },
+    icon("comment", 15),
+    h("div", { class: "conv-text" },
+      h("div", { class: "conv-name" }, draft.title),
+      h("div", { class: "conv-meta" }, "Draft")))));
   return h("div", { class: "conv-list", role: "list" },
+    newRow,
+    drafts,
     rows.length ? rows : h("p", { class: "muted", style: { padding: "12px 16px" } }, `No conversations with ${bot.name} yet.`));
 }
 
@@ -162,33 +1587,593 @@ async function archive(bot: BotStatus, t: ThreadView): Promise<void> {
 
 // ------------------------------------------------------------------ chat
 
-let chatRefs: { thread: HTMLElement; ctxChips: HTMLElement; input: HTMLTextAreaElement; live: HTMLElement; botId: string } | undefined;
+type ModelValue = { provider?: string; model?: string; thinking?: string };
+type DraftCaret = { start: number; end: number };
+function readCaret(input: HTMLTextAreaElement): DraftCaret {
+  return {
+    start: input.selectionStart,
+    end: input.selectionEnd,
+  };
+}
+
+let chatRefs: {
+  thread: HTMLElement;
+  ctxChips: HTMLElement;
+  input: HTMLTextAreaElement;
+  live: HTMLElement;
+  composer: HTMLElement;
+  modelChip: HTMLButtonElement;
+  modelChipText: HTMLElement;
+  botId: string;
+  phoneForm: boolean;
+  syncHeight?: () => void;
+  syncSendButton?: () => void;
+  updateChips?: () => void;
+  saveDraft?: () => void;
+  syncDraft?: (adopting?: boolean) => void;
+} | undefined;
 let dropPage = false;
 let dropSelection = false;
+let modelsCache: ModelChoice[] | null = null;
+let modelsPromise: Promise<ModelChoice[]> | undefined;
+let closeModelMenu: ((restoreFocus?: boolean) => void) | undefined;
+
+export function invalidateModelsCache(): void {
+  modelsCache = null;
+  modelsPromise = undefined;
+  if (chatRefs?.modelChip.isConnected) void loadModels();
+}
+
+function loadModels(): Promise<ModelChoice[]> {
+  if (!modelsPromise) {
+    modelsPromise = api.get<{ models: ModelChoice[] }>("/api/models")
+      .then((r) => {
+        modelsCache = r.models;
+        updateModelChip();
+        return r.models;
+      })
+      .catch(() => {
+        modelsPromise = undefined;
+        return modelsCache ?? [];
+      });
+  }
+  return modelsPromise;
+}
+
+function openThreadFor(s = store.get()): ThreadView | undefined {
+  if (!s.threadId || isLocalChatThread(s.threadId)) return undefined;
+  return s.threads.find((t) => t.id === s.threadId);
+}
+
+function activeModel(bot: BotStatus, s = store.get()): ModelValue {
+  const thread = openThreadFor(s);
+  if (thread?.model) return thread.model;
+  if (s.draftModel) {
+    if (s.draftModel.provider && (s.draftModel.model || s.draftModel.provider !== bot.model?.provider)) {
+      return { ...s.draftModel };
+    }
+    return { ...bot.model, ...s.draftModel };
+  }
+  return { ...bot.model };
+}
+
+function resolveModelEntry(m: ModelValue, list: ModelChoice[]): ModelChoice | undefined {
+  if (m.model) {
+    const exact = list.find((c) => (!m.provider || c.provider === m.provider) && c.model === m.model);
+    if (exact) return exact;
+  }
+  if (m.provider) {
+    return list.find((c) => c.provider === m.provider && c.isDefault) ?? list.find((c) => c.provider === m.provider);
+  }
+  return undefined;
+}
+
+function compactModelLabel(raw: string): string {
+  return raw
+    .replace(/^(?:Claude|OpenAI|Google)\s+/i, "")
+    .replace(/\s*\(demo\)\s*$/i, "")
+    .trim() || raw;
+}
+
+function formatModelSummary(bot: BotStatus, s = store.get()): { chipLabel: string; fullTitle: string; ariaLabel: string } {
+  const m = activeModel(bot, s);
+  const entry = resolveModelEntry(m, modelsCache ?? []);
+  const modelLabel = entry?.label ?? m.model ?? (PROVIDER_SHORT[m.provider ?? ""] ?? m.provider ?? "Claude");
+  const shortLabel = compactModelLabel(modelLabel);
+  const effortEntry = m.thinking ? entry?.efforts.find((e) => e.id === m.thinking) : undefined;
+  const effortLabel = m.thinking ? formatEffort(m.thinking, effortEntry?.label) : "";
+  const chipLabel = effortLabel ? `${shortLabel} · ${effortLabel}` : shortLabel;
+  const fullTitle = effortLabel ? `${modelLabel} · ${effortLabel}` : modelLabel;
+  const ariaLabel = effortLabel ? `Model: ${modelLabel}, ${effortLabel} effort. Change` : `Model: ${modelLabel}. Change`;
+  return { chipLabel, fullTitle, ariaLabel };
+}
+
+function updateModelChip(): void {
+  if (!chatRefs || !chatRefs.modelChip.isConnected) return;
+  const s = store.get();
+  const bot = botById(s.botId);
+  if (!bot || chatRefs.botId !== bot.id) return;
+  const { chipLabel, fullTitle, ariaLabel } = formatModelSummary(bot, s);
+  chatRefs.modelChipText.textContent = chipLabel;
+  chatRefs.modelChip.title = fullTitle;
+  chatRefs.modelChip.setAttribute("aria-label", ariaLabel);
+}
+
+function pickEffort(efforts: { id: string; label: string }[], current?: string): string | undefined {
+  if (!efforts.length) return undefined;
+  if (current && efforts.some((e) => e.id === current)) return current;
+  if (efforts.some((e) => e.id === "medium")) return "medium";
+  return undefined;
+}
+
+function modelMenu(bot: BotStatus, composer: HTMLElement, chip: HTMLButtonElement, returnFocusEl: HTMLElement = chip): void {
+  if (closeModelMenu) {
+    closeModelMenu(true);
+    return;
+  }
+  const s0 = store.get();
+  const hasThread = Boolean(openThreadFor(s0));
+  const titleText = hasThread ? "Model for this conversation" : "Model for the next conversation";
+  const initial = activeModel(bot, s0);
+  let state: ModelValue = { ...initial };
+  let models: ModelChoice[] = modelsCache ?? [];
+  let closed = false;
+
+  const sheet = isMobile();
+  const scrim = sheet ? h("div", { class: "scrim" }) : null;
+  const heading = h("h3", null, titleText);
+  const providerWrap = h("div", null);
+  const modelWrap = h("div", null);
+  const effortWrap = h("div", null);
+
+  const saveAgentDefault = async (choice: ModelValue): Promise<void> => {
+    const m: Record<string, string> = {};
+    if (choice.provider) m.provider = choice.provider;
+    if (choice.model) m.model = choice.model;
+    if (choice.thinking) m.thinking = choice.thinking;
+    try {
+      const data = await api.patch<BotDetail>(`/api/bots/${bot.id}`, { model: Object.keys(m).length ? m : null });
+      detailCache = { id: bot.id, data };
+      await loadState();
+    } catch (err) {
+      fail(err);
+    }
+  };
+
+  const alsoInput = h("input", {
+    type: "checkbox",
+    onchange: () => {
+      if (alsoInput.checked) void saveAgentDefault(state);
+    },
+  }) as HTMLInputElement;
+
+  const pop = h("div", { class: "pop model-pop", role: "dialog", "aria-label": titleText },
+    heading,
+    providerWrap,
+    modelWrap,
+    effortWrap,
+    h("div", { class: "also-foot" },
+      h("label", { class: "also" }, alsoInput, h("span", null, `Also use for new conversations with ${bot.name}`)),
+      h("div", { class: "note" }, "This conversation changes from your next message.")));
+
+  const applyChoice = async (next: ModelValue, prev: ModelValue): Promise<void> => {
+    state = next;
+    const thread = openThreadFor();
+    if (thread) {
+      const ok = await setThreadModel(thread.id, next);
+      if (!ok) {
+        state = prev;
+        if (!closed) renderControls(false);
+        return;
+      }
+      if (alsoInput.checked) void saveAgentDefault(next);
+    } else {
+      store.set({ draftModel: next });
+      if (alsoInput.checked) void saveAgentDefault(next);
+    }
+  };
+
+  const renderEfforts = (providerModels: ModelChoice[]): void => {
+    const chosen = providerModels.find((m) => m.model === state.model)
+      ?? providerModels.find((m) => m.isDefault)
+      ?? providerModels[0];
+    const efforts = chosen?.efforts ?? [];
+    effortWrap.classList.toggle("hidden", efforts.length === 0);
+    if (!efforts.length) { replace(effortWrap); return; }
+    const effortItems = efforts.map((e) => ({
+      value: e.id,
+      el: h("button", { class: "chip" }, formatEffort(e.id, e.label)) as HTMLButtonElement,
+    }));
+    wireRadioGroup(effortItems, state.thinking ?? "", (val) => {
+      if (val === state.thinking) return;
+      const prev = { ...state };
+      const next: ModelValue = {
+        ...(state.provider ? { provider: state.provider } : {}),
+        ...(state.model ? { model: state.model } : {}),
+        thinking: val,
+      };
+      void applyChoice(next, prev);
+    });
+    replace(effortWrap,
+      h("div", { class: "lbl" }, "Effort"),
+      h("div", { class: "effort", role: "radiogroup", "aria-label": "Effort" }, effortItems.map((i) => i.el)));
+  };
+
+  const renderModelsAndEfforts = (): void => {
+    const provider = state.provider || "claude";
+    const list = models.filter((m) => m.provider === provider);
+    const activeId = state.model ?? list.find((m) => m.isDefault)?.model ?? list[0]?.model ?? "";
+    const modelItems = list.map((m) => {
+      const selected = m.model === activeId;
+      const tick = h("span", { class: "tick", "aria-hidden": "true" }, selected ? icon("check", 16) : null);
+      const el = h("button", { class: ["opt", selected && "on"] }, tick, h("span", null, m.label)) as HTMLButtonElement;
+      return { value: m.model, el, tick, choice: m };
+    });
+    const syncVisuals = (val: string): void => {
+      for (const item of modelItems) {
+        const on = item.value === val;
+        item.el.classList.toggle("on", on);
+        replace(item.tick, on ? icon("check", 16) : null);
+      }
+    };
+    wireRadioGroup(modelItems, activeId, (val) => {
+      if (val === state.model) return;
+      const prev = { ...state };
+      const picked = list.find((m) => m.model === val);
+      const effort = pickEffort(picked?.efforts ?? [], state.thinking);
+      const next: ModelValue = {
+        provider,
+        model: val,
+        ...(effort ? { thinking: effort } : {}),
+      };
+      syncVisuals(val);
+      state = next;
+      renderEfforts(list);
+      void applyChoice(next, prev);
+    });
+    replace(modelWrap,
+      h("div", { class: "lbl" }, "Model"),
+      h("div", { class: "models", role: "radiogroup", "aria-label": "Model" },
+        modelItems.length ? modelItems.map((i) => i.el) : skeletonLines(["68%", "84%", "56%"], { compact: true, label: "Loading models" })));
+    renderEfforts(list);
+  };
+
+  const renderControls = (focusFirst: boolean): void => {
+    const ready = (store.get().engine?.providers ?? []).filter((p) => p.ready).map((p) => p.provider);
+    const providers = ready.length ? ready : [...new Set(models.map((m) => m.provider))];
+    const activeProvider = state.provider && providers.includes(state.provider)
+      ? state.provider
+      : state.provider || providers[0] || "claude";
+    if (!state.provider) state.provider = activeProvider;
+    const providerItems = providers.map((p) => ({
+      value: p,
+      el: h("button", { dataset: { tap: "extended" } }, PROVIDER_SHORT[p] ?? p) as HTMLButtonElement,
+    }));
+    providerWrap.classList.toggle("hidden", providerItems.length === 0);
+    if (providerItems.length) {
+      wireRadioGroup(providerItems, activeProvider, (val) => {
+        if (val === state.provider) return;
+        const prev = { ...state };
+        const list = models.filter((m) => m.provider === val);
+        const defModel = list.find((m) => m.isDefault) ?? list[0];
+        const effort = pickEffort(defModel?.efforts ?? [], state.thinking);
+        const next: ModelValue = {
+          provider: val,
+          ...(defModel ? { model: defModel.model } : {}),
+          ...(effort ? { thinking: effort } : {}),
+        };
+        state = next;
+        renderModelsAndEfforts();
+        void applyChoice(next, prev);
+      });
+      replace(providerWrap,
+        h("div", { class: "lbl" }, "Provider"),
+        h("div", { class: "seg", role: "radiogroup", "aria-label": "Provider" }, providerItems.map((i) => i.el)));
+    } else {
+      replace(providerWrap);
+    }
+    renderModelsAndEfforts();
+    if (focusFirst) {
+      const target = pop.querySelector<HTMLElement>('[role="radio"][tabindex="0"], button, input');
+      target?.focus();
+    }
+  };
+
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close(true);
+    }
+  };
+  const onDown = (e: PointerEvent): void => {
+    const target = e.target as Node | null;
+    if (!target || pop.contains(target) || chip.contains(target)) return;
+    close(true);
+  };
+  let outsideTimer: number | undefined;
+  if (!sheet) {
+    outsideTimer = window.setTimeout(() => document.addEventListener("pointerdown", onDown, true), 0);
+  }
+  if (scrim) scrim.addEventListener("click", () => close(true));
+  document.addEventListener("keydown", onKey, true);
+
+  function close(restoreFocus = true): void {
+    if (closed) return;
+    closed = true;
+    clearTimeout(outsideTimer);
+    document.removeEventListener("pointerdown", onDown, true);
+    document.removeEventListener("keydown", onKey, true);
+    scrim?.remove();
+    pop.remove();
+    chip.setAttribute("aria-expanded", "false");
+    closeModelMenu = undefined;
+    if (restoreFocus && returnFocusEl.isConnected && getComputedStyle(returnFocusEl).display !== "none") {
+      returnFocusEl.focus();
+    } else if (restoreFocus && chatRefs?.input.isConnected) {
+      chatRefs.input.focus();
+    }
+  }
+
+  closeModelMenu = close;
+  chip.setAttribute("aria-expanded", "true");
+  if (scrim) {
+    document.body.append(scrim, pop);
+    if (isPhoneChat(s0)) {
+      const anchor = returnFocusEl.getBoundingClientRect();
+      placeOverlayInDuo(pop, { x: 0, y: anchor.top - 6, anchorX: anchor.left + anchor.width / 2, preferAbove: true });
+    }
+  } else {
+    composer.appendChild(pop);
+  }
+  renderControls(true);
+
+  if (!modelsCache) {
+    void loadModels().then((loaded) => {
+      if (closed) return;
+      models = loaded;
+      renderControls(false);
+    });
+  }
+}
+
+function insertMentionAt(input: HTMLTextAreaElement): void {
+  const pos = input.selectionStart ?? input.value.length;
+  const before = input.value.slice(0, pos);
+  const at = before && !/\s$/.test(before) ? " @" : "@";
+  input.value = before + at + input.value.slice(pos);
+  input.focus();
+  input.setSelectionRange(pos + at.length, pos + at.length);
+  input.dispatchEvent(new Event("input"));
+}
 
 function chatView(bot: BotStatus): Node {
+  lastRenderedThreadId = null;
+  clearThreadChoiceRest();
+  const phoneChat = isPhoneChat();
   const thread = h("div", { class: "thread", role: "log", "aria-live": "polite" });
-  const live = h("div", { class: "live-line hidden" });
+  const live = h("div", { class: "live-line chat-live hidden" });
   const ctxChips = h("div", { class: "ctx-chips" });
   const input = h("textarea", { rows: 1, placeholder: `Message ${bot.name}`, "aria-label": `Message ${bot.name}` }) as HTMLTextAreaElement;
-  const sendBtn = h("button", { class: "send-btn", title: "Send (Enter)", "aria-label": "Send", disabled: true }, icon("send", 15)) as HTMLButtonElement;
+  let sendBtnMode: "send" | "stop" = "send";
+  const sendBtn = h("button", {
+    class: "send-btn",
+    type: "button",
+    title: phoneChat ? "Send" : "Send (Enter)",
+    "aria-label": "Send",
+    dataset: { tap: "extended" },
+    disabled: true,
+  }, icon("send", 15)) as HTMLButtonElement;
+  const modelChipText = h("span", null);
+  const modelChip = h("button", {
+    class: "chip model-chip",
+    type: "button",
+    dataset: { tap: "extended" },
+    "aria-haspopup": "dialog",
+    "aria-expanded": "false",
+    onclick: () => modelMenu(botById(bot.id) ?? bot, composer, modelChip),
+  }, h("span", { class: "model-ico", "aria-hidden": "true" }, icon("sparkle", 16)), modelChipText) as HTMLButtonElement;
+  const composerAdd = phoneChat
+    ? h("button", {
+        class: "composer-add",
+        type: "button",
+        title: "Add",
+        "aria-label": "Add",
+        "aria-haspopup": "menu",
+        onclick: () => {
+          const s = store.get();
+          const curBot = botById(bot.id) ?? bot;
+          const isSpaceCtx = levelFor(s.route, s.page, s.bots)?.level === "space";
+          const { chipLabel } = formatModelSummary(curBot, s);
+          const r = composerAdd!.getBoundingClientRect();
+          openMenu([
+            ...(s.page
+              ? [{
+                  label: isSpaceCtx ? "This space" : "This page",
+                  checked: !dropPage,
+                  icon: !dropPage ? "check" : undefined,
+                  run: () => { dropPage = !dropPage; updateContextChips(); },
+                }]
+              : []),
+            { label: "Mention an agent…", icon: "at", run: () => insertMentionAt(input) },
+            { label: `Model: ${chipLabel}`, icon: "sparkle", run: () => modelMenu(curBot, composer, modelChip, composerAdd!) },
+          ], { x: r.left, y: r.top - 6, anchorX: r.left + r.width / 2, preferAbove: true });
+        },
+      }, icon("plus", 18)) as HTMLButtonElement
+    : null;
   // @ is how a message reaches another agent too; the button makes that findable.
-  const mentionBtn = h("button", {
-    class: "mention-btn", type: "button", title: "Mention another agent (@)", "aria-label": "Mention another agent",
-    onclick: () => {
-      const pos = input.selectionStart ?? input.value.length;
-      const before = input.value.slice(0, pos);
-      const at = before && !/\s$/.test(before) ? " @" : "@";
-      input.value = before + at + input.value.slice(pos);
-      input.focus();
-      input.setSelectionRange(pos + at.length, pos + at.length);
-      input.dispatchEvent(new Event("input"));
-    },
-  }, icon("at", 16));
+  const mentionBtn = phoneChat
+    ? null
+    : h("button", {
+        class: "mention-btn", type: "button", title: "Mention another agent (@)", "aria-label": "Mention another agent",
+        dataset: { tap: "extended" },
+        onclick: () => insertMentionAt(input),
+      }, icon("at", 16));
   const mentions = h("div", { class: "menu mention-list hidden", role: "listbox" });
-  const grow = (): void => { input.style.height = "auto"; input.style.height = `${Math.min(180, input.scrollHeight)}px`; };
+  const grow = (): void => {
+    const wasAtBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+    if (!phoneChat) {
+      input.style.height = "auto";
+      input.style.height = `${Math.min(180, input.scrollHeight)}px`;
+      return;
+    }
+    const cs = getComputedStyle(input);
+    const lineH = parseFloat(cs.lineHeight) || 21.6;
+    const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    const borderY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+    const oneLineH = 44;
+    const fiveLineH = Math.ceil(lineH * 5 + padY + borderY);
+    let maxH = fiveLineH;
+    const paneEl = composer.closest<HTMLElement>(".bot-pane");
+    if (paneEl && paneEl.clientHeight > 0) {
+      const paneH = paneEl.clientHeight;
+      const headEl = paneEl.querySelector<HTMLElement>(".bot-head:not(.hidden)");
+      const handleEl = paneEl.querySelector<HTMLElement>(".sheet-handle");
+      const alertBanner = paneEl.querySelector<HTMLElement>(".bot-alert");
+      const liveH = live.classList.contains("hidden") ? 0 : live.offsetHeight;
+      const compCs = getComputedStyle(composer);
+      const compPadY = (parseFloat(compCs.paddingTop) || 0) + (parseFloat(compCs.paddingBottom) || 0);
+      const chipsH = ctxChips.classList.contains("hidden")
+        ? 0
+        : ctxChips.offsetHeight + (parseFloat(getComputedStyle(ctxChips).marginBottom) || 0);
+      const modelH = getComputedStyle(modelChip).display === "none" ? 0 : modelChip.offsetHeight;
+      const handleH = handleEl && getComputedStyle(handleEl).display !== "none" ? handleEl.offsetHeight : 0;
+      const headH = headEl ? headEl.offsetHeight : 0;
+      const alertH = alertBanner ? alertBanner.offsetHeight : 0;
+      const chromeH = handleH + headH + alertH + liveH + compPadY + chipsH + modelH;
+      const minThreadH = paneH >= 220 ? 56 : 0;
+      const roomCap = Math.max(oneLineH, Math.floor(paneH - chromeH - minThreadH));
+      maxH = Math.min(fiveLineH, roomCap);
+    }
+    input.style.minHeight = "0px";
+    input.style.height = "0px";
+    const contentH = Math.ceil(input.scrollHeight + borderY);
+    input.style.minHeight = "";
+    const targetH = Math.max(oneLineH, Math.min(maxH, contentH));
+    input.style.height = `${targetH}px`;
+    input.style.overflowY = contentH > maxH ? "auto" : "hidden";
+    if (wasAtBottom && thread.isConnected) thread.scrollTop = thread.scrollHeight;
+    if (paneEl?.classList.contains("kb-tight") && paneEl.scrollHeight > paneEl.clientHeight) {
+      paneEl.scrollTop = paneEl.scrollHeight;
+    }
+  };
+  const syncSendButton = (): void => {
+    const s = store.get();
+    const curBot = botById(bot.id) ?? bot;
+    const conv = s.conversation?.thread.id === s.threadId
+      ? s.conversation
+      : null;
+    const working = curBot.state === "working" || conv?.thread.state === "working";
+    const hasText = Boolean(input.value.trim());
+    const nextMode: "send" | "stop" = phoneChat && working && !hasText ? "stop" : "send";
+    if (nextMode !== sendBtnMode) {
+      sendBtnMode = nextMode;
+      replace(sendBtn, nextMode === "stop" ? icon("stop", 14) : icon("send", 15));
+    }
+    sendBtn.classList.toggle("is-stop", nextMode === "stop");
+    if (nextMode === "stop") {
+      sendBtn.disabled = false;
+      sendBtn.title = "Stop";
+      sendBtn.setAttribute("aria-label", "Stop");
+    } else {
+      sendBtn.disabled = !hasText;
+      sendBtn.title = !phoneChat && hasFinePointer() ? "Send (Enter)" : "Send";
+      sendBtn.setAttribute("aria-label", "Send");
+    }
+  };
+  const updateContextChips = (): void => {
+    if (!composer.isConnected && chatRefs?.input !== input) return;
+    // Focus and keyboard geometry can change on pointerdown, before the click runs.
+    if (phoneChat && threadRedrawHold.defer(updateContextChips, "chips",
+      () => chatRefs?.input === input && composer.isConnected)) return;
+    const s = store.get();
+    const wasAtBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+    const decision = shouldShowComposerChips({
+      phoneForm: phoneChat,
+      hasPage: Boolean(s.page),
+      pageAttached: !dropPage,
+      hasSelection: Boolean(s.selection),
+      selectionAttached: !dropSelection,
+      inputFocused: document.activeElement === input,
+      hasText: Boolean(input.value.trim()),
+    });
+    const chips: Node[] = [];
+    const isSpaceCtx = levelFor(s.route, s.page, s.bots)?.level === "space";
+    if (decision.showPageChip && s.page) {
+      chips.push(h("span", { class: "ctx-chip" },
+        icon(isSpaceCtx ? "app" : "file", 12),
+        h("span", null, isSpaceCtx ? "Space" : s.page.path.split("/").pop()!),
+        h("button", {
+          type: "button",
+          "aria-label": "Remove page from context",
+          dataset: { tap: "extended" },
+          onmousedown: (e: MouseEvent) => e.preventDefault(),
+          onclick: () => { dropPage = true; updateContextChips(); },
+        }, icon("x", 11))));
+    } else if (decision.showAddPageChip && s.page) {
+      chips.push(h("button", {
+        type: "button",
+        class: "chip",
+        dataset: { tap: "extended" },
+        onclick: () => { dropPage = false; updateContextChips(); },
+      }, "+ page"));
+    }
+    if (decision.showSelectionChip && s.selection) {
+      chips.push(h("span", { class: "ctx-chip" },
+        icon("highlighter", 12),
+        h("span", null, `"${s.selection.text.slice(0, 40)}${s.selection.text.length > 40 ? "…" : ""}"`),
+        h("button", {
+          type: "button",
+          "aria-label": "Remove selection from context",
+          dataset: { tap: "extended" },
+          onmousedown: (e: MouseEvent) => e.preventDefault(),
+          onclick: () => { dropSelection = true; updateContextChips(); },
+        }, icon("x", 11))));
+    }
+    replace(ctxChips, chips);
+    ctxChips.classList.toggle("hidden", !decision.showBar || chips.length === 0);
+    if (phoneChat) {
+      grow();
+      if (wasAtBottom && thread.isConnected) thread.scrollTop = thread.scrollHeight;
+    }
+  };
+  let draftThread = store.get().threadId;
+  const initialDraft = chatDrafts.read(bot.id, draftThread);
+  input.value = initialDraft.text;
+  input.setSelectionRange(initialDraft.selectionStart, initialDraft.selectionEnd);
+
+  const saveDraft = (startIfLoading = false): void => {
+    const s = store.get();
+    if (chatRefs?.input !== input || s.botId !== bot.id || s.threadId !== draftThread) return;
+    if (!draftThread && startIfLoading && input.value) draftThread = newConversation();
+    if (!draftThread) return;
+    chatDrafts.save(bot.id, draftThread, {
+      text: input.value,
+      selectionStart: input.selectionStart,
+      selectionEnd: input.selectionEnd,
+    });
+  };
+
+  const syncDraft = (adopting = false): void => {
+    const nextThread = store.get().threadId;
+    const draft = chatDrafts.read(bot.id, nextThread);
+    if (adopting && input.value === draft.text) {
+      draftThread = nextThread;
+      saveDraft();
+      return;
+    }
+    if (nextThread === draftThread && input.value === draft.text) return;
+    if (nextThread !== draftThread) mentions.classList.add("hidden");
+    draftThread = nextThread;
+    input.value = draft.text;
+    input.setSelectionRange(draft.selectionStart, draft.selectionEnd);
+    if (phoneChat || draft.text) grow();
+    else input.style.removeProperty("height");
+  };
+
   const send = async (): Promise<void> => {
-    const text = input.value.trim();
+    const draftText = input.value;
+    const text = draftText.trim();
     if (!text) return;
     const s = store.get();
     const context = {
@@ -196,43 +2181,117 @@ function chatView(bot: BotStatus): Node {
       ...(s.selection && !dropSelection ? { selection: s.selection.text } : {}),
     };
     input.value = "";
+    saveDraft();
     grow();
-    sendBtn.disabled = true;
     dropSelection = false;
-    try { await sendMessage(bot.id, text, Object.keys(context).length ? context : undefined); } catch (err) { fail(err); input.value = text; grow(); }
+    syncSendButton();
+    updateContextChips();
+    try {
+      await sendMessage(bot.id, text, Object.keys(context).length ? context : undefined, { draftText });
+    } catch (err) {
+      fail(err);
+    }
   };
   input.addEventListener("input", () => {
+    saveDraft(true);
     grow();
-    sendBtn.disabled = !input.value.trim();
+    syncSendButton();
+    if (phoneChat) updateContextChips();
     const m = /@([\w -]{0,20})$/.exec(input.value.slice(0, input.selectionStart ?? input.value.length));
     if (m) showMentions(mentions, input, m[1]!);
     else mentions.classList.add("hidden");
   });
+  input.addEventListener("keyup", () => saveDraft());
+  input.addEventListener("mouseup", () => saveDraft());
+  input.addEventListener("select", () => saveDraft());
+  input.addEventListener("selectionchange", () => saveDraft());
+  input.addEventListener("blur", (e: FocusEvent) => {
+    saveDraft();
+    if (phoneChat) {
+      if (ctxChips.contains(e.relatedTarget as Node | null)) return;
+      updateContextChips();
+    }
+  });
+  if (phoneChat) {
+    input.addEventListener("focus", () => updateContextChips());
+  }
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-      if (!mentions.classList.contains("hidden")) {
+    if (e.key === "Enter") {
+      const action = chatComposerEnterAction({
+        key: e.key,
+        shiftKey: e.shiftKey,
+        metaKey: e.metaKey,
+        ctrlKey: e.ctrlKey,
+        isComposing: e.isComposing,
+        keyCode: e.keyCode,
+        hasFinePointer: hasFinePointer(),
+        mentionsOpen: !mentions.classList.contains("hidden"),
+      });
+      if (action === "pick-mention") {
         e.preventDefault();
         (mentions.querySelector("button") as HTMLButtonElement | null)?.click();
         return;
       }
-      e.preventDefault();
-      void send();
+      if (action === "send") {
+        e.preventDefault();
+        void send();
+        return;
+      }
     }
-    if (e.key === "Escape") mentions.classList.add("hidden");
+    if (e.key === "Escape" && !mentions.classList.contains("hidden")) {
+      e.stopPropagation();
+      mentions.classList.add("hidden");
+    }
   });
-  sendBtn.addEventListener("click", () => void send());
-  const composer = h("div", { class: "composer", style: { position: "relative" } }, mentions, ctxChips,
-    h("div", { class: "composer-box" }, input, mentionBtn, sendBtn),
-    h("div", { class: "composer-hint" }, "Enter sends · Shift+Enter adds a line · @ brings in another agent"));
-  chatRefs = { thread, ctxChips, input, live, botId: bot.id };
+  sendBtn.addEventListener("click", () => {
+    if (sendBtnMode === "stop") {
+      const curBot = botById(bot.id) ?? bot;
+      void withButtonLoading(sendBtn, () => stopBot(curBot), "");
+      return;
+    }
+    void send();
+  });
+  const composer = phoneChat
+    ? h("div", { class: "composer" }, mentions,
+        h("div", { class: "composer-box" },
+          ctxChips,
+          h("div", { class: "composer-row" }, composerAdd, input, sendBtn)),
+        modelChip)
+    : h("div", { class: "composer" }, mentions,
+        h("div", { class: "composer-box" },
+          ctxChips,
+          h("div", { class: "composer-row" }, input),
+          h("div", { class: "composer-tools" }, modelChip, h("span", { class: "grow" }), mentionBtn, sendBtn)),
+        h("div", { class: "composer-hint" }, "Enter sends · Shift+Enter adds a line · @ brings in another agent"));
+  chatRefs = {
+    thread,
+    ctxChips,
+    input,
+    live,
+    composer,
+    modelChip,
+    modelChipText,
+    botId: bot.id,
+    phoneForm: phoneChat,
+    syncHeight: grow,
+    syncSendButton,
+    updateChips: updateContextChips,
+    saveDraft: () => saveDraft(true),
+    syncDraft,
+  };
+  const root = h("div", { class: "bot-body" }, thread, live, composer);
   updateChat();
-  return h("div", { class: "bot-body" }, thread, live, composer);
+  updateModelChip();
+  if (input.value) requestAnimationFrame(() => grow());
+  void loadModels();
+  return root;
 }
 
 function showMentions(list: HTMLElement, input: HTMLTextAreaElement, prefix: string): void {
   const bots = store.get().bots.filter((b) => b.id !== store.get().botId && !b.archived && b.name.toLowerCase().startsWith(prefix.toLowerCase())).slice(0, 6);
   if (!bots.length) { list.classList.add("hidden"); return; }
   replace(list, bots.map((b) => h("button", {
+    type: "button",
     role: "option",
     onclick: () => {
       const pos = input.selectionStart ?? input.value.length;
@@ -240,20 +2299,61 @@ function showMentions(list: HTMLElement, input: HTMLTextAreaElement, prefix: str
       input.value = before + input.value.slice(pos);
       list.classList.add("hidden");
       input.focus();
+      input.setSelectionRange(before.length, before.length);
+      chatRefs?.saveDraft?.();
+      chatRefs?.syncHeight?.();
+      chatRefs?.syncSendButton?.();
+      chatRefs?.updateChips?.();
     },
-  }, avatar(b, 18), b.name, h("span", { class: "muted", style: { marginLeft: "auto", fontSize: "11.5px" } }, "also gets this"))));
+  }, crew(b, 22), b.name, h("span", { class: "muted", style: { marginLeft: "auto", fontSize: "var(--fs-caption)" } }, "also gets this"))));
   list.classList.remove("hidden");
+}
+
+function chatSkeleton(): HTMLElement {
+  return h("div", { class: "chat-skeleton", role: "status", "aria-label": "Loading conversation" },
+    h("div", { class: "chat-skel-row bot" },
+      h("span", { class: "chat-skel-avatar", "aria-hidden": "true" }),
+      h("div", { class: "skeleton compact chat-skel-lines", "aria-hidden": "true" },
+        h("div", { class: "bar", style: { width: "86%" } }),
+        h("div", { class: "bar", style: { width: "62%" } }))),
+    h("div", { class: "chat-skel-row mine" },
+      h("div", { class: "skeleton compact chat-skel-lines", "aria-hidden": "true" },
+        h("div", { class: "bar", style: { width: "100%" } }),
+        h("div", { class: "bar", style: { width: "68%" } }))),
+    h("div", { class: "chat-skel-row bot" },
+      h("span", { class: "chat-skel-avatar", "aria-hidden": "true" }),
+      h("div", { class: "skeleton compact chat-skel-lines", "aria-hidden": "true" },
+        h("div", { class: "bar", style: { width: "92%" } }),
+        h("div", { class: "bar", style: { width: "74%" } }),
+        h("div", { class: "bar", style: { width: "48%" } }))));
 }
 
 /** Patch the open chat in place: the composer keeps its text while messages update. */
 function updateChat(): void {
   const s = store.get();
   if (!chatRefs || chatRefs.botId !== s.botId || !chatRefs.thread.isConnected) return;
-  const { thread, ctxChips, live, input } = chatRefs;
+  const { thread, live, input } = chatRefs;
   const bot = botById(s.botId);
   if (!bot) return;
+  const renderKey = `${bot.id}\0${s.threadId ?? ""}`;
+  const adoption = s.chatThreadAdoption;
+  if (adoption?.saved === s.threadId && lastRenderedThreadId === `${bot.id}\0${adoption.local}`) {
+    // The optimistic messages are already on screen. Keep their DOM and the live caret.
+    chatRefs.syncDraft?.(true);
+    lastRenderedThreadId = renderKey;
+    return;
+  }
+  const conv = s.conversation?.thread.id === s.threadId ? s.conversation : null;
+  const loadingThread = Boolean(s.threadId && !isLocalChatThread(s.threadId) && !conv);
+  const sameThread = !loadingThread && lastRenderedThreadId !== null && lastRenderedThreadId === renderKey && thread.children.length > 0;
+  if (sameThread && threadRedrawHold.defer(updateChat, "thread",
+    () => chatRefs?.thread === thread && thread.isConnected)) return;
+  if (!sameThread) threadRedrawHold.releaseNow();
+  chatRefs.syncDraft?.();
+  const beforeChoiceBoxes = sameThread ? measureHomeChoiceButtons(thread) : null;
+  const prevScrollTop = thread.scrollTop;
   const atBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
-  const conv = s.conversation && (s.conversation.thread.id === s.threadId || s.conversation.thread.id === "new") ? s.conversation : null;
+  const working = conv?.thread.state === "working";
   const items = conv?.messages ?? [];
   if (input.placeholder !== `Message ${bot.name}`) input.placeholder = `Message ${bot.name}`;
   const intro: Node[] = [];
@@ -269,35 +2369,136 @@ function updateChat(): void {
     input.focus();
     input.setSelectionRange(text.length, text.length);
   };
-  replace(thread, items.length
-    ? [...intro, ...items.map((m, idx) => renderMessage(m, bot, items[idx - 1]))]
-    : h("div", { class: "thread-empty" }, avatar(bot, 44),
-      h("p", { class: "lead" }, s.threads.length ? `New conversation with ${bot.name}` : `${bot.name} hasn't said anything yet`),
-      h("p", null, bot.kind === "vault" ? "It looks after the whole vault. Ask about anything in it." : `It looks after ${bot.path}. Ask it to write or change a page, or mark a page and send notes.`),
-      // Starting points: they fill the box, they do not send.
-      h("div", { class: "suggestions" }, suggestionsFor(bot).map((text) =>
-        h("button", { class: "suggestion", onclick: () => suggest(text) }, icon("sparkle", 13), h("span", null, text))))));
+  const TEN_MIN = 10 * 60 * 1000;
+  const convNotes = conv?.notes ?? [];
+  const messageNodes: Node[] = [];
+  for (let idx = 0; idx < items.length; idx++) {
+    const m = items[idx]!;
+    const prev = items[idx - 1];
+    const currT = Date.parse(m.at);
+    const prevT = prev ? Date.parse(prev.at) : NaN;
+    const needStamp = !prev || (Number.isFinite(currT) && Number.isFinite(prevT) && currT - prevT >= TEN_MIN);
+    if (needStamp) {
+      const label = stamp(m.at);
+      if (label) messageNodes.push(h("div", { class: "day-line" }, label));
+    }
+    messageNodes.push(renderMessage(m, bot, prev, convNotes));
+  }
+  replace(thread, loadingThread
+    ? chatSkeleton()
+    : items.length || working
+      ? [...intro, ...messageNodes]
+      : h("div", { class: "thread-empty" }, crew(bot, 96, { grounded: true }),
+        h("p", { class: "lead" }, s.threads.length ? `New conversation with ${bot.name}` : `${bot.name} hasn't said anything yet`),
+        h("p", null, bot.kind === "vault" ? "It looks after the whole vault. Ask about anything in it." : `It looks after ${bot.path}. Ask it to write or change a page, or comment on one.`),
+        // Starting points: they fill the box, they do not send.
+        h("div", { class: "suggestions" }, suggestionsFor(bot).map((text) =>
+          h("button", { class: "suggestion", onclick: () => suggest(text) }, icon("sparkle", 13), h("span", null, text))))));
+  const lastItem = items[items.length - 1];
+  if (working && (lastItem?.role !== "bot" || !lastItem.streaming)) {
+    thread.append(
+      h("div", { class: "msg thinking", role: "status", "aria-label": `${bot.name} is thinking` },
+        crew(bot, 28),
+        h("div", { class: "thinking-body" },
+          h("span", { class: "shimmer-text working thinking-label" }, "Thinking…"),
+          h("div", { class: "skeleton compact", "aria-hidden": "true" },
+            h("div", { class: "bar", style: { width: "78%" } }),
+            h("div", { class: "bar", style: { width: "52%" } })))),
+    );
+  }
+  if (
+    conv?.thread.ask &&
+    conv.thread.state !== "working" &&
+    lastItem?.role === "bot" &&
+    !lastItem.pending &&
+    !items.some((i) => i.pending)
+  ) {
+    thread.append(h("div", { class: "ask-wait" }, h("span", { class: "state needs" }, "Waiting for your answer")));
+    if (conv.thread.ask.answers.length > 0) thread.append(quickReplies(bot, conv));
+  }
   if (conv?.thread.state === "failed" && conv.thread.error) {
     thread.append(h("div", { class: "request-flag" }, icon("alert", 12), `The run failed: ${conv.thread.error}`));
   }
   if (atBottom || items.some((i) => i.pending)) thread.scrollTop = thread.scrollHeight;
-  const working = conv?.thread.state === "working";
+  else if (sameThread) thread.scrollTop = prevScrollTop;
+  if (!loadingThread) {
+    lastRenderedThreadId = renderKey;
+    updateThreadChoiceRest(beforeChoiceBoxes, thread);
+  } else {
+    lastRenderedThreadId = null;
+    clearThreadChoiceRest(thread);
+  }
   live.classList.toggle("hidden", !working);
-  replace(live, h("span", { class: "dot working" }), "Working…");
-  // Context chips: the open page and the current selection.
-  const chips: Node[] = [];
-  if (s.page && !dropPage) {
-    chips.push(h("span", { class: "ctx-chip" }, icon("file", 12), h("span", null, s.page.path.split("/").pop()!),
-      h("button", { "aria-label": "Remove page from context", onclick: () => { dropPage = true; updateChat(); } }, icon("x", 11))));
-  } else if (s.page) {
-    chips.push(h("button", { class: "chip", onclick: () => { dropPage = false; updateChat(); } }, "+ page"));
+  if (working) {
+    const activity = cleanOneLine(conv.thread.activity)
+      || (conv.thread.bot_id === bot.id ? cleanOneLine(bot.activity) : "")
+      || "Working…";
+    replace(
+      live,
+      h("div", { class: "progress-bar working", "aria-hidden": "true" }),
+      h("div", { class: "chat-live-row" },
+        h("span", { class: "state working" },
+          h("span", { class: "shimmer-text working" }, activity))),
+    );
+  } else {
+    replace(live);
   }
-  if (s.selection && !dropSelection) {
-    chips.push(h("span", { class: "ctx-chip" }, icon("highlighter", 12), h("span", null, `"${s.selection.text.slice(0, 40)}${s.selection.text.length > 40 ? "…" : ""}"`),
-      h("button", { "aria-label": "Remove selection from context", onclick: () => { dropSelection = true; updateChat(); } }, icon("x", 11))));
-  }
-  replace(ctxChips, chips);
-  ctxChips.classList.toggle("hidden", chips.length === 0);
+  // Context chips and Send/Stop button update without disturbing thread DOM.
+  chatRefs.updateChips?.();
+  chatRefs.syncSendButton?.();
+  updateModelChip();
+}
+
+function quickReplies(bot: BotStatus, conv: Conversation): HTMLElement {
+  const answers = conv.thread.ask?.answers ?? [];
+  const askMessageId = conv.thread.ask?.message_id;
+  const wrap = h("div", { class: "quick-replies", role: "group", "aria-label": "Answers to pick" });
+  const buttons = askAnswerButtons(
+    {
+      botId: bot.id,
+      threadId: conv.thread.id,
+      messageId: askMessageId,
+      choices: answers,
+    },
+    wrap,
+    (i) => (i === 0 ? "btn small primary" : "btn small"),
+    (i) => `thread-ask:${conv.thread.id}:${askMessageId ?? ""}:${i}`,
+    undefined,
+    {
+      canSendClick: (e, btn) => canSendScopedChoiceClick(e, btn, threadChoiceRestUntil),
+      send: async (answer, onPostAnswered) => {
+        try {
+          const sending = sendMessage(
+            bot.id,
+            answer,
+            undefined,
+            askMessageId ? { askMessageId } : undefined,
+          );
+          if (chatRefs?.input.isConnected && store.get().botId === bot.id) chatRefs.input.focus();
+          await sending;
+          onPostAnswered();
+          if (chatRefs?.input.isConnected && store.get().botId === bot.id) chatRefs.input.focus();
+        } catch (err) {
+          if ((err as { status?: number })?.status === 409) {
+            onPostAnswered();
+            toast("Already answered");
+            void loadToday().catch(() => {});
+            if (store.get().threadId === conv.thread.id) void loadConversation(conv.thread.id).catch(() => {});
+            return;
+          }
+          throw err;
+        }
+      },
+      focusAfter: () => {
+        if (chatRefs?.input.isConnected && store.get().botId === bot.id) chatRefs.input.focus();
+      },
+      onDetachedFailure: () => {
+        if (store.get().botId === bot.id && store.get().threadId === conv.thread.id) updateChat();
+      },
+    },
+  );
+  wrap.append(...buttons);
+  return wrap;
 }
 
 function suggestionsFor(bot: BotStatus): string[] {
@@ -324,34 +2525,63 @@ function md(text: string, fromPath = ""): Node {
   return el;
 }
 
-function renderMessage(m: Message, bot: BotStatus, prev?: Message): Node {
-  const time = h("div", { class: "meta", title: m.at }, m.pending ? "Sending…" : clock(m.at));
+export function renderMessage(m: Message, bot: BotStatus | undefined, prev?: Message, notes: Note[] = [], contextPath = store.get().page?.path ?? ""): Node {
   if (m.role === "trigger") {
     return h("div", { class: "card" },
       h("div", { class: "card-head" }, icon("clock", 14), h("span", null, "Trigger")),
-      h("div", { class: "card-body" }, m.text.slice(0, 400)), time);
+      h("div", { class: "card-body" }, m.text.slice(0, 400)));
   }
   if (m.role === "system") return h("div", { class: "sys-line" }, m.text);
   if (m.role === "owner") {
+    const me = store.get().user;
+    const isOther = Boolean(me && ((m.author_id && m.author_id !== me.id) || (!m.author_id && m.author_name && m.author_name !== me.name)));
+    const authorPrefix = isOther && m.author_name ? `${m.author_name} · ` : "";
     if (m.notes) {
       const path = m.notes.path;
-      return h("div", { class: "card" },
-        h("div", { class: "card-head" }, icon("pen", 14), h("span", null, `${m.notes.count} note${m.notes.count === 1 ? "" : "s"} on ${path.split("/").pop()!.replace(/\.(md|markdown)$/i, "")}`)),
-        h("button", { class: "action-chip", style: { marginTop: "6px" }, onclick: () => go({ view: "page", path }) }, icon("file", 12), "Open page"),
-        time);
+      const single = m.notes.count === 1 && notes.length === 1 ? notes[0] : undefined;
+      const cardNotes = notes.filter((n) => n.anchor?.card);
+      if (single?.anchor?.card || (cardNotes.length > 0 && cardNotes.length === notes.length)) {
+        const cardLabel = single?.anchor?.label?.trim() || single?.anchor?.card || cardNotes[0]?.anchor?.label?.trim() || cardNotes[0]?.anchor?.card || "card";
+        const instr = single?.instruction?.trim() ?? "";
+        const heading = m.notes.count === 1 ? `Comment on ${cardLabel}` : `${m.notes.count} comments on cards`;
+        return h("div", { class: "card note-card" },
+          h("div", { class: "card-head" }, icon("comment", 14), h("span", null, `${authorPrefix}${heading}`)),
+          instr ? h("div", { class: "card-body" }, instr) : null,
+          h("button", { class: "btn small", dataset: { tap: "extended" }, style: { marginTop: "8px" }, onclick: () => go({ view: "page", path }) }, "Open space"),
+          m.pending ? h("div", { class: "meta" }, h("span", { class: "shimmer-text" }, "Sending…")) : null);
+      }
+      const rawQuote = single?.anchor?.quote?.exact?.trim() ?? "";
+      const quote = rawQuote ? `"${rawQuote.length > 60 ? `${rawQuote.slice(0, 60)}…` : rawQuote}"` : "";
+      const instr = single?.instruction?.trim() ?? "";
+      const detailLine = [quote, instr].filter(Boolean).join(" · ");
+      const heading = `${m.notes.count} comment${m.notes.count === 1 ? "" : "s"} on ${stripPageExt(path.split("/").pop()!)}`;
+      return h("div", { class: "card note-card" },
+        h("div", { class: "card-head" }, icon("pen", 14), h("span", null, `${authorPrefix}${heading}`)),
+        detailLine ? h("div", { class: "card-body" }, detailLine) : null,
+        h("button", { class: "btn small", dataset: { tap: "extended" }, style: { marginTop: "8px" }, onclick: () => go({ view: "page", path }) }, "Open page"),
+        m.pending ? h("div", { class: "meta" }, h("span", { class: "shimmer-text" }, "Sending…")) : null);
+    }
+    if (isOther) {
+      const sameAuthorAsPrev = Boolean(prev?.role === "owner" && !prev.notes && prev.author_id && prev.author_id === m.author_id);
+      return h("div", { class: "msg peer" }, h("div", { class: "peer-col" },
+        m.author_name && !sameAuthorAsPrev ? h("div", { class: "peer-name" }, m.author_name) : null,
+        h("div", { class: "bubble" }, m.text),
+        m.context ? h("div", { class: "peer-meta" },
+          h("span", { class: "ctx", title: m.context }, icon("file", 11), contextLabel(m.context))) : null));
     }
     return h("div", { class: ["msg mine", m.pending && "pending"] }, h("div", { class: "mine-col" },
       h("div", { class: "bubble" }, m.text),
-      h("div", { class: "mine-meta" },
-        m.context ? h("span", { class: "ctx", title: m.context }, icon("file", 11), contextLabel(m.context)) : null,
-        h("span", { class: "meta" }, m.pending ? "Sending…" : clock(m.at)))));
+      m.context ? h("div", { class: "mine-meta" },
+        h("span", { class: "ctx", title: m.context }, icon("file", 11), contextLabel(m.context))) : null,
+      m.pending ? h("div", { class: "meta" }, h("span", { class: "shimmer-text" }, "Sending…")) : null));
   }
   const showAvatar = !prev || prev.role !== "bot";
   return h("div", { class: "msg" },
-    showAvatar ? avatar(bot, 24) : h("span", { style: { width: "24px", flex: "none" } }),
+    showAvatar ? crew(bot, 28) : h("span", { class: "crew-gap" }),
     h("div", { class: "bot-text" },
-      md(m.text, store.get().page?.path ?? ""),
-      m.streaming ? h("div", { class: "meta" }, "Writing…") : time));
+      m.plain ? h("p", { class: "brief-reply" }, m.text) : md(m.text, contextPath),
+      m.streaming ? h("div", { class: "meta" }, h("span", { class: "shimmer-text" }, "Writing…")) : null,
+      !m.streaming && m.run ? renderRunTrail(m.run) : null));
 }
 
 function contextLabel(context: string): string {
@@ -364,7 +2594,7 @@ function contextLabel(context: string): string {
 // ------------------------------------------------------------------ memory
 
 export function memoryView(bot: BotStatus): Node {
-  const host = h("div", null, h("p", { class: "muted" }, "Loading…"));
+  const host = h("div", null, skeletonLines(["92%", "78%", "64%"], { compact: true, label: "Loading memory" }));
   const load = async (): Promise<void> => {
     try {
       const r = await api.get<{ path: string; text: string }>(`/api/bots/${bot.id}/memory`);
@@ -373,24 +2603,28 @@ export function memoryView(bot: BotStatus): Node {
           h("div", { class: "instructions-view" }, r.text.trim() ? md(r.text) : h("span", { class: "muted" },
             `${bot.name} has not written anything down yet. Say "remember …" in a conversation, or add it here.`)),
           h("div", { style: { display: "flex", gap: "8px", marginTop: "8px", alignItems: "center" } },
-            h("button", { class: "btn small", onclick: edit }, icon("edit", 13), "Edit"),
+            h("button", { class: "btn small", dataset: { tap: "extended" }, onclick: edit }, icon("edit", 13), "Edit"),
             h("span", { class: "hint" }, `Kept in ${r.path || ".bot/MEMORY.md"}; the agent reads it at the start of every conversation.`)));
       };
       const edit = (): void => {
         const area = h("textarea", { rows: 10, "aria-label": "Memory" }) as HTMLTextAreaElement;
         area.value = r.text || "# Memory\n";
+        const saveBtn = h("button", {
+          type: "button",
+          class: "btn small primary",
+          dataset: { tap: "extended" },
+          onclick: () => void withButtonLoading(saveBtn, async () => {
+            try {
+              const saved = await api.put<{ path: string; text: string }>(`/api/bots/${bot.id}/memory`, { text: area.value });
+              r.text = saved.text;
+              toast("Memory saved");
+              view();
+            } catch (err) { fail(err); }
+          }, "Saving…"),
+        }, "Save") as HTMLButtonElement;
         replace(host, area, h("div", { style: { display: "flex", gap: "8px", justifyContent: "flex-end", marginTop: "6px" } },
-          h("button", { class: "btn small", onclick: view }, "Cancel"),
-          h("button", {
-            class: "btn small primary", onclick: async () => {
-              try {
-                const saved = await api.put<{ path: string; text: string }>(`/api/bots/${bot.id}/memory`, { text: area.value });
-                r.text = saved.text;
-                toast("Memory saved");
-                view();
-              } catch (err) { fail(err); }
-            },
-          }, "Save")));
+          h("button", { type: "button", class: "btn small", dataset: { tap: "extended" }, onclick: view }, "Cancel"),
+          saveBtn));
         area.focus();
       };
       view();
@@ -403,21 +2637,30 @@ export function memoryView(bot: BotStatus): Node {
 // ------------------------------------------------------------------ triggers
 
 const EVERY_LABEL: Record<string, string> = { minutes: "Every N minutes", hours: "Every N hours", day: "Every day at", weekday: "Every weekday at", week: "Every week on" };
+const DAY_OPTIONS: readonly [string, string][] = [
+  ["mon", "Monday"],
+  ["tue", "Tuesday"],
+  ["wed", "Wednesday"],
+  ["thu", "Thursday"],
+  ["fri", "Friday"],
+  ["sat", "Saturday"],
+  ["sun", "Sunday"],
+];
+const DAY_LABEL: Record<string, string> = Object.fromEntries(DAY_OPTIONS);
 
 function describe(t: Trigger): string {
   if (t.kind === "file_change") return `When a file changes in ${t.path || "this folder"}`;
   if (t.every === "minutes") return `Every ${t.n ?? 30} minutes`;
   if (t.every === "hours") return (t.n ?? 1) === 1 ? "Every hour" : `Every ${t.n} hours`;
-  if (t.every === "week") return `Every ${({ mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday" } as Record<string, string>)[t.day ?? "mon"]} at ${t.at ?? "09:00"}`;
+  if (t.every === "week") return `Every ${DAY_LABEL[t.day ?? "mon"] ?? "Monday"} at ${t.at ?? "09:00"}`;
   return `${t.every === "weekday" ? "Every weekday" : "Every day"} at ${t.at ?? "09:00"}`;
 }
 
 export function triggersView(bot: BotStatus): Node {
-  const host = h("div", { class: "tab-scroll" }, h("p", { class: "muted" }, "Loading…"));
+  const host = h("div", { class: "tab-scroll" }, skeletonLines(["55%", "88%", "70%"], { compact: true, label: "Loading triggers" }));
   void (async () => {
     try {
       const d = await detail(bot.id);
-      const triggers = d.def.triggers ?? [];
       const save = async (next: Trigger[]): Promise<void> => {
         try {
           const data = await api.patch<BotDetail>(`/api/bots/${bot.id}`, { triggers: next });
@@ -433,73 +2676,140 @@ export function triggersView(bot: BotStatus): Node {
 }
 
 function triggersBody(bot: BotStatus, d: BotDetail, save: (t: Trigger[]) => Promise<void>): HTMLElement {
+  const liveBot = botById(bot.id) ?? bot;
   const triggers = d.def.triggers ?? [];
-  const form = h("div", { class: "hidden", style: { marginTop: "12px" } });
+  const nextRun = d.next_run ?? liveBot.next_run;
+  const form = h("div", { class: "trigger-form hidden" });
   const openForm = (): void => {
-    const every = h("select", { "aria-label": "When" },
-      Object.entries(EVERY_LABEL).map(([v, l]) => h("option", { value: v }, l)),
-      h("option", { value: "file_change" }, "When files change in…")) as HTMLSelectElement;
-    const at = h("input", { type: "time", value: "08:00", "aria-label": "Time" }) as HTMLInputElement;
-    const n = h("input", { type: "number", min: "1", max: "1440", value: "2", "aria-label": "Interval" }) as HTMLInputElement;
-    const day = h("select", { "aria-label": "Day" }, ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].map((x) => h("option", { value: x }, x))) as HTMLSelectElement;
+    let everyVal = "minutes";
+    let isHeartbeat = false;
+    let isFresh = false;
+
+    const at = h("input", { type: "time", value: "08:00", "aria-label": "At" }) as HTMLInputElement;
+    const n = h("input", { type: "number", min: "1", max: "1440", value: "2", "aria-label": "Every" }) as HTMLInputElement;
+    const unit = h("span", { class: "unit" }, "minutes");
+    const day = h("select", { "aria-label": "Day" }, DAY_OPTIONS.map(([v, label]) => h("option", { value: v }, label))) as HTMLSelectElement;
     const path = h("input", { placeholder: "folder inside this agent's folder (empty = all)", "aria-label": "Folder" }) as HTMLInputElement;
-    const prompt = h("textarea", { rows: 2, placeholder: "What should the agent do? For example: prepare today's brief in Brief.md" }) as HTMLTextAreaElement;
-    const heartbeat = h("input", { type: "checkbox", "aria-label": "Heartbeat" }) as HTMLInputElement;
-    const sync = (): void => {
-      const v = every.value;
-      at.parentElement!.classList.toggle("hidden", !["day", "weekday", "week"].includes(v));
-      n.parentElement!.classList.toggle("hidden", !["minutes", "hours"].includes(v));
-      day.parentElement!.classList.toggle("hidden", v !== "week");
-      path.parentElement!.classList.toggle("hidden", v !== "file_change");
+    const prompt = h("textarea", { rows: 2, placeholder: "What should the agent do? For example: prepare today's brief in Brief.md", "aria-label": "Do" }) as HTMLTextAreaElement;
+
+    const makeSwitchRow = (label: string, desc: string, get: () => boolean, set: (v: boolean) => void): HTMLElement => {
+      const sw = h("button", {
+        type: "button",
+        class: ["switch", get() && "on"],
+        role: "switch",
+        dataset: { tap: "extended" },
+        "aria-checked": get() ? "true" : "false",
+        "aria-label": label,
+        onclick: () => {
+          const next = !get();
+          set(next);
+          sw.classList.toggle("on", next);
+          sw.setAttribute("aria-checked", next ? "true" : "false");
+        },
+      }) as HTMLButtonElement;
+      return h("div", { class: "switch-row" },
+        h("div", { class: "switch-info" },
+          h("div", { class: "switch-label" }, label),
+          h("span", { class: "switch-desc" }, desc)),
+        sw);
     };
-    every.addEventListener("change", sync);
+
+    const atField = h("div", { class: "field" }, h("label", null, "At"), at);
+    const everyField = h("div", { class: "field" }, h("label", null, "Every"), h("div", { class: "input-unit" }, n, unit));
+    const dayField = h("div", { class: "field" }, h("label", null, "Day"), day);
+    const smallRow = h("div", { class: "field-row" }, atField, everyField, dayField);
+    const pathField = h("div", { class: "field" }, h("label", null, "Folder"), path);
+    const heartbeatField = makeSwitchRow("Heartbeat", "A short checklist; tell me only if something needs me.", () => isHeartbeat, (v) => { isHeartbeat = v; });
+    const freshField = makeSwitchRow("New conversation each run", "Start a new conversation on each run.", () => isFresh, (v) => { isFresh = v; });
+
+    const sync = (): void => {
+      const showAt = ["day", "weekday", "week"].includes(everyVal);
+      const showN = ["minutes", "hours"].includes(everyVal);
+      const showDay = everyVal === "week";
+      const isFile = everyVal === "file_change";
+      atField.classList.toggle("hidden", !showAt);
+      everyField.classList.toggle("hidden", !showN);
+      dayField.classList.toggle("hidden", !showDay);
+      smallRow.classList.toggle("hidden", !showAt && !showN && !showDay);
+      unit.textContent = everyVal === "hours" ? "hours" : "minutes";
+      pathField.classList.toggle("hidden", !isFile);
+      heartbeatField.classList.toggle("hidden", isFile);
+      freshField.classList.toggle("hidden", isFile);
+    };
+
+    const whenItems = [
+      ...Object.entries(EVERY_LABEL).map(([v, label]) => ({ value: v, el: h("button", { class: "chip" }, label) as HTMLButtonElement })),
+      { value: "file_change", el: h("button", { class: "chip" }, "When files change") as HTMLButtonElement },
+    ];
+    wireRadioGroup(whenItems, everyVal, (v) => {
+      everyVal = v;
+      sync();
+    });
+    const whenGroup = h("div", { class: "chips", role: "radiogroup", "aria-label": "When" },
+      whenItems.map((i) => i.el));
+
+    const addBtn = h("button", {
+      type: "button",
+      class: "btn primary",
+      disabled: true,
+      onclick: () => {
+        if (!prompt.value.trim()) { toast("Say what the agent should do", { error: true }); return; }
+        const id = `t${Date.now().toString(36)}`;
+        const t: Trigger = everyVal === "file_change"
+          ? { id, kind: "file_change", path: path.value.trim(), prompt: prompt.value.trim(), enabled: true }
+          : {
+              id, kind: "schedule", every: everyVal as never, prompt: prompt.value.trim(), enabled: true,
+              ...(["day", "weekday", "week"].includes(everyVal) ? { at: at.value || "08:00" } : {}),
+              ...(["minutes", "hours"].includes(everyVal) ? { n: Number(n.value) || 1 } : {}),
+              ...(everyVal === "week" ? { day: day.value } : {}),
+              ...(isHeartbeat ? { heartbeat: true } : {}),
+              ...(isFresh ? { fresh_thread: true } : {}),
+            };
+        void withButtonLoading(addBtn, () => save([...triggers, t]), "Adding…");
+      },
+    }, "Add trigger") as HTMLButtonElement;
+    prompt.addEventListener("input", () => { addBtn.disabled = !prompt.value.trim(); });
+
     replace(form,
-      h("div", { class: "field" }, h("label", null, "When"), every),
-      h("div", { class: "field-row" },
-        h("div", { class: "field" }, h("label", null, "At"), at),
-        h("div", { class: "field" }, h("label", null, "N"), n),
-        h("div", { class: "field" }, h("label", null, "Day"), day)),
-      h("div", { class: "field" }, h("label", null, "Folder"), path),
+      h("div", { class: "field" }, h("span", { class: "label" }, "When"), whenGroup),
+      smallRow,
+      pathField,
       h("div", { class: "field" }, h("label", null, "Do"), prompt),
-      h("label", { class: "field", style: { flexDirection: "row", alignItems: "center", gap: "8px" } }, heartbeat, h("span", null, "Heartbeat (a short checklist, tell me only if something needs me)")),
-      h("div", { style: { display: "flex", gap: "8px", justifyContent: "flex-end" } },
-        h("button", { class: "btn", onclick: () => form.classList.add("hidden") }, "Cancel"),
-        h("button", {
-          class: "btn primary", onclick: () => {
-            if (!prompt.value.trim()) { toast("Say what the agent should do", { error: true }); return; }
-            const id = `t${Date.now().toString(36)}`;
-            const t: Trigger = every.value === "file_change"
-              ? { id, kind: "file_change", path: path.value.trim(), prompt: prompt.value.trim(), enabled: true }
-              : {
-                  id, kind: "schedule", every: every.value as never, prompt: prompt.value.trim(), enabled: true,
-                  ...(["day", "weekday", "week"].includes(every.value) ? { at: at.value || "08:00" } : {}),
-                  ...(["minutes", "hours"].includes(every.value) ? { n: Number(n.value) || 1 } : {}),
-                  ...(every.value === "week" ? { day: day.value } : {}),
-                  ...(heartbeat.checked ? { heartbeat: true } : {}),
-                };
-            void save([...triggers, t]);
-          },
-        }, "Add trigger")));
+      heartbeatField,
+      freshField,
+      h("div", { class: "trigger-form-actions" },
+        h("button", { type: "button", class: "btn quiet", onclick: () => form.classList.add("hidden") }, "Cancel"),
+        addBtn));
     sync();
     form.classList.remove("hidden");
     prompt.focus();
   };
   return h("div", null,
-    h("p", { class: "tab-intro" }, "When this agent gets to work without you. Each trigger keeps one conversation, so its runs are in one place. Triggers start switched off."),
-    triggers.length ? triggers.map((t, idx) => h("div", { class: "trigger-row" },
+    h("p", { class: "tab-intro" }, "When this agent gets to work without you. A trigger keeps one conversation unless set to start a new one each run. New triggers start switched on; pause any trigger at any time."),
+    triggers.length ? triggers.map((t, idx) => h("div", { class: ["trigger-row", !t.enabled && "off"] },
       icon(t.kind === "file_change" ? "folder" : "clock", 18),
       h("div", { class: "what" },
-        h("div", { class: "when" }, describe(t)),
+        h("div", { class: "when" }, `${describe(t)}${t.kind === "schedule" && t.fresh_thread ? " · new conversation each run" : ""}`),
         h("div", { class: "do" }, `${t.kind === "schedule" && t.heartbeat ? "Heartbeat: " : ""}${t.prompt}`),
-        t.enabled && bot.next_run && t.kind === "schedule" ? h("div", { class: "next" }, `Next run ${clock(bot.next_run.at)}`) : null),
-      h("button", {
-        class: ["switch", t.enabled && "on"], role: "switch", "aria-checked": t.enabled ? "true" : "false",
-        "aria-label": `Turn ${t.enabled ? "off" : "on"}: ${describe(t)}`,
-        onclick: () => void save(triggers.map((x, j) => (j === idx ? { ...x, enabled: !x.enabled } : x))),
-      }),
-      h("button", { class: "icon-btn", "aria-label": "Delete trigger", onclick: () => void save(triggers.filter((_, j) => j !== idx)) }, icon("trash", 14))))
+        t.enabled && nextRun && t.kind === "schedule" ? h("div", { class: "next" }, `Next run ${clock(nextRun.at)}`) : null),
+      h("div", { class: "trigger-actions" },
+        h("button", {
+          type: "button",
+          class: ["switch", t.enabled && "on"],
+          role: "switch",
+          dataset: { tap: "extended" },
+          "aria-checked": t.enabled ? "true" : "false",
+          "aria-label": `${describe(t)}, ${t.enabled ? "on" : "off"}`,
+          onclick: () => void save(triggers.map((x, j) => (j === idx ? { ...x, enabled: !x.enabled } : x))),
+        }),
+        h("button", {
+          type: "button",
+          class: "icon-btn",
+          "aria-label": "Delete trigger",
+          onclick: () => void save(triggers.filter((_, j) => j !== idx)),
+        }, icon("trash", 14)))))
       : h("p", { class: "muted" }, "No triggers yet."),
-    h("button", { class: "btn", style: { marginTop: "12px" }, onclick: openForm }, icon("plus", 14), "Add trigger"),
+    h("button", { type: "button", class: "btn", style: { marginTop: "12px" }, onclick: openForm }, icon("plus", 14), "Add trigger"),
     form,
     h("div", { class: "perm-line" }, icon("clock", 13), `Times use ${store.get().vault?.tz ?? "your"} time.`));
 }
@@ -507,7 +2817,8 @@ function triggersBody(bot: BotStatus, d: BotDetail, save: (t: Trigger[]) => Prom
 // ------------------------------------------------------------------ setup
 
 export function setupView(bot: BotStatus): Node {
-  const host = h("div", { class: "tab-scroll" }, h("p", { class: "muted" }, "Loading…"));
+  const host = h("div", { class: "tab-scroll" },
+    skeletonLines(["48%", "90%", "76%", "84%", "62%"], { compact: true, title: true, label: "Loading agent settings" }));
   void (async () => {
     try {
       const [d, models] = await Promise.all([
@@ -520,17 +2831,60 @@ export function setupView(bot: BotStatus): Node {
   return host;
 }
 
-const PROVIDER_LABEL: Record<string, string> = { claude: "Claude (Claude Code)", codex: "Codex (ChatGPT)" };
+const PROVIDER_SHORT: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+
+function wireRadioGroup<T extends string>(
+  items: { value: T; el: HTMLButtonElement }[],
+  initial: T,
+  onSelect: (value: T) => void,
+): (value: T) => void {
+  const sync = (active: T): void => {
+    const hasMatch = items.some((item) => item.value === active);
+    items.forEach((item, idx) => {
+      const checked = item.value === active;
+      item.el.setAttribute("aria-checked", checked ? "true" : "false");
+      item.el.tabIndex = checked || (!hasMatch && idx === 0) ? 0 : -1;
+    });
+  };
+  const choose = (value: T, focusEl?: HTMLButtonElement): void => {
+    sync(value);
+    focusEl?.focus();
+    onSelect(value);
+  };
+  items.forEach((item, idx) => {
+    item.el.type = "button";
+    item.el.setAttribute("role", "radio");
+    item.el.addEventListener("click", () => choose(item.value));
+    item.el.addEventListener("keydown", (e: KeyboardEvent) => {
+      if (!items.length) return;
+      let nextIdx = -1;
+      if (e.key === "ArrowRight" || e.key === "ArrowDown") nextIdx = (idx + 1) % items.length;
+      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") nextIdx = (idx - 1 + items.length) % items.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = items.length - 1;
+      if (nextIdx < 0) return;
+      e.preventDefault();
+      const target = items[nextIdx]!;
+      choose(target.value, target.el);
+    });
+  });
+  sync(initial);
+  return sync;
+}
 
 function setupBody(bot: BotStatus, d: BotDetail, models: ModelChoice[]): HTMLElement {
   const def = d.def;
-  const patch = async (p: Record<string, unknown>, msg = "Saved"): Promise<void> => {
+  const patch = async (p: Record<string, unknown>, msg = "Saved"): Promise<boolean> => {
     try {
       const data = await api.patch<BotDetail>(`/api/bots/${bot.id}`, p);
       detailCache = { id: bot.id, data };
       await loadState();
       toast(msg);
-    } catch (err) { fail(err); }
+      return true;
+    } catch (err) {
+      fail(err);
+      return false;
+    }
   };
   const name = h("input", { value: def.name, "aria-label": "Name" }) as HTMLInputElement;
   name.addEventListener("change", () => void patch({ name: name.value.trim() || def.name }));
@@ -540,85 +2894,255 @@ function setupBody(bot: BotStatus, d: BotDetail, models: ModelChoice[]): HTMLEle
     if (editing) {
       const area = h("textarea", { rows: 8, "aria-label": "Instructions" }) as HTMLTextAreaElement;
       area.value = def.instructions ?? "";
+      const saveInstrBtn = h("button", {
+        type: "button",
+        class: "btn small primary",
+        dataset: { tap: "extended" },
+        onclick: () => void withButtonLoading(saveInstrBtn, async () => {
+          const ok = await patch({ instructions: area.value }, "Instructions saved");
+          if (ok) {
+            def.instructions = area.value;
+            editing = false;
+            renderInstr();
+          }
+        }, "Saving…"),
+      }, "Save") as HTMLButtonElement;
       replace(instr, area, h("div", { style: { display: "flex", gap: "8px", justifyContent: "flex-end", marginTop: "6px" } },
-        h("button", { class: "btn small", onclick: () => { editing = false; renderInstr(); } }, "Cancel"),
-        h("button", { class: "btn small primary", onclick: async () => { def.instructions = area.value; editing = false; renderInstr(); await patch({ instructions: area.value }, "Instructions saved"); } }, "Save")));
+        h("button", { type: "button", class: "btn small", dataset: { tap: "extended" }, onclick: () => { editing = false; renderInstr(); } }, "Cancel"),
+        saveInstrBtn));
       area.focus();
     } else {
       replace(instr, h("div", { class: "instructions-view" }, def.instructions?.trim() ? md(def.instructions) : h("span", { class: "muted" }, "No instructions yet. The agent follows its folder's purpose.")),
-        h("button", { class: "btn small", style: { marginTop: "6px" }, onclick: () => { editing = true; renderInstr(); } }, icon("edit", 13), "Edit"));
+        h("button", { class: "btn small", dataset: { tap: "extended" }, style: { marginTop: "6px" }, onclick: () => { editing = true; renderInstr(); } }, icon("edit", 13), "Edit"));
     }
   };
   renderInstr();
 
+  // Colour: twelve characters of the agent's own shape in the quiet pose (LOOK L4.8, SPEC S4.3).
+  const groups = agentGroups();
+  const shape = crewShape(bot, groups);
+  const group = agentGroup(bot);
+  const colorItems = Object.keys(COLOR_VAR).map((colorName) => ({
+    value: colorName,
+    el: h("button", { "aria-label": colorName },
+      crew({ ...bot, color: colorName }, 40, { pose: "quiet", shape })) as HTMLButtonElement,
+  }));
+  wireRadioGroup(colorItems, def.color ?? "teal", (colorName) => {
+    def.color = colorName;
+    const headCrew = document.querySelector<HTMLElement>(".bot-settings-head .crew");
+    if (headCrew && COLOR_VAR[colorName]) headCrew.style.setProperty("--crew-color", COLOR_VAR[colorName]!);
+    void patch({ color: colorName });
+  });
+  const colorsEl = h("div", { class: "colors", role: "radiogroup", "aria-label": "Colour" },
+    colorItems.map((i) => i.el));
+
   // Model: the providers and models the bots' T3 reports, with each model's effort levels.
   const vaultDefault = store.get().defaultModel;
-  const provider = h("select", { "aria-label": "Provider" },
-    h("option", { value: "" }, `Vault default: ${PROVIDER_LABEL[vaultDefault?.provider ?? "claude"] ?? vaultDefault?.provider ?? "Claude"}`),
-    ["claude", "codex"].map((v) => h("option", { value: v }, PROVIDER_LABEL[v]))) as HTMLSelectElement;
-  provider.value = def.model?.provider ?? "";
+  const vaultProviderName = PROVIDER_SHORT[vaultDefault?.provider ?? "claude"] ?? vaultDefault?.provider ?? "Claude";
+  let providerVal = def.model?.provider ?? "";
+  let thinkingVal = def.model?.thinking ?? "";
   const model = h("select", { "aria-label": "Model" }) as HTMLSelectElement;
-  const thinking = h("select", { "aria-label": "Effort" }) as HTMLSelectElement;
-  const fill = (): void => {
-    const p = provider.value || vaultDefault?.provider || "claude";
-    const list = models.filter((m) => m.provider === p);
-    replace(model, h("option", { value: "" }, "Default model"), list.map((m) => h("option", { value: m.model }, m.label)));
-    model.value = def.model?.provider === provider.value && list.some((m) => m.model === def.model?.model) ? def.model!.model! : "";
-    const chosen = list.find((m) => m.model === model.value) ?? list.find((m) => m.isDefault) ?? list[0];
-    const efforts = chosen?.efforts.length ? chosen.efforts : ["low", "medium", "high", "xhigh", "max"].map((id) => ({ id, label: id }));
-    replace(thinking, h("option", { value: "" }, "Default effort"), efforts.map((e) => h("option", { value: e.id }, e.label)));
-    thinking.value = efforts.some((e) => e.id === def.model?.thinking) ? def.model!.thinking! : "";
-  };
-  fill();
+  const effortGroup = h("div", { class: "chips", role: "radiogroup", "aria-label": "Effort" });
+
   const saveModel = (): void => {
     const m: Record<string, string> = {};
-    if (provider.value) m.provider = provider.value;
-    if (provider.value && model.value) m.model = model.value;
-    if (thinking.value) m.thinking = thinking.value;
+    if (providerVal) m.provider = providerVal;
+    if (providerVal && model.value) m.model = model.value;
+    if (thinkingVal) m.thinking = thinkingVal;
     def.model = Object.keys(m).length ? m : undefined;
     void patch({ model: Object.keys(m).length ? m : null }, "Model saved");
   };
-  provider.addEventListener("change", () => { def.model = provider.value ? { provider: provider.value } : undefined; fill(); saveModel(); });
-  for (const el of [model, thinking]) el.addEventListener("change", saveModel);
 
-  const scope = h("select", { "aria-label": "Can write" },
-    h("option", { value: "folder" }, bot.kind === "vault" ? "What no other agent looks after" : bot.kind === "page" ? "This page" : "This folder"),
-    h("option", { value: "vault" }, "Whole vault")) as HTMLSelectElement;
-  scope.value = def.write_scope === "vault" ? "vault" : "folder";
-  scope.addEventListener("change", () => void patch({ write_scope: scope.value }));
+  const fillEfforts = (list: ModelChoice[]): void => {
+    const chosen = list.find((m) => m.model === model.value) ?? list.find((m) => m.isDefault) ?? list[0];
+    const efforts = chosen?.efforts.length
+      ? chosen.efforts
+      : ["low", "medium", "high", "xhigh", "max"].map((id) => ({ id, label: formatEffort(id) }));
+    thinkingVal = efforts.some((e) => e.id === def.model?.thinking) ? def.model!.thinking! : "";
+    const effortItems = [
+      { value: "", el: h("button", { class: "chip" }, "Default") as HTMLButtonElement },
+      ...efforts.map((e) => ({ value: e.id, el: h("button", { class: "chip" }, formatEffort(e.id, e.label)) as HTMLButtonElement })),
+    ];
+    wireRadioGroup(effortItems, thinkingVal, (val) => {
+      thinkingVal = val;
+      saveModel();
+    });
+    replace(effortGroup, effortItems.map((i) => i.el));
+  };
+
+  const fill = (): void => {
+    const p = providerVal || vaultDefault?.provider || "claude";
+    const list = models.filter((m) => m.provider === p);
+    replace(model, h("option", { value: "" }, "Default model"), list.map((m) => h("option", { value: m.model }, m.label)));
+    model.value = def.model?.provider === providerVal && list.some((m) => m.model === def.model?.model) ? def.model!.model! : "";
+    fillEfforts(list);
+  };
+  fill();
+
+  const providerItems = [
+    { value: "", el: h("button", { dataset: { tap: "extended" } }, `Vault default (${vaultProviderName})`) as HTMLButtonElement },
+    { value: "claude", el: h("button", { dataset: { tap: "extended" } }, "Claude") as HTMLButtonElement },
+    { value: "codex", el: h("button", { dataset: { tap: "extended" } }, "Codex") as HTMLButtonElement },
+    { value: "antigravity", el: h("button", { dataset: { tap: "extended" } }, "Antigravity") as HTMLButtonElement },
+  ];
+  wireRadioGroup(providerItems, providerVal, (val) => {
+    providerVal = val;
+    def.model = providerVal ? { provider: providerVal } : undefined;
+    fill();
+    saveModel();
+  });
+  const providerGroup = h("div", { class: "seg", role: "radiogroup", "aria-label": "Provider" },
+    providerItems.map((i) => i.el));
+
+  model.addEventListener("change", () => {
+    const p = providerVal || vaultDefault?.provider || "claude";
+    const list = models.filter((m) => m.provider === p);
+    fillEfforts(list);
+    saveModel();
+  });
+
+  // Can write: two radio cards.
+  const folderScopeTitle = bot.kind === "vault" ? "What no other agent looks after" : bot.kind === "page" ? "This page" : "This folder";
+  let scopeVal: "folder" | "vault" = def.write_scope === "vault" ? "vault" : "folder";
+  const scopeLabel = (v: "folder" | "vault"): string => (v === "vault" ? "The whole vault" : folderScopeTitle);
+  const permWriteText = document.createTextNode(`Can read: whole vault · Can write: ${scopeLabel(scopeVal)}`);
+  const scopeItems: { value: "folder" | "vault"; el: HTMLButtonElement }[] = [
+    {
+      value: "folder",
+      el: h("button", { class: "choice-card" },
+        h("span", { class: "choice-title" }, folderScopeTitle),
+        h("span", { class: "choice-line" }, "It is told to stay inside. Changes elsewhere are flagged on Home.")) as HTMLButtonElement,
+    },
+    {
+      value: "vault",
+      el: h("button", { class: "choice-card" },
+        h("span", { class: "choice-title" }, "The whole vault"),
+        h("span", { class: "choice-line" }, "It may change any page.")) as HTMLButtonElement,
+    },
+  ];
+  wireRadioGroup(scopeItems, scopeVal, (val) => {
+    scopeVal = val;
+    def.write_scope = val;
+    permWriteText.textContent = `Can read: whole vault · Can write: ${scopeLabel(val)}`;
+    void patch({ write_scope: val });
+  });
+  const scopeGroup = h("div", { class: "choice-row", role: "radiogroup", "aria-label": "Can write" },
+    scopeItems.map((i) => i.el));
+
+  // Last group: Pause, archive, remove.
+  const pauseDesc = h("span", { class: "action-desc" },
+    def.paused ? "Scheduled and file triggers are paused." : "Pause scheduled and file triggers without deleting them.");
+  const pauseBtn = h("button", {
+    type: "button",
+    class: "btn small",
+    onclick: async () => {
+      const nextPaused = !def.paused;
+      const saved = await withButtonLoading(pauseBtn, () => patch({ paused: nextPaused }, nextPaused ? "Paused" : "Resumed"));
+      if (!saved) return;
+      def.paused = nextPaused;
+      pauseBtn.textContent = nextPaused ? "Resume triggers" : "Pause triggers";
+      pauseDesc.textContent = nextPaused
+        ? "Scheduled and file triggers are paused."
+        : "Pause scheduled and file triggers without deleting them.";
+      const fresh = botById(bot.id) ?? { ...bot, paused: nextPaused };
+      const statusEl = document.querySelector<HTMLElement>(".bot-settings-head .status");
+      if (statusEl) {
+        const stateLabel = stateText(fresh);
+        const convLabel = `${fresh.conversations} conversation${fresh.conversations === 1 ? "" : "s"}`;
+        statusEl.title = `${stateLabel} · ${convLabel}`;
+        replace(statusEl,
+          `${stateLabel} · `,
+          h("span", { class: "nowrap" }, convLabel));
+      }
+      const headCrew = document.querySelector<HTMLElement>(".bot-settings-head .crew");
+      if (headCrew) headCrew.classList.toggle("paused", nextPaused);
+    },
+  }, def.paused ? "Resume triggers" : "Pause triggers") as HTMLButtonElement;
+
+  const actionRow = (label: string, desc: string | HTMLElement, btn: HTMLElement): HTMLElement =>
+    h("div", { class: "action-row" },
+      h("div", { class: "action-info" },
+        h("div", { class: "action-label" }, label),
+        typeof desc === "string" ? h("span", { class: "action-desc" }, desc) : desc),
+      btn);
+
+  const actionRows: HTMLElement[] = [
+    actionRow("Triggers", pauseDesc, pauseBtn),
+  ];
+  if (bot.kind !== "vault") {
+    if (bot.archived) {
+      actionRows.push(actionRow(
+        "Archive",
+        "Bring this agent back out of the archive.",
+        h("button", {
+          type: "button",
+          class: "btn small",
+          onclick: (e: Event) => void withButtonLoading(e.currentTarget as HTMLButtonElement, () => restoreFolder(bot.path), "Restoring…"),
+        }, "Restore"),
+      ));
+    } else {
+      actionRows.push(actionRow(
+        "Archive",
+        `Move this ${bot.kind === "page" ? "page" : "folder"} to the archive and pause its agent. You can restore it later.`,
+        h("button", {
+          type: "button",
+          class: "btn small",
+          onclick: (e: Event) => void withButtonLoading(e.currentTarget as HTMLButtonElement, () => archiveFolder(bot.path)),
+        }, "Move to archive"),
+      ));
+    }
+    actionRows.push(actionRow(
+      "Remove agent",
+      "The files stay as they are. Conversations and memory are kept if you add an agent again.",
+      h("button", {
+        type: "button",
+        class: "btn small danger",
+        onclick: (e: Event) => void withButtonLoading(e.currentTarget as HTMLButtonElement, () => removeAgent(bot.id, bot.name)),
+      }, "Remove agent"),
+    ));
+  }
+  actionRows.push(actionRow(
+    "Agent id",
+    "Copy this agent's identifier to the clipboard.",
+    h("button", {
+      type: "button",
+      class: "btn small",
+      onclick: () => { void navigator.clipboard?.writeText(bot.id); toast("Copied"); },
+    }, "Copy agent id"),
+  ));
+
   return h("div", null,
     def.needs_review ? h("div", { class: "card", style: { marginBottom: "14px" } },
       h("div", { class: "card-head" }, icon("alert", 14), "This agent's definition changed outside Peers, or arrived with automation"),
       h("div", { class: "card-body" }, "Check its triggers and write scope, then confirm to switch them on."),
-      h("button", { class: "btn small primary", style: { marginTop: "8px" }, onclick: () => void patch({ needs_review: false }, "Confirmed") }, "Confirm")) : null,
+      h("button", {
+        type: "button",
+        class: "btn small primary",
+        dataset: { tap: "extended" },
+        style: { marginTop: "8px" },
+        onclick: (e: Event) => void withButtonLoading(e.currentTarget as HTMLButtonElement, () => patch({ needs_review: false }, "Confirmed"), "Confirming…"),
+      }, "Confirm")) : null,
     h("div", { class: "field" }, h("label", null, "Name"), name,
       h("span", { class: "hint" }, "Write @ and this name in any chat to send that message to this agent too.")),
     h("div", { class: "field" }, h("span", { class: "label" }, "Colour"),
-      h("div", { class: "colors" }, Object.keys(COLOR_VAR).map((c) => h("button", {
-        class: (def.color ?? "teal") === c ? "on" : undefined, style: { "--bot-color": COLOR_VAR[c] }, "aria-label": c,
-        onclick: () => void patch({ color: c }),
-      })))),
+      colorsEl,
+      group ? h("span", { class: "hint" }, `Its shape comes from its folder, ${group}.`) : null),
     h("div", { class: "field" }, h("span", { class: "label" }, "Instructions"), instr,
       h("span", { class: "hint" }, "Given to the agent at the start of every conversation.")),
-    h("div", { class: "field" }, h("label", null, "Model"), provider,
-      h("div", { class: "field-row" }, model, thinking),
-      h("span", { class: "hint" }, "Runs on the agents' own Claude Code or Codex sign-in, through Peers' built-in T3. New conversations use the new choice.")),
-    h("div", { class: "field" }, h("label", null, "Can write"), scope,
-      h("span", { class: "hint" }, "The agent is told to stay inside these folders. Changes it makes elsewhere are flagged on Today.")),
     h("div", { class: "field" },
-      h("button", { class: "btn", onclick: () => void patch({ paused: !def.paused }, def.paused ? "Resumed" : "Paused") },
-        icon(def.paused ? "play" : "pause", 14), def.paused ? "Resume triggers" : "Pause triggers")),
-    h("div", { class: "perm-line" }, icon("eye", 13), `Can read: whole vault · Can write: ${scope.selectedOptions[0]?.textContent ?? ""}`),
-    h("div", { class: "perm-line" }, icon(bot.kind === "page" ? "file" : "folder", 13),
-      bot.kind === "vault" ? "Looks after: everything no other agent looks after" : `Looks after: ${bot.path}${bot.kind === "folder" ? "/" : ""}`),
+      h("span", { class: "label" }, "Model for new conversations"),
+      providerGroup,
+      h("div", { class: "sub-field" }, h("label", null, "Model"), model),
+      h("div", { class: "sub-field" }, h("span", { class: "label" }, "Effort"), effortGroup),
+      h("span", { class: "hint" }, "A conversation keeps its model. Change it in the chat.")),
+    h("div", { class: "field" }, h("span", { class: "label" }, "Can write"), scopeGroup,
+      h("span", { class: "hint" }, "The agent is told to stay inside these folders. Changes it makes elsewhere are flagged on Home.")),
+    h("div", { class: "perm-line" }, icon("eye", 13), permWriteText),
     bot.front ? h("div", { class: "perm-line" }, icon("file", 13), "Front page: ",
       h("a", { href: "#", onclick: (e: Event) => { e.preventDefault(); go({ view: "page", path: bot.front! }); } }, bot.front)) : null,
-    h("button", {
-      class: "btn small", style: { marginTop: "6px" },
-      onclick: (e: MouseEvent) => openMenu([
-        { label: "Copy agent id", icon: "link", run: () => { void navigator.clipboard?.writeText(bot.id); toast("Copied"); } },
-      ], { x: e.clientX, y: e.clientY }),
-    }, icon("more", 13), "More"));
+    h("div", { class: "action-group" },
+      h("h3", { class: "action-group-title" }, "Pause, archive, remove"),
+      actionRows));
 }
 
 /** Forget cached bot details, so a settings page reload shows fresh values. */

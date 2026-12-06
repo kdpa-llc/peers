@@ -22,12 +22,12 @@ import type { TreeNode, Vault } from "./vault.ts";
 /** The vault agent at the root, an agent for a folder, or one for a single page. */
 export type BotKind = "vault" | "folder" | "page";
 export type WriteScope = "folder" | "folder+resources" | "vault";
-export const COLORS = ["teal", "indigo", "amber", "rose", "green", "violet", "slate", "orange"] as const;
+export const COLORS = ["teal", "indigo", "amber", "rose", "green", "violet", "slate", "orange", "red", "sky", "brown", "yellow"] as const;
 export type BotColor = (typeof COLORS)[number];
 
 export type ScheduleTrigger = {
   id: string; kind: "schedule"; every: Schedule["every"]; n?: number; at?: string;
-  day?: Schedule["day"]; heartbeat?: boolean; prompt: string; enabled?: boolean;
+  day?: Schedule["day"]; heartbeat?: boolean; fresh_thread?: boolean; prompt: string; enabled?: boolean;
 };
 export type FileTrigger = { id: string; kind: "file_change"; path: string; prompt: string; enabled?: boolean };
 export type BotTrigger = ScheduleTrigger | FileTrigger;
@@ -41,7 +41,7 @@ export type BotDef = {
   instructions?: string;
   model?: BotModel;
   write_scope?: WriteScope;
-  /** Kept for old definitions; bots run on the owner's Claude or ChatGPT plan, not metered. */
+  /** Kept for old definitions; bots run on the owner's Claude, ChatGPT or Google Antigravity plan, not metered. */
   daily_budget_usd?: number;
   paused?: boolean;
   /** Where a folder or page was before "Move to archive", for Restore. */
@@ -81,9 +81,15 @@ export function colorFor(id: string): BotColor {
 
 const EVERY = new Set(["minutes", "hours", "day", "weekday", "week"]);
 const DAYS = new Set(["mon", "tue", "wed", "thu", "fri", "sat", "sun"]);
-/** Older definitions named API providers; they map onto the two T3 providers. */
+/** Older definitions named API providers; they map onto the T3 providers. */
 const PROVIDERS: Record<string, Provider | null> = {
-  claude: "claude", "claude-code": "claude", codex: "codex", openai: "codex", openrouter: null, scripted: null,
+  claude: "claude",
+  "claude-code": "claude",
+  codex: "codex",
+  openai: "codex",
+  antigravity: "antigravity",
+  openrouter: null,
+  scripted: null,
 };
 const THINKING = new Set(["low", "medium", "high", "xhigh", "max"]);
 
@@ -179,6 +185,10 @@ function validateTrigger(raw: unknown, i: number): BotTrigger {
       out.day = t.day as Schedule["day"];
     }
     if (t.heartbeat !== undefined) out.heartbeat = Boolean(t.heartbeat);
+    if (t.fresh_thread !== undefined) {
+      if (typeof t.fresh_thread !== "boolean") throw new Error(`trigger ${i}: invalid fresh_thread`);
+      out.fresh_thread = t.fresh_thread;
+    }
     if (enabled !== undefined) out.enabled = enabled;
     return out;
   }

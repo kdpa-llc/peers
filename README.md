@@ -55,7 +55,7 @@ Peers opens a folder of notes, **Markdown with Obsidian conventions or Emacs Org
 
 Agents are Claude Code or Codex sessions on [T3 Code][t3], signed in with their own accounts, and **everything runs in one container** that sees only your notes.
 
-![Peers: a page an agent just changed](docs/design/screenshots/desktop-changed-day.jpg)
+![Peers: a project space with its agent beside it](docs/design/screenshots/desktop-space-day.jpg)
 
 ### 🆚 How it compares
 
@@ -72,9 +72,12 @@ Agents are Claude Code or Codex sessions on [T3 Code][t3], signed in with their 
 - 📁 **Agents per folder or page** — a layout file says which; PARA (Projects, Areas, Resources, Archive), one agent per top-level folder, and wiki are presets Peers suggests
 - 🖊️ **Mark a page instead of typing** — select text, circle a paragraph or draw an arrow, add a short instruction, send; each note shows whether it was applied or answered
 - 💬 **Several conversations per agent** — start as many as you like; notes and triggers get their own
+- 👥 **Multiple people, one vault** — share one vault, its spaces and its agents across several simultaneous users; each person gets their own changed-page diffs, unread counts, Home queue and private unsent drafts, speaker attribution in chats and comments, passwordless per-user pairing codes, and `owner`/`member` roles
 - 📣 **@mentions** — `@Finances can we afford it?` from any chat reaches the Finances agent too, in a conversation that links back
-- 👀 **Changed since you last looked** — changed blocks marked on the page, a dot in the tree, and a list on Today
+- 👀 **Changed since you last looked** — changed blocks marked on the page, a dot in the tree, and a list on Home
+- ✅ **Tasks across your vault** — open Markdown checkboxes and Org TODOs grouped on Home and the Tasks screen
 - 📝 **Markdown and Org** — wikilinks, embeds, callouts, front matter; Org task states, priorities, tags, drawers and planning lines; images and PDFs
+- 🧭 **Spaces in three levels** — give any agent a space to compile a calm dashboard from its notes with Peers' shared kit, step between Space, Notes and Sources, trace any card back to its notes and cited sources, comment directly on cards, and roll back kept versions
 - 🧩 **Apps in the vault** — ask an agent for a dashboard or a small tool and it builds a web app in a folder; it runs in a sandbox that reads only what it lists and stays offline until you allow a site, with an optional Python or Node server sandboxed in the container
 - ⏰ **Schedules and file triggers** — with guards that stop agents from waking each other in a loop
 - 🔐 **Separate sign-ins** — the agents' Claude Code and Codex accounts live in the container, apart from your own
@@ -85,8 +88,8 @@ Agents are Claude Code or Codex sessions on [T3 Code][t3], signed in with their 
 
 ### Prerequisites
 
-- macOS 26 or later on Apple silicon with Apple's [`container`][apple-container] tool (Docker and Podman are planned)
-- Node.js 22.13 or later
+- macOS 26+ on Apple silicon with Apple's [`container`][apple-container] tool, **or** Linux / macOS with [Podman][podman] or [Docker][docker]
+- Node.js 22.13 or later. Ranked search needs 22.16 or later.
 - A Claude (Claude Code) or ChatGPT (Codex) account for the agents
 
 ### 1. Install
@@ -115,7 +118,7 @@ Open:   http://127.0.0.1:4777/?pair=XXXXXX
 
 ### 3. Sign the agents in
 
-Open the link, go to **Settings → Bots**, and sign in Claude, Codex or both. Peers shows the Claude sign-in link and takes back its code, and shows Codex's device code.
+Open the link, go to **Settings → Agents**, and sign in Claude, Codex, Antigravity, or all three. Peers shows sign-in links for Claude and Antigravity and takes back their code, and shows Codex's device code.
 
 > 🎉 **You're ready.** Open a project, talk to its agent, or mark a paragraph and send a note.
 
@@ -136,8 +139,9 @@ Point your agent at this repository and ask it to install Peers. The steps in [A
 | `peers up [dir]` | Start Peers in a container for this vault folder (default `~/Peers Vault`) |
 | `peers down` | Stop the container; the vault and its state stay |
 | `peers status` / `peers logs` | What the container is doing, and its output |
-| `peers pair` | A one-time code to pair a phone or another browser |
-| `peers login claude\|codex` | Sign the agents in from a terminal (or use Settings) |
+| `peers pair [--user <name>] [--create] [--role member\|owner]` | A one-time code to pair a phone or another browser (for yourself, or for another person) |
+| `peers users [--add <name> \| --disable <name> \| --enable <name>]` | List or manage people in the vault |
+| `peers login claude\|codex\|antigravity` | Sign the agents in from a terminal (or use Settings) |
 | `peers build` | Rebuild the container image |
 | `peers serve [dir]` | Run the server in this process (inside the container, development) |
 
@@ -145,11 +149,14 @@ From a clone of this repository, run them as `npm run peers -- <command>`.
 
 **In the app**
 
-- **Talk to a folder's agent** — open any page; its agent is in the right pane. **New** starts another conversation.
-- **Give any folder or page an agent** — right-click it in the tree. **Remove agent** keeps its memory and conversations for later.
-- **Send notes** — press `P` for the pen or `A` for an arrow, mark the page, type what you want, press Enter.
+- **Talk to a folder's agent** — open any page; its agent is in the right pane. `+` starts another conversation, and the model chip in the composer picks the model and effort for that conversation.
+- **Give any folder or page an agent** — right-click it in the sidebar. **Remove agent** keeps its memory and conversations for later.
+- **Send notes** — press `P` for the pen or `A` for an arrow (from the page header on desktop or the **Mark** dock on phone), mark the page, type what you want, press Enter.
 - **Mention** — type `@` in any chat to pick another agent.
-- **Today** — replies you have not read, failed runs, pages changed since you looked, and what is coming up.
+- **Home** — what needs you (replies, agent questions with answers to pick, approvals, failures, broken spaces), working and resting agents, quick capture to your vault agent, pages changed since you looked, your spaces, next actions, and what is coming up.
+- **People** — open **Settings → People & Devices** to add people, generate per-user pairing codes and links, see who said what in shared chats and card comments, and manage paired devices.
+- **Spaces** — choose **Give this agent a space** from an agent's settings or menu; step between **Space**, **Notes** and **Sources**, click a card's `from …` label to trace its notes and sources, press **Comment** to pin feedback on a card, or open **Version N** to restore an earlier build.
+- **Tasks** — open tasks across Markdown and Org pages, grouped by agent and filterable by Next, Due this week, Waiting, or All.
 - **Apps** — ask an agent for a dashboard ("a board of my projects with what is due next"), then open its folder. The bar above it says what it reads and whether it is online; **Allow** gives it the sites it asks for.
 
 **From your phone**
@@ -159,6 +166,33 @@ tailscale serve --bg 4777
 peers up ~/"Peers Vault" --origin https://<mac>.<tailnet>.ts.net
 peers pair     # type the code on the phone
 ```
+
+### Sharing a vault (multi-user)
+
+One Peers server can serve several people at once on the same vault. Notes, folders, spaces and agents stay shared, while each person gets their own client view: independent "changed since you looked" diffs, independent thread unread counts and Home queue, private unsent draft marks, and attribution showing who wrote a message, card comment or page edit.
+
+- **In the browser:** open **Settings → People & Devices**, enter a name under **Add person** (default **Member**, or **Owner**), and click **Add person** (or **Pair device** next to an existing person) to generate a copyable one-time `/?pair=CODE` link and 6-character code, valid for 10 minutes.
+- **From the CLI:**
+  ```bash
+  peers pair --user "Elena" --create      # create a user and print a one-time pairing code
+  peers users                             # list users (--add, --disable, --enable)
+  ```
+
+**Owners** administer people, vault settings, `.peers/layout.json`, adding or removing agents, provider sign-ins, embedded T3 links, app permissions, and all devices. **Members** collaborate across notes, spaces, chats, tasks and allowed apps, rename themselves, and pair or remove their own devices. See [ADR 0014](docs/adr/0014-multi-user.md).
+
+### Open the agents' T3
+
+Off by default. Peers can open any conversation directly in the embedded T3 web app — useful for inspecting full tool-call transcripts, handling runtime approvals, or opening a shell terminal inside the container. Publish T3 on a second port and expose it on a **separate hostname** from Peers (for example `https://t3.home.example` alongside `https://peers.home.example`, or `http://localhost:3773` alongside `http://127.0.0.1:4777` locally):
+
+```bash
+# Expose Peers on https://peers.home.example -> 127.0.0.1:4777
+# and T3 on https://t3.home.example -> 127.0.0.1:4778
+peers up ~/"Peers Vault" --origin https://peers.home.example --t3-port 4778 --t3-origin https://t3.home.example
+```
+
+Use a distinct hostname for `--t3-origin` because browser cookies ignore ports (RFC 6265): serving Peers and T3 on different ports of the same hostname (such as `<mac>.<tailnet>.ts.net` and `<mac>.<tailnet>.ts.net:8443`) causes the browser to send `peers_session` to T3 as well. Peers prints a startup warning if `--t3-origin` shares a hostname with Peers.
+
+Peers hands out short-lived, reduced-scope one-time links (`orchestration` and `terminal` scopes only) to sign a browser in. **Warning:** enabling this opens a second authenticated entry point into the container where a paired T3 session can run commands with access to `/vault` and `/state` (including the agents' Claude Code and Codex sign-ins), and revoking a device in Peers' Settings does not end its T3 session — see [ADR 0010](docs/adr/0010-opening-the-agents-t3.md) for how to revoke T3 sessions.
 
 ## 🔧 Configuration
 
@@ -198,16 +232,19 @@ Any `.html` file in the vault opens as an app page. A folder with a `peers.app.j
 - `entry`: the page that opens (default `index.html`)
 - `server`: a `.py`, `.ts` or `.js` file serving HTTP on `$PORT`, for apps that store data or run code. Once you allow it, Peers runs it on demand in a bubblewrap sandbox inside the container: it sees its own folder read-only, writes only in its `data/` folder, and reads notes through `$PEERS_API` with the app's `reads`
 
-In the app, `<script src="_peers/peers.js"></script>` gives `peers.text(path)`, `peers.json(path)`, `peers.list(folder)`, `peers.page(path)` (a parsed Markdown or Org page), `peers.tasks(path)` (tasks with their deadlines), `peers.onChange(fn)`, `peers.open(path)` and `peers.ask(text)`, which proposes a message to the folder's agent for you to confirm. `peers.call(path, data)` talks to the app's server. The demo vault has a projects board in `Dashboards/Projects board` and an expense log with a Python server in `Areas/Finances/Expense log`. Schema: [`docs/specs/app.schema.json`](docs/specs/app.schema.json).
+In the app, `<script src="_peers/peers.js"></script>` gives `peers.text(path)`, `peers.json(path)`, `peers.list(folder)`, `peers.page(path)` (a parsed Markdown or Org page), `peers.tasks(path)` (tasks with deadlines, closed timestamps, repeaters and Org `:PROPERTIES:` drawers), `peers.onChange(fn)`, `peers.open(path)` and `peers.ask(text)`, which proposes a message to the folder's agent for you to confirm. `peers.call(path, data)` talks to the app's server. The demo vault has a projects board in `Dashboards/Projects board` and an expense log with a Python server in `Areas/Finances/Expense log`. Schema: [`docs/specs/app.schema.json`](docs/specs/app.schema.json).
 
 ### Command-Line Options
 
 | Option | Default | Description |
 | --- | --- | --- |
+| `--runtime <name>` | auto-detected | Container runtime: `apple`, `podman` or `docker` (`container` → `podman` → `docker` on macOS; `podman` → `docker` on Linux) |
 | `--demo` | | Copy the demo vault into an empty folder |
 | `--scripted` | | Scripted demo agents: no T3, no sign-in, no model |
 | `--origin <url>` | | The HTTPS address phones use |
 | `--port <n>` | `4777` | Port on this computer |
+| `--t3-port <n>` | | Publish the agents' T3 on this loopback port (off by default) |
+| `--t3-origin <url>` | | The HTTPS address phones use for the agents' T3 (with `--t3-port`; use a distinct hostname) |
 | `--build` | | Rebuild the container image first |
 | `--memory <size>` / `--cpus <n>` | `4G` / `4` | Container resources |
 
@@ -217,17 +254,19 @@ In the app, `<script src="_peers/peers.js"></script>` gives `peers.text(path)`, 
 | --- | --- |
 | `PEERS_VAULT` | Default vault folder for `up` and `serve` |
 | `PEERS_BOX_STATE` | Where the container's state lives on the host (default `~/Library/Application Support/Peers/box`) |
-| `PEERS_CONTAINER_BIN` | The container command (default `container`) |
+| `PEERS_CONTAINER_RUNTIME` | Container runtime override (`apple`, `podman` or `docker`) |
+| `PEERS_CONTAINER_BIN` | Container CLI command override (infers runtime when `PEERS_CONTAINER_RUNTIME` is unset) |
 | `PEERS_PORT` | Port for `peers serve` |
 | `PEERS_STATE_DIR` / `PEERS_AGENT_HOMES` | State and the agents' sign-in folders for `peers serve` |
 | `PEERS_T3_BIN` | The `t3` executable for `peers serve` (set in the image) |
 | `PEERS_ENGINE=demo` | Same as `--scripted` |
+| `PEERS_DEMO_STATES` | Demo only: hold agents in a state for screenshots, as `Projects/Name=working;Areas/Name=replied` (states: `working`, `waiting`, `replied`, `asks`) |
 
 ## 🏗️ Architecture
 
 ```mermaid
 flowchart LR
-    B["Browser or phone"] -->|"HTTPS / loopback"| S
+    B["Browsers & phones (one or more people)"] -->|"HTTPS / loopback"| S
     subgraph C["One container"]
       S["Peers server"] --> T["T3 Code (headless)"]
       T --> CC["Claude Code"]
@@ -241,14 +280,15 @@ flowchart LR
 - **The container** (`container/Containerfile`) holds Node, T3's Linux build checked against its release checksums, Claude Code, Codex and the app, running as an unprivileged user. It mounts only the vault folder and its own state folder.
 - **T3** runs headless inside it with its own data and the agents' own sign-ins. The vault is one T3 project; each conversation is a T3 thread; each agent's first message carries a brief saying what it looks after, where its memory is, and the vault's rules.
 - **The web app** is plain TypeScript modules with no framework or bundler, with its own Markdown and Org parsers that never turn vault content into HTML.
-- **State** (what you have seen, notes, conversations as text, T3's data) lives outside the vault; the vault gets only `.peers/` with the layout and each agent's definition and memory.
+- **State** (users, per-user seen pages and read watermarks, notes, conversations as text, T3's data) lives outside the vault; the vault gets only `.peers/` with the layout and each agent's definition and memory.
 
 Design: [`docs/design/`](docs/design/README.md). Decisions: [`docs/adr/`](docs/adr/). Numbered rules: [`docs/specs/CONTRACT_TESTS.md`](docs/specs/CONTRACT_TESTS.md).
 
 ## 🔒 Security
 
 - The server binds to loopback; the container publishes its port on the host's loopback only
-- Devices pair with single-use codes; sessions are hashed, `HttpOnly`, `SameSite=Strict` cookies you can revoke
+- Devices pair with single-use codes scoped to a specific user (`owner` or `member`); sessions are hashed, `HttpOnly`, `SameSite=Strict` cookies verified against both active device and active user state
+- **Role boundaries & immediate revocation:** only owners can manage users, settings, layout, adding or removing agents, provider sign-ins, T3 links and app grants; unsent draft notes and private SSE events stay isolated per user, and removing a device or disabling a user immediately cuts off API sessions, app capability links and live SSE streams
 - Every write needs an `X-Peers` header and a matching `Origin`; the `Host` header is checked (DNS rebinding)
 - Pages are never rendered as HTML, and raw files are served sandboxed
 - Apps run in a sandboxed frame with an opaque origin: no cookies, no Peers API, only the paths they list, and no internet until you allow named sites
@@ -291,8 +331,13 @@ See [SECURITY.md][security] to report a vulnerability.
 </details>
 
 <details>
+<summary><strong>Q: Can multiple people use the same Peers server at once?</strong></summary>
+<p>Yes. Open <strong>Settings → People &amp; Devices</strong> (or run <code>peers pair --user &lt;name&gt; --create</code>) to mint a one-time pairing code for another person's browser or phone. Everyone shares the vault and agents, while each person gets independent changed-page diffs, unread counts, Home queue, private unsent drafts, speaker attribution, and <code>owner</code>/<code>member</code> roles (<a href="docs/adr/0014-multi-user.md">ADR 0014</a>).</p>
+</details>
+
+<details>
 <summary><strong>Q: Does it run on Linux or Windows?</strong></summary>
-<p>Not yet: it needs Apple's container tool today. Docker and Podman support is planned.</p>
+<p>Linux and macOS work today using Podman, Docker or Apple's container tool (<code>--runtime apple|podman|docker</code>). Windows is not yet supported directly (use WSL2 with Docker or Podman).</p>
 </details>
 
 <details>
@@ -369,7 +414,7 @@ MIT License - see [LICENSE][license-file] file. **Copyright © 2026 KDPA LLC**
 
 ## 🙏 Acknowledgments
 
-Built on [T3 Code][t3], [Claude Code][claude-code] and [Codex][codex] • PDFs by [PDF.js][pdfjs] • Inspired by [Obsidian][obsidian], [Org mode][org-mode] and the [PARA method][para]
+Built on [T3 Code][t3], [Claude Code][claude-code], [Codex][codex] and [Antigravity][antigravity] • PDFs by [PDF.js][pdfjs] • Inspired by [Obsidian][obsidian], [Org mode][org-mode] and the [PARA method][para]
 
 ---
 
@@ -395,8 +440,10 @@ Made with ❤️ by KDPA
 [package-json]: package.json
 [t3-badge]: https://img.shields.io/badge/runs%20on-T3%20Code-black.svg
 [t3]: https://github.com/pingdotgg/t3code
-[container-badge]: https://img.shields.io/badge/container-Apple%20container-lightgrey.svg?logo=apple
+[container-badge]: https://img.shields.io/badge/container-Apple%20%7C%20Podman%20%7C%20Docker-lightgrey.svg?logo=apple
 [apple-container]: https://github.com/apple/container
+[podman]: https://podman.io/
+[docker]: https://www.docker.com/
 
 <!-- CI/CD Badges -->
 
@@ -448,6 +495,7 @@ Made with ❤️ by KDPA
 
 [claude-code]: https://www.anthropic.com/claude-code
 [codex]: https://openai.com/codex
+[antigravity]: https://antigravity.google/
 [pdfjs]: https://mozilla.github.io/pdf.js/
 [obsidian]: https://obsidian.md
 [org-mode]: https://orgmode.org

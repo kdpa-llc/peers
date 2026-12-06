@@ -80,6 +80,23 @@ test("Org inline markup and links", () => {
   assert.deepEqual(parseOrgInline("2026/11/09 and a/b paths"), [{ t: "text", v: "2026/11/09 and a/b paths" }], "slashes in text are not emphasis");
 });
 
+test("Org table row lines skip header and internal rules", () => {
+  const [headed, unheaded] = parseOrg("| Head |\n|------+\n| One |\n|------+\n| Two |\n\n| First |\n| Second |").blocks;
+  assert.equal(headed?.t, "table");
+  assert.equal(unheaded?.t, "table");
+  assert.deepEqual([headed.headLine, headed.rowLines], [1, [3, 5]]);
+  assert.deepEqual([unheaded.headLine, unheaded.rowLines], [undefined, [7, 8]]);
+});
+
+test("an Org table beginning with two rules has no header and keeps both rows", () => {
+  const [table] = parseOrg("|------+\n|------+\n| First |\n| Second |").blocks;
+  assert.equal(table?.t, "table");
+  assert.deepEqual(table.head, []);
+  assert.equal(table.headLine, undefined);
+  assert.deepEqual(table.rows.map((row) => row.map(plainText)), [["First"], ["Second"]]);
+  assert.deepEqual(table.rowLines, [3, 4]);
+});
+
 test("a quote from a rendered Org page anchors to its source lines", () => {
   assert.deepEqual(locate(PROJECT, { exact: "Call the supplier about the walnut finish; see supplier list." }, "org"), [11, 11]);
   assert.deepEqual(locate(PROJECT, { exact: "Book the plumber" }, "org"), [23, 23]);

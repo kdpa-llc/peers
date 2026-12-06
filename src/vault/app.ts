@@ -3,21 +3,37 @@
  * bots, the engine they run on (an embedded headless T3, or the demo engine), and the
  * services the HTTP server and the CLI use.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { Notes } from "./annotations.ts";
-import { BotRegistry, type Bot, type BotDef } from "./bots.ts";
-import { Conversations, type ThreadView } from "./conversations.ts";
-import { DemoEngine, T3Engine, type BotEngine, type EngineThread } from "./engine.ts";
-import { FileTracker, type Attribution, type FileChange } from "./files.ts";
-import { AppError, appEntry, AppGrants, AppSessions, effectiveGrant, findApp, MANIFEST, type AppInfo } from "./apps.ts";
+import { AnnotationForbiddenError, Notes } from "./annotations.ts";
+import { BotRegistry, type Bot, type BotDef, type BotTrigger } from "./bots.ts";
+import { AskConflictError, Conversations, type DisplayMessage, type ThreadView } from "./conversations.ts";
+import { DemoEngine, parseDemoStates, T3Engine, type BotEngine, type BotModel, type EngineThread, type T3OpenLinks } from "./engine.ts";
+import { FileTracker, sha256, type Attribution, type FileChange } from "./files.ts";
+import { DeletedPageConflictError, PageHistory, type PageVersionInfo } from "./history.ts";
+import { pairRunsToMessages, RunRecorder, type BotUsageReport, type StoredRun, type StoredRunStep, type VaultUsageReport } from "./runs.ts";
+import { scanSearch, SearchIndex, type SearchResult } from "./search.ts";
+import { AppError, appEntry, AppGrants, AppSessions, canRead, effectiveGrant, findApp, KIT_ROOT, MANIFEST, readManifest, type AppInfo } from "./apps.ts";
 import { AppServers, type SandboxMode } from "./appserver.ts";
-import { frontPage, layoutFile, PAGE_EXT, PARA_FOLDERS, paraLayout, readLayout, suggestLayout, validateLayout, within, type Layout } from "./layout.ts";
-import { checkRead, PolicyError } from "./paths.ts";
-import { ensureVaultId, loadSettings, openDb, saveSettings, stateDirFor, writeJsonAtomic, type VaultSettings } from "./state.ts";
+import { emptyLayout, frontPage, layoutFile, PAGE_EXT, PARA_FOLDERS, paraLayout, readLayout, suggestLayout, validateLayout, within, type Layout } from "./layout.ts";
+import { checkRead, normalize, PolicyError } from "./paths.ts";
+import { briefFactGroup, BriefWriter, type MorningBrief } from "./morning-brief.ts";
+import { PushManager } from "./push.ts";
+import { withContext } from "./messages.ts";
+import {
+  activeUsers as dbActiveUsers, checkVaultRootBeforeOpen, createUserRow, ensureUsersMigrated, ensureVaultId,
+  findUserByNameOrId, getUser as dbGetUser, LastOwnerError, legacyHumanUserId,
+  listUsers as dbListUsers, loadSettings, openDb, primaryOwnerId, rememberVaultRoot, saveSettings,
+  stateDirFor, updateUserRow, writeJsonAtomic,
+  type UserRole, type VaultSettings, type VaultUser,
+} from "./state.ts";
 import { SignIns } from "./signin.ts";
+import { checkSpace, createSpace, findSpace, homeOf, SPACE_NOTES_PROMPT, SPACE_WEEKLY_PROMPT, SpaceError, spaceHash, SpaceVersions, watchableFromPath, type SpaceCheck, type SpaceVersionInfo } from "./spaces.ts";
+import { CitationIndex, fallbackTitle, type SourceCitation, type SourceRow, type TrailNote } from "./citations.ts";
+import { dateAfterDays, MAX_TASKS, nextActions, TaskIndex, type TaskView } from "./tasks.ts";
+import { validTimeZone, zonedTime } from "./schedules.ts";
 import { defaultAgentHomes, type AgentHomes } from "./t3/runtime.ts";
 import { Triggers } from "./triggers.ts";
 import { FsWatcher, type Watcher } from "./watch.ts";
@@ -34,13 +50,27 @@ export type OpenVaultOptions = {
   /** The bots' own Claude Code and Codex config folders. */
   homes?: AgentHomes;
   t3Bin?: string;
+  /** Fixed port and bind host for the embedded T3 when exposed behind a proxy (ADR 0010). */
+  t3Port?: number;
+  t3Host?: string;
   watcher?: Watcher | false;
   log?: (line: string) => void;
   /** How app servers are sandboxed (ADR 0007); detected when absent. "off" is for tests and development. */
   appSandbox?: SandboxMode;
+  /** Debounce window before snapshotting a space after an agent edits it (defaults to 10 s; SPACES.md P10). */
+  spaceSnapshotMs?: number;
+  /** Test-only Web Push overrides (local HTTP push endpoint list, burst window, timeout). */
+  push?: { allowedHosts?: readonly string[]; burstMs?: number; requestTimeoutMs?: number };
+  /** Set false (tests) to run without the SQLite FTS5 search index and fall back to scanning files. */
+  searchIndex?: boolean;
+  /** Bypass the missing/empty-vault guard to start a fresh vault on purpose (`--new-vault`, ADR 0024). */
+  newVault?: boolean;
+  /** Test-only override for the exclusive-write fs primitives used by "Bring back". */
+  atomicExclusiveFs?: Partial<AtomicExclusiveFs>;
 };
 
-export type BusEvent = { seq: number; type: string; data: Record<string, unknown> };
+type EventAudience = { userId?: string; ownersOnly?: true };
+export type BusEvent = { seq: number; type: string; data: Record<string, unknown> } & EventAudience;
 
 /** Live events for the web client, with an epoch and sequence for replay (TECHNICAL.md §11). */
 export class Bus {
@@ -49,8 +79,8 @@ export class Bus {
   private readonly buffer: BusEvent[] = [];
   private readonly listeners = new Set<(e: BusEvent) => void>();
 
-  publish(type: string, data: Record<string, unknown> = {}): void {
-    const e = { seq: ++this.seq, type, data };
+  publish(type: string, data: Record<string, unknown> = {}, opts?: EventAudience): void {
+    const e: BusEvent = { seq: ++this.seq, type, data, ...opts };
     this.buffer.push(e);
     if (this.buffer.length > 1000) this.buffer.shift();
     for (const l of this.listeners) {
@@ -76,27 +106,44 @@ export class Bus {
 
 /** How long after a bot's run a file change is still put down to that bot. */
 const ATTRIBUTION_MS = 20_000;
+/** How often expired deleted-page histories are pruned while the server runs (ADR 0024). */
+const HISTORY_PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 export class VaultApp {
   readonly root: string;
   readonly stateDir: string;
   readonly vaultId: string;
+  readonly legacyHumanUserId: string;
+  readonly spaceGuidePath: string;
   readonly clock: Clock;
   readonly db: DatabaseSync;
   readonly vault: Vault;
   readonly registry: BotRegistry;
+  readonly history: PageHistory;
+  readonly searchIndex: SearchIndex;
   readonly files: FileTracker;
   readonly engine: BotEngine;
   readonly conversations: Conversations;
+  readonly runs: RunRecorder;
   readonly notes: Notes;
   readonly triggers: Triggers;
   readonly signins: SignIns;
+  readonly push: PushManager;
+  readonly morningBrief: BriefWriter;
   readonly bus = new Bus();
   /** Capability tokens for app frames, and what the owner allowed each app (ADR 0006). */
   readonly appSessions = new AppSessions();
   readonly appGrants: AppGrants;
   /** App servers, run on demand in a sandbox (ADR 0007). */
   readonly appServers: AppServers;
+  /** Kept versions of each space (SPACES.md P10, T7.14). */
+  readonly spaceVersions: SpaceVersions;
+  private readonly spaceSnapshotMs: number;
+  private readonly spaceTimers = new Map<string, NodeJS.Timeout>();
+  private readonly taskIndex: TaskIndex;
+  private readonly citations: CitationIndex;
+  /** Cached space checks keyed by space root + entry, re-checked when inputs change (T7.13). */
+  private readonly spaceChecks = new Map<string, { key: string; fromPaths: string[]; check: SpaceCheck }>();
   private settingsValue: VaultSettings;
   private layoutValue: Layout;
   /** Why `.peers/layout.json` was not used, when it could not be read. */
@@ -104,17 +151,33 @@ export class VaultApp {
   private readonly watcher?: Watcher;
   private timer?: NodeJS.Timeout;
   private ticking = false;
-  private actingOwner = false;
+  private lastHistoryPruneAt = 0;
+  private historyPrunePending = false;
+  private actingAuthor?: string;
+  private readonly userDisabledListeners = new Set<(userId: string) => void>();
   /** Per bot: when its last run ended (Infinity while working) and whether a trigger started it. */
   private readonly lastActive = new Map<string, { at: number; trigger: boolean }>();
+  /** Per thread: last completion timestamp we triggered run recording for. */
+  private readonly recordedRunAt = new Map<string, string>();
+  private readonly atomicExclusiveFs?: Partial<AtomicExclusiveFs>;
   private unsubscribeEngine?: () => void;
+  private unsubscribeActivity?: () => void;
+  /** Active summaries in arrival order, used for the bot's latest visible step. */
+  private readonly liveSteps = new Map<string, string>();
 
   private constructor(opts: OpenVaultOptions) {
     this.root = resolve(opts.root);
+    this.atomicExclusiveFs = opts.atomicExclusiveFs;
+    checkVaultRootBeforeOpen(this.root, {
+      ...(opts.stateDir ? { stateDir: opts.stateDir } : {}),
+      ...(opts.newVault ? { newVault: true } : {}),
+    });
     mkdirSync(this.root, { recursive: true });
     this.vaultId = ensureVaultId(this.root);
     this.stateDir = stateDirFor(this.vaultId, opts.stateDir);
     mkdirSync(this.stateDir, { recursive: true, mode: 0o700 });
+    this.spaceGuidePath = join(this.stateDir, "guides", "space-kit.md");
+    this.syncSpaceGuide();
     this.clock = opts.clock ?? { now: () => new Date() };
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     this.settingsValue = loadSettings(this.stateDir, {
@@ -124,33 +187,126 @@ export class VaultApp {
       default_model: { provider: "claude", model: "claude-sonnet-5-5", thinking: "medium" },
     });
     this.db = openDb(join(this.stateDir, "vault.db"));
+    ensureUsersMigrated(this.db, this.settingsValue.owner, this.clock.now().toISOString());
+    this.legacyHumanUserId = legacyHumanUserId(this.db);
     this.appGrants = new AppGrants(this.db);
     this.vault = new Vault(this.root);
     this.layoutValue = this.loadLayout();
     const now = (): Date => this.clock.now();
     this.registry = new BotRegistry({ vault: this.vault, db: this.db, settings: () => this.settingsValue, layout: () => this.layoutValue });
+    this.history = new PageHistory({
+      root: this.root, db: this.db, dir: join(this.stateDir, "history"), now,
+      ...(opts.log ? { log: opts.log } : {}),
+    });
+    this.searchIndex = new SearchIndex({
+      root: this.root,
+      db: this.db,
+      ...(opts.searchIndex === false ? { enabled: false } : {}),
+      ...(opts.log ? { log: opts.log } : {}),
+    });
     this.files = new FileTracker({
       root: this.root, db: this.db, vault: this.vault, blobDir: join(this.stateDir, "seen"), now,
       attribute: (rel) => this.attribute(rel),
+      defaultUserId: () => this.primaryOwnerId,
+      activeUserIds: () => this.activeUsers().map((u) => u.id),
+      ...(opts.log ? { log: opts.log } : {}),
+      onTakeOverDeleted: (rec) => {
+        const oldPath = this.history.findUniqueDeletedMove(rec.path, rec.hash, rec.size, rec.at);
+        if (!oldPath) return undefined;
+        const displaced = this.history.takeOverDeleted(oldPath, rec.path);
+        return {
+          oldPath,
+          ...(displaced.length ? { afterCommit: () => { for (const h of displaced) this.history.dropBlob(h); } } : {}),
+        };
+      },
+      hooks: [
+        {
+          name: "history",
+          onWrite: (rec) => {
+            if (rec.tookOverFrom) return;
+            this.history.record({
+              path: rec.path,
+              data: rec.data,
+              hash: rec.hash,
+              author: rec.author,
+              at: rec.at,
+              ...(rec.forceNewVersion ? { forceNew: true } : {}),
+            });
+          },
+          onDelete: (rel, info) => { this.history.markDeleted(rel, info); },
+          onMoved: (from, to) => this.history.moved(from, to),
+          onMovedFolder: (from, to) => this.history.movedFolder(from, to),
+        },
+        {
+          name: "search",
+          onWrite: (rec) => this.searchIndex.upsertFromBuffer(rec.path, rec.hash, rec.data),
+          onDelete: (rel) => this.searchIndex.remove(rel),
+          onMoved: (from, to) => this.searchIndex.moved(from, to),
+          onMovedFolder: (from, to) => this.searchIndex.movedFolder(from, to),
+        },
+      ],
     });
     const engine = opts.engine ?? "t3";
     this.engine = typeof engine === "object" ? engine
       : engine === "demo" ? new DemoEngine({ vaultRoot: this.root, file: join(this.stateDir, "demo-engine.json"), now: () => this.clock.now() })
       : new T3Engine({
         baseDir: join(this.stateDir, "t3"), vaultRoot: this.root, homes: opts.homes ?? defaultAgentHomes(),
+        ...(opts.t3Port !== undefined ? { port: opts.t3Port } : {}),
+        ...(opts.t3Host ? { host: opts.t3Host } : {}),
         ...(opts.t3Bin ? { bin: opts.t3Bin } : {}), ...(opts.log ? { log: opts.log } : {}),
       });
     this.conversations = new Conversations({
       db: this.db, engine: this.engine, registry: this.registry, root: this.root, stateDir: this.stateDir,
       settings: () => this.settingsValue, layout: () => this.layoutValue, now,
       onChange: (botId, t) => this.onThreadView(botId, t),
+      defaultUserId: () => this.primaryOwnerId,
+      users: () => this.activeUsers(),
+    });
+    this.runs = new RunRecorder({
+      db: this.db,
+      engine: this.engine,
+      now,
+      tz: () => this.settingsValue.tz,
+      threadMeta: (threadId) => {
+        const row = this.db.prepare("SELECT bot_id, origin FROM vault_threads WHERE thread_id = ?").get(threadId) as
+          { bot_id: string; origin: string } | undefined;
+        return row ? { botId: row.bot_id, origin: row.origin } : undefined;
+      },
+      onRecorded: (botId, threadId, origin) => {
+        const scope = origin === "brief" ? { ownersOnly: true } as const : undefined;
+        this.bus.publish("runs.changed", { bot_id: botId, thread_id: threadId }, scope);
+        this.bus.publish("thread.updated", { bot_id: botId, thread_id: threadId }, scope);
+      },
+      vaultRoot: this.root,
+      ...(opts.log ? { log: opts.log } : {}),
     });
     this.notes = new Notes({
       db: this.db, now, registry: this.registry, root: this.root, stateDir: this.stateDir,
-      onChange: (n) => this.bus.publish("annotation.updated", { annotation_id: n.annotation_id, path: n.path, status: n.status }),
+      onChange: (n, changeOpts) => {
+        const privateUserId = changeOpts?.privateTo
+          ?? (n.status === "draft" || n.status === "unresolved" ? n.user_id : undefined);
+        this.bus.publish(
+          "annotation.updated",
+          { annotation_id: n.annotation_id, path: n.path, status: n.status },
+          privateUserId ? { userId: privateUserId } : undefined,
+        );
+      },
     });
     this.triggers = new Triggers({ db: this.db, registry: this.registry, conversations: this.conversations, now });
-    this.signins = new SignIns(opts.homes ?? defaultAgentHomes(), () => this.bus.publish("agents.changed"));
+    this.signins = new SignIns(opts.homes ?? defaultAgentHomes(), () => this.bus.publish("agents.changed"), {
+      ...(this.engine instanceof T3Engine ? { antigravity: this.engine.antigravityBridge() } : {}),
+      onSignedIn: (provider) => {
+        if (this.engine instanceof T3Engine) {
+          void this.engine.refreshAfterSignIn(provider).then(() => {
+            this.bus.publish("agents.changed");
+            this.bus.publish("state.changed");
+          });
+        } else {
+          this.bus.publish("agents.changed");
+          this.bus.publish("state.changed");
+        }
+      },
+    });
     this.watcher = opts.watcher === false ? undefined : opts.watcher ?? new FsWatcher(this.root);
     this.appServers = new AppServers({
       vaultRoot: this.root, logDir: join(this.stateDir, "apps"), now,
@@ -160,29 +316,226 @@ export class VaultApp {
       token: (app) => this.appSessions.open(app, `server:${app.root}`, { network: [], server: true }, this.clock.now(), 24 * 365).token,
       revoke: (token) => this.appSessions.revoke(token),
     });
+    this.taskIndex = new TaskIndex({
+      root: this.root,
+      listFiles: () => this.vault.files({ skipDir: (rel) => this.isTaskSkipped(rel) }).filter((f) => kindOf(f.path) === "page"),
+      skip: (rel) => this.isTaskSkipped(rel),
+      ownerOf: (rel) => {
+        const bot = this.registry.ownerOf(rel);
+        return { id: bot.def.id, name: bot.def.name };
+      },
+    });
+    this.citations = new CitationIndex({
+      root: this.root,
+      listFiles: () => this.vault.files().map((f) => f.path),
+    });
+    this.spaceVersions = new SpaceVersions(this.stateDir, { now, ...(opts.log ? { log: opts.log } : {}) });
+    this.spaceSnapshotMs = opts.spaceSnapshotMs ?? 10_000;
+    this.morningBrief = new BriefWriter({
+      db: this.db, engine: this.engine, conversations: this.conversations, now,
+      settings: () => this.settingsValue,
+      resetScheduleStamp: (stamp) => {
+        const next = { ...this.settingsValue, brief_schedule_since: stamp };
+        saveSettings(this.stateDir, next);
+        this.settingsValue = next;
+      },
+      vaultBot: () => this.registry.vaultBot(),
+      facts: (day, previous) => this.briefFacts(day, previous),
+      changed: () => this.bus.publish("today.changed", {}, { ownersOnly: true }),
+      written: () => this.push.scheduleCheck(),
+    });
+    this.push = new PushManager({
+      db: this.db,
+      now,
+      origin: () => this.settingsValue.origin,
+      today: (userId) => this.today(userId),
+      otherNeedsCount: (userId) => this.nonThreadNeedsCount(userId),
+      threads: (userId) => this.conversations.all(userId).filter((t) => t.origin !== "brief" || t.state === "waiting"),
+      openAsks: (threads) => this.conversations.openAsks(threads),
+      brief: (userId) => this.settingsValue.brief?.enabled && this.getUser(userId)?.role === "owner"
+        ? this.morningBrief.forPush() : undefined,
+      botName: (botId) => this.registry.get(botId)?.def.name ?? botId,
+      ...(opts.push?.allowedHosts ? { allowedHosts: opts.push.allowedHosts } : {}),
+      ...(opts.push?.burstMs !== undefined ? { burstMs: opts.push.burstMs } : {}),
+      ...(opts.push?.requestTimeoutMs !== undefined ? { requestTimeoutMs: opts.push.requestTimeoutMs } : {}),
+    });
   }
 
   static async open(opts: OpenVaultOptions): Promise<VaultApp> {
     const app = new VaultApp(opts);
     app.registry.sync();
+    const wasBaseline = app.files.isBaseline();
     app.scan();
+    if (app.files.lastScanReadRoot) {
+      rememberVaultRoot(app.db, app.root);
+      app.history.pruneUntracked();
+      if (!wasBaseline || app.files.isEmpty()) {
+        app.history.seedMissing();
+        app.searchIndex.sync();
+      }
+      const expired = app.pruneExpiredDeletedBatch();
+      app.historyPrunePending = expired.more;
+      app.history.pruneOrphans();
+      app.files.pruneOrphanSeenBlobs();
+    }
+    app.lastHistoryPruneAt = app.clock.now().getTime();
+    for (const bot of app.registry.list()) {
+      const space = findSpace(app.root, bot);
+      if (space && app.spaceVersions.list(bot.def.id).length === 0) {
+        app.takeSpaceSnapshot(bot.def.id, bot.def.name);
+      }
+    }
+    app.runs.prune();
+    app.unsubscribeActivity = app.engine.onActivity?.((id, activity) => app.onEngineActivity(id, activity));
     await app.engine.start();
     app.unsubscribeEngine = app.engine.onThread((t) => app.onEngineThread(t));
+    await app.conversations.refreshAsks().catch(() => { /* best effort */ });
+    app.runs.startCatchUp();
+    if (app.morningBrief.forPush()) app.push.scheduleCheck();
     return app;
   }
+
+  get primaryOwnerId(): string { return primaryOwnerId(this.db); }
 
   get settings(): VaultSettings { return this.settingsValue; }
 
   updateSettings(patch: Partial<VaultSettings>): VaultSettings {
-    this.settingsValue = { ...this.settingsValue, ...patch };
-    saveSettings(this.stateDir, this.settingsValue);
+    const prevOwner = this.settingsValue.owner;
+    const next: VaultSettings = { ...this.settingsValue, ...patch };
+    const previousBrief = this.settingsValue.brief;
+    const briefChanged = patch.brief && (patch.brief.enabled !== previousBrief?.enabled || patch.brief.at !== previousBrief?.at);
+    if (briefChanged || (patch.tz && patch.tz !== this.settingsValue.tz && next.brief?.enabled)) {
+      next.brief_schedule_since = this.clock.now().toISOString();
+    }
+    if ("origin" in patch && patch.origin === undefined) delete next.origin;
+    if ("t3_origin" in patch && patch.t3_origin === undefined) delete next.t3_origin;
+    saveSettings(this.stateDir, next);
+    this.settingsValue = next;
+    if (patch.owner && this.settingsValue.owner !== prevOwner) {
+      updateUserRow(this.db, this.primaryOwnerId, { name: this.settingsValue.owner });
+      this.bus.publish("users.changed");
+    }
     this.registry.sync();
     this.bus.publish("state.changed");
+    if (briefChanged) this.bus.publish("today.changed", {}, { ownersOnly: true });
     return this.settingsValue;
+  }
+
+  // ------------------------------------------------------------------ users (ADR 0014)
+
+  onUserDisabled(fn: (userId: string) => void): () => void {
+    this.userDisabledListeners.add(fn);
+    return () => { this.userDisabledListeners.delete(fn); };
+  }
+
+  listUsers(): VaultUser[] {
+    return dbListUsers(this.db);
+  }
+
+  activeUsers(): VaultUser[] {
+    return dbActiveUsers(this.db);
+  }
+
+  getUser(id: string): VaultUser | undefined {
+    return dbGetUser(this.db, id);
+  }
+
+  findUser(nameOrId: string): VaultUser | undefined {
+    return findUserByNameOrId(this.db, nameOrId);
+  }
+
+  createUser(name: string, role: UserRole = "member"): VaultUser {
+    const clean = name.trim().slice(0, 80);
+    if (!clean) throw new BadRequest("name is required");
+    if (role !== "owner" && role !== "member") throw new BadRequest("role must be owner or member");
+    const nowIso = this.clock.now().toISOString();
+    const user = createUserRow(this.db, { name: clean, role, nowIso });
+    this.files.seedUserBaseline(user.id);
+    this.conversations.seedUserReads(user.id, nowIso);
+    this.bus.publish("users.changed");
+    this.bus.publish("state.changed");
+    return user;
+  }
+
+  updateUser(id: string, patch: { name?: string; role?: UserRole; disabled?: boolean }): VaultUser {
+    const existing = this.getUser(id);
+    if (!existing) throw new NotFound(`no user ${id}`);
+    let nextName: string | undefined;
+    if (patch.name !== undefined) {
+      nextName = patch.name.trim().slice(0, 80);
+      if (!nextName) throw new BadRequest("name is required");
+    }
+    if (patch.role !== undefined && patch.role !== "owner" && patch.role !== "member") {
+      throw new BadRequest("role must be owner or member");
+    }
+    const dbPatch: { name?: string; role?: UserRole; disabled_at?: string | null } = {};
+    if (nextName !== undefined) dbPatch.name = nextName;
+    if (patch.role !== undefined) dbPatch.role = patch.role;
+    if (patch.disabled !== undefined) {
+      dbPatch.disabled_at = patch.disabled ? (existing.disabled_at ?? this.clock.now().toISOString()) : null;
+    }
+    let updated: VaultUser | undefined;
+    try {
+      updated = updateUserRow(this.db, id, dbPatch);
+    } catch (err) {
+      if (err instanceof LastOwnerError) throw new Conflict(err.message);
+      throw err;
+    }
+    if (!updated) throw new NotFound(`no user ${id}`);
+    if (existing.role === "owner" || updated.role === "owner") {
+      const liveOwner = this.getUser(this.primaryOwnerId);
+      if (liveOwner && liveOwner.name !== this.settingsValue.owner) {
+        this.settingsValue = { ...this.settingsValue, owner: liveOwner.name };
+        saveSettings(this.stateDir, this.settingsValue);
+      }
+    }
+    if (!existing.disabled_at && updated.disabled_at) {
+      const devs = this.db.prepare("SELECT device_id FROM vault_devices WHERE user_id = ?").all(id) as { device_id: string }[];
+      for (const d of devs) this.appSessions.revokeDevice(d.device_id);
+      for (const fn of this.userDisabledListeners) {
+        try { fn(id); } catch { /* ignore */ }
+      }
+    }
+    this.bus.publish("users.changed");
+    this.bus.publish("state.changed");
+    return updated;
+  }
+
+  /** Mint a one-time pairing link and direct URLs for the embedded T3 (ADR 0010). */
+  async t3Links(threadId?: string): Promise<T3OpenLinks> {
+    const origin = this.settingsValue.t3_origin;
+    if (this.engine.kind !== "t3" || !origin) throw new NotFound("the agents' T3 is not configured");
+    if (threadId !== undefined) this.requireThread(threadId);
+    const openLinks = (this.engine as Partial<T3Engine>).openLinks;
+    if (typeof openLinks !== "function") throw new NotFound("the agents' T3 is not configured");
+    return openLinks.call(this.engine, origin, threadId);
   }
 
   demoMode(): boolean {
     return this.engine.kind === "demo";
+  }
+
+  /** Demo only (T0.3): hold the agents PEERS_DEMO_STATES names. Returns warnings to print. */
+  async applyDemoStates(value: string | undefined): Promise<string[]> {
+    if (!value || !value.trim()) return [];
+    if (!this.demoMode()) return ["PEERS_DEMO_STATES is ignored: the agents are not scripted."];
+    const { holds, errors } = parseDemoStates(value);
+    const warnings = [...errors];
+    for (const hold of holds) {
+      const bot = this.registry.byPath(hold.path);
+      if (!bot || bot.archived) {
+        warnings.push(`PEERS_DEMO_STATES: no active agent at "${hold.path}"`);
+        continue;
+      }
+      const threadId = await this.conversations.hold(bot, hold.state);
+      if (hold.state === "replied" || hold.state === "asks") {
+        await this.runs.recordThread(threadId);
+      }
+    }
+    this.bus.publish("bots.changed");
+    this.bus.publish("today.changed");
+    this.push.scheduleCheck();
+    return warnings;
   }
 
   // ------------------------------------------------------------------ layout (ADR 0005)
@@ -201,20 +554,34 @@ export class VaultApp {
       this.layoutError = `.peers/layout.json: ${err instanceof Error ? err.message : String(err)}`;
       return this.layoutValue ?? suggestLayout(this.root);
     }
-    const visible = readdirSync(this.root).filter((n) => !n.startsWith("."));
-    let layout: Layout;
-    if (visible.length === 0) {
-      for (const f of PARA_FOLDERS) mkdirSync(join(this.root, f), { recursive: true });
-      layout = paraLayout();
-    } else {
-      layout = suggestLayout(this.root);
+    try {
+      const visible = readdirSync(this.root).filter((n) => !n.startsWith("."));
+      let layout: Layout;
+      if (visible.length === 0) {
+        for (const f of PARA_FOLDERS) this.ensureLayoutDir(f);
+        layout = paraLayout();
+      } else {
+        layout = suggestLayout(this.root);
+      }
+      this.writeLayout(layout);
+      this.layoutError = undefined;
+      return layout;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw err;
+      return this.layoutValue ?? emptyLayout();
     }
-    this.writeLayout(layout);
-    return layout;
+  }
+
+  private ensureLayoutDir(name: string): void {
+    const dir = join(this.root, name);
+    try { mkdirSync(dir); } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST" || !statSync(dir).isDirectory()) throw err;
+    }
   }
 
   private writeLayout(layout: Layout): void {
-    mkdirSync(join(this.root, ".peers"), { recursive: true });
+    this.ensureLayoutDir(".peers");
     writeJsonAtomic(layoutFile(this.root), layout);
   }
 
@@ -231,7 +598,7 @@ export class VaultApp {
   }
 
   /** Give a folder or page its own agent ("Give this folder an agent"). */
-  addAgent(rel: string): Record<string, unknown> {
+  addAgent(rel: string, userId = this.primaryOwnerId): Record<string, unknown> {
     const path = checkRead(this.root, rel);
     const abs = join(this.root, path);
     if (!existsSync(abs)) throw new NotFound(`no folder or page ${path}`);
@@ -244,7 +611,98 @@ export class VaultApp {
     this.updateLayout(layout);
     const bot = this.registry.byPath(path);
     if (!bot) throw new Conflict(`${path} cannot have an agent (it is a folder's front page)`);
-    return this.botDetail(bot.def.id);
+    return this.botDetail(bot.def.id, userId);
+  }
+
+  /** Copy the space kit guide into Peers' state folder when missing or outdated (SPACES.md P8, T7.12). */
+  private syncSpaceGuide(): void {
+    const src = readFileSync(join(KIT_ROOT, "GUIDE.md"));
+    let current: Buffer | undefined;
+    try { current = readFileSync(this.spaceGuidePath); } catch { current = undefined; }
+    if (current && current.equals(src)) return;
+    mkdirSync(dirname(this.spaceGuidePath), { recursive: true, mode: 0o700 });
+    writeFileSync(this.spaceGuidePath, src, { mode: 0o600 });
+  }
+
+  /** Give a folder or page agent its space: starter folder, triggers, and first conversation (SPACES.md P8, P11, P12). */
+  async giveSpace(botId: string, actor?: VaultUser): Promise<{ space: { root: string; entry: string }; thread_id: string }> {
+    const bot = this.requireBot(botId);
+    let created;
+    try {
+      created = createSpace(this.root, bot, {
+        isFolderTaken: (relFolder) => this.history.hasDeletedUnder(relFolder),
+      });
+    } catch (err) {
+      if (err instanceof SpaceError) {
+        throw err.status === 409 ? new Conflict(err.message) : new BadRequest(err.message);
+      }
+      throw err;
+    }
+    const tag = this.actorTag(actor);
+    let snapshotN: number | null = null;
+    let threadId: string;
+    try {
+      this.asActor(tag, () => {
+        for (const rel of created.files) this.files.touch(rel);
+      });
+      this.registry.sync();
+      const current = this.requireBot(botId);
+      snapshotN = this.takeSpaceSnapshot(current.def.id, this.spaceSnapshotAuthor(actor));
+      const speaker = actor ? { id: actor.id, name: actor.name } : undefined;
+      const prompt = `Build your space from your notes. Read the guide at ${this.spaceGuidePath} first. Start with a status sentence, the three or four numbers that matter most, and what needs me. Name the notes behind every card.`;
+      threadId = await this.conversations.start(
+        current,
+        speaker ? withContext(prompt, undefined, speaker) : prompt,
+        { origin: "setup", title: "Build the space", ...(speaker ? { speaker } : {}) },
+      );
+    } catch (err) {
+      rmSync(join(this.root, created.root), { recursive: true, force: true });
+      for (const rel of created.files) {
+        if (rel === created.root || rel.startsWith(`${created.root}/`)) continue;
+        rmSync(join(this.root, rel), { force: true });
+      }
+      if (snapshotN !== null) {
+        this.spaceVersions.removeVersion(bot.def.id, snapshotN);
+      }
+      this.spaceChecks.delete(`${created.root}\0${created.entry}`);
+      this.asActor(tag, () => {
+        for (const rel of created.files) this.files.touch(rel);
+      });
+      this.registry.sync();
+      throw err;
+    }
+    const latest = this.requireBot(botId);
+    const existing = latest.def.triggers ?? [];
+    const existingIds = new Set(existing.map((t) => t.id));
+    const additions: BotTrigger[] = [];
+    if (!existingIds.has("space-notes")) {
+      additions.push({
+        id: "space-notes",
+        kind: "file_change",
+        path: "",
+        prompt: SPACE_NOTES_PROMPT,
+        enabled: true,
+      });
+    }
+    if (!existingIds.has("space-weekly")) {
+      additions.push({
+        id: "space-weekly",
+        kind: "schedule",
+        every: "week",
+        day: "mon",
+        at: "08:00",
+        fresh_thread: true,
+        prompt: SPACE_WEEKLY_PROMPT,
+        enabled: true,
+      });
+    }
+    const updated = additions.length
+      ? this.registry.update(latest.def.id, { triggers: [...existing, ...additions] })
+      : latest;
+    this.bus.publish("tree.changed");
+    this.bus.publish("bots.changed", { bot_id: updated.def.id });
+    this.bus.publish("today.changed");
+    return { space: { root: created.root, entry: created.entry }, thread_id: threadId };
   }
 
   /** Take a folder's or page's agent away. Its conversations and memory are kept. */
@@ -265,17 +723,26 @@ export class VaultApp {
 
   /** A conversation was started or changed: tell clients, and note which bots are working. */
   private onThreadView(botId: string, t: ThreadView): void {
-    this.bus.publish("thread.updated", { bot_id: botId, thread_id: t.id, state: t.state, unread: t.unread });
+    const scope = t.origin === "brief" ? { ownersOnly: true } as const : undefined;
+    this.bus.publish("thread.updated", { bot_id: botId, thread_id: t.id, state: t.state, archived: t.archived }, scope);
+    // A step can arrive before launch returns and the new conversation is linked to its bot.
+    if (t.activity) this.onEngineActivity(t.id, t.activity);
+    // A runtime approval is real. Brief failures belong in the owner's conversation and run log.
+    this.push.observeThread(t.origin === "brief" && t.state === "failed" ? { ...t, state: "idle" } : t);
     if (t.state === "working") {
       const prev = this.lastActive.get(botId);
       const trigger = t.origin === "trigger" || (prev?.at === Number.POSITIVE_INFINITY && prev.trigger);
       this.lastActive.set(botId, { at: Number.POSITIVE_INFINITY, trigger });
+    } else {
+      this.push.scheduleCheck();
     }
   }
 
   private onEngineThread(t: EngineThread): void {
+    if (t.archived || t.state !== "working") this.onEngineActivity(t.id, undefined);
     const view = this.conversations.onEngine(t);
     if (!view) return;
+    const scope = view.origin === "brief" ? { ownersOnly: true } as const : undefined;
     // onThreadView has recorded a start; here a bot's last running conversation has ended.
     if (t.state !== "working" && this.lastActive.get(view.bot_id)?.at === Number.POSITIVE_INFINITY && !this.conversations.workingBots().has(view.bot_id)) {
       // A run ended: pick up what it changed even if the watcher missed it.
@@ -283,13 +750,37 @@ export class VaultApp {
       this.lastActive.set(view.bot_id, { at: this.clock.now().getTime(), trigger: this.lastActive.get(view.bot_id)!.trigger });
     }
     this.notes.onThread(t);
-    this.bus.publish("bots.changed", { bot_id: view.bot_id });
-    if (t.state !== "working") this.bus.publish("today.changed");
+    this.bus.publish("bots.changed", { bot_id: view.bot_id }, scope);
+    if (t.state !== "working") {
+      this.recordFinishedRun(t);
+      this.bus.publish("today.changed", {}, scope);
+      this.push.scheduleCheck();
+    }
+    if (view.origin === "brief") void this.morningBrief.onThread(t);
+  }
+
+  private onEngineActivity(threadId: string, activity: string | undefined): void {
+    if (this.liveSteps.get(threadId) === activity) return;
+    const thread = this.conversations.view(threadId);
+    this.liveSteps.delete(threadId);
+    if (!thread || (activity && (thread.archived || thread.state !== "working"))) return;
+    if (activity) this.liveSteps.set(threadId, activity);
+    const scope = thread.origin === "brief" ? { ownersOnly: true } as const : undefined;
+    this.bus.publish("bot.activity", { bot_id: thread.bot_id, thread_id: threadId, activity: activity ?? null }, scope);
+  }
+
+  private recordFinishedRun(t: EngineThread): void {
+    if (t.state === "working") return;
+    const doneAt = t.lastRunAt ?? (t.state === "failed" ? t.updatedAt : undefined);
+    if (doneAt && this.recordedRunAt.get(t.id) !== doneAt) {
+      this.recordedRunAt.set(t.id, doneAt);
+      void this.runs.recordThread(t.id);
+    }
   }
 
   /** Who most likely made a change: a bot that is working or just was, else someone outside. */
   private attribute(rel: string): Attribution {
-    if (this.actingOwner) return { author: "human", outsideScope: false };
+    if (this.actingAuthor) return { author: this.actingAuthor, outsideScope: false };
     // An app server writes only in its app's data/ folder (ADR 0007).
     for (let i = rel.indexOf("/data/"); i > 0; i = rel.indexOf("/data/", i + 1)) {
       const folder = rel.slice(0, i);
@@ -303,10 +794,11 @@ export class VaultApp {
       .map(([id, a]) => ({ bot: this.registry.get(id), trigger: a.trigger }))
       .filter((c): c is { bot: Bot; trigger: boolean } => !!c.bot);
     if (!candidates.length) return { author: "external", outsideScope: false };
+    const isSource = within(rel, this.layoutValue.sources);
     const inScope = candidates.find((c) => this.registry.mayWrite(c.bot, rel));
     const pick = inScope ?? (candidates.length === 1 ? candidates[0] : undefined);
     if (!pick) return { author: "external", outsideScope: false };
-    return { author: pick.bot.def.id, outsideScope: !inScope, ...(pick.trigger ? { viaTrigger: true } : {}) };
+    return { author: pick.bot.def.id, outsideScope: !inScope || isSource, ...(pick.trigger ? { viaTrigger: true } : {}) };
   }
 
   private onFileChange(c: FileChange): void {
@@ -314,32 +806,99 @@ export class VaultApp {
     this.appServers.fileChanged(c.path);
     this.bus.publish("file.changed", { paths: [c.path], author: c.author, op: c.op });
     if (c.op === "delete" || c.created) this.bus.publish("tree.changed");
+    const owner = this.registry.ownerOf(c.path);
+    const space = findSpace(this.root, owner);
+    if (space && c.path.startsWith(`${space.root}/`) && !c.path.startsWith(`${space.root}/data/`)) {
+      const authorBot = this.registry.get(c.author);
+      if (authorBot) this.scheduleSpaceSnapshot(owner.def.id, authorBot.def.name);
+    }
+    if (space || [...this.spaceChecks.values()].some((e) => e.fromPaths.includes(c.path))) {
+      this.bus.publish("bots.changed", { bot_id: owner.def.id });
+    }
     this.bus.publish("today.changed");
+  }
+
+  private scheduleSpaceSnapshot(botId: string, author: string): void {
+    const prev = this.spaceTimers.get(botId);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      this.spaceTimers.delete(botId);
+      const n = this.takeSpaceSnapshot(botId, author);
+      if (n !== null) this.bus.publish("bots.changed", { bot_id: botId });
+    }, this.spaceSnapshotMs);
+    timer.unref();
+    this.spaceTimers.set(botId, timer);
+  }
+
+  private takeSpaceSnapshot(botId: string, author: string): number | null {
+    return this.takeSpaceSnapshotWithStatus(botId, author).n;
+  }
+
+  private takeSpaceSnapshotWithStatus(botId: string, author: string): { n: number | null; unchanged: boolean; reason?: string } {
+    const bot = this.registry.get(botId);
+    if (!bot) return { n: null, unchanged: false, reason: "agent not found" };
+    const space = findSpace(this.root, bot);
+    if (!space) return { n: null, unchanged: false, reason: "agent has no space" };
+    const check = this.checkSpaceCached(space);
+    return this.spaceVersions.snapshotWithStatus(bot.def.id, this.root, space.root, { author, ok: check.ok });
   }
 
   /** Reconcile the disk with what Peers knows: outside edits, new and deleted files. */
   scan(): number {
+    const baseline = this.files.isBaseline();
     const changes = this.files.scan();
+    if (baseline && !this.files.isEmpty()) {
+      this.history.seedMissing();
+      this.searchIndex.sync();
+    }
     for (const c of changes) this.onFileChange(c);
     if (changes.length) this.bus.publish("tree.changed");
     return changes.length;
+  }
+
+  private syncRegistryOnWatch(): boolean {
+    try {
+      if (!statSync(this.root).isDirectory()) return false;
+      this.registry.sync();
+      return true;
+    } catch (err) {
+      // A late notification can outlast the root, even between the stat and the sync.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return false;
+      throw err;
+    }
   }
 
   private onWatch(rel: string): void {
     if (rel.startsWith(".peers/") || rel.endsWith(".bot.json")) {
       // The layout or an agent definition changed on disk (an editor, a sync, a bot).
       if (rel === ".peers/layout.json") this.layoutValue = this.loadLayout();
-      this.registry.sync();
+      if (!this.syncRegistryOnWatch()) return;
       this.bus.publish("bots.changed");
       this.bus.publish("tree.changed");
       return;
     }
-    try { checkRead(this.root, rel); } catch { return; }
+    try {
+      checkRead(this.root, rel);
+    } catch (err) {
+      if (err instanceof PolicyError) {
+        try {
+          const norm = normalize(rel);
+          if (this.files.row(norm)) {
+            const c = this.files.touch(norm);
+            if (c) this.onFileChange(c);
+          }
+        } catch {
+          /* invalid path */
+        }
+      }
+      return;
+    }
     let isFile = false;
     try { isFile = statSync(join(this.root, rel)).isFile(); } catch { isFile = false; }
     if (!isFile && !this.files.row(rel)) {
       // A folder appeared or vanished: maybe a new project or area.
-      this.registry.sync();
+      if (!this.syncRegistryOnWatch()) return;
       this.scan();
       this.bus.publish("tree.changed");
       this.bus.publish("bots.changed");
@@ -349,15 +908,27 @@ export class VaultApp {
     if (c) this.onFileChange(c);
   }
 
-  /** One dispatcher cycle: schedules and file triggers (TECHNICAL.md §10). */
+  /** One dispatcher cycle: schedules, file triggers, daily history and run pruning, and non-blocking quiet-hours push checks (TECHNICAL.md §10, ADR 0020, ADR 0023, ADR 0024). */
   async tick(): Promise<number> {
     if (this.ticking) return 0;
     this.ticking = true;
+    let fired: number;
     try {
-      return await this.triggers.tick();
+      fired = await this.triggers.tick();
+      const nowMs = this.clock.now().getTime();
+      if (this.historyPrunePending || nowMs - this.lastHistoryPruneAt >= HISTORY_PRUNE_INTERVAL_MS) {
+        const { removed, more } = this.pruneExpiredDeletedBatch();
+        this.historyPrunePending = more;
+        if (!more) this.lastHistoryPruneAt = nowMs;
+        if (removed > 0) this.bus.publish("tree.changed");
+      }
+      this.push.tick();
+      this.runs.maybePruneDaily();
     } finally {
       this.ticking = false;
     }
+    if (this.settingsValue.brief?.enabled) await this.morningBrief.tick();
+    return fired;
   }
 
   /** Listen for outside edits (also used alone by tests, which drive ticks themselves). */
@@ -377,8 +948,15 @@ export class VaultApp {
 
   async stop(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
+    for (const t of this.spaceTimers.values()) clearTimeout(t);
+    this.spaceTimers.clear();
     this.watcher?.stop();
     this.unsubscribeEngine?.();
+    this.unsubscribeActivity?.();
+    this.liveSteps.clear();
+    await this.morningBrief.stop();
+    await this.runs.stop();
+    await this.push.stop();
     this.signins.stop();
     await this.appServers.stopAll();
     await this.engine.stop();
@@ -387,10 +965,43 @@ export class VaultApp {
 
   // ------------------------------------------------------------------ bots
 
-  botStatus(bot: Bot): Record<string, unknown> {
-    const threads = this.conversations.list(bot.def.id);
-    const next = this.triggers.coming(50).find((c) => c.bot_id === bot.def.id);
+  botStatus(bot: Bot, userId = this.primaryOwnerId, coming?: ReturnType<Triggers["coming"]>): Record<string, unknown> {
+    const visibleThreads = this.conversations.list(bot.def.id, {}, userId);
+    const threads = visibleThreads.filter((t) => t.origin !== "brief");
+    const next = (coming ?? this.triggers.coming(50)).find((c) => c.bot_id === bot.def.id);
     const latest = threads[0];
+    const activityAt = (t: ThreadView): string => t.last_run_at ?? t.updated_at;
+    let recent: ThreadView | undefined;
+    for (const t of threads) {
+      if (!recent || (Date.parse(activityAt(t)) || 0) > (Date.parse(activityAt(recent)) || 0)) recent = t;
+    }
+    const lastActive = recent ? activityAt(recent) : undefined;
+    const lastLine = recent
+      ? (recent.title.length > 80 ? `${recent.title.slice(0, 79).trimEnd()}…` : recent.title)
+      : undefined;
+    const space = findSpace(this.root, bot);
+    const spaceSummary = space ? {
+      ...this.spaceSummary(space),
+      latest_version: this.spaceVersions.latestNumber(bot.def.id),
+    } : undefined;
+    const openAsks = this.conversations.openAsksFor(bot.def.id);
+    const threadState = visibleThreads.some((t) => t.state === "working")
+      ? "working"
+      : visibleThreads.some((t) => t.state === "waiting")
+        ? "waiting"
+        : "idle";
+    const active = new Map(visibleThreads.slice().reverse().flatMap((t) =>
+      t.state === "working" || t.state === "waiting" ? [[t.id, {
+        thread_id: t.id, state: t.state, ...(t.activity ? { activity: t.activity } : {}),
+      }] as const] : []));
+    for (const threadId of this.liveSteps.keys()) {
+      const thread = active.get(threadId);
+      if (!thread) continue;
+      active.delete(threadId);
+      active.set(threadId, thread);
+    }
+    const activeThreads = bot.def.paused || bot.archived ? [] : [...active.values()];
+    const activity = activeThreads.findLast((thread) => thread.activity)?.activity;
     return {
       id: bot.def.id,
       name: bot.def.name,
@@ -401,18 +1012,176 @@ export class VaultApp {
       archived: bot.archived,
       paused: !!bot.def.paused,
       needs_review: !!bot.def.needs_review,
-      state: bot.def.paused || bot.archived ? "paused" : this.conversations.stateOf(bot.def.id),
+      state: bot.def.paused || bot.archived ? "paused" : threadState,
+      ...(activity ? { activity } : {}),
+      ...(activeThreads.length ? { active_threads: activeThreads } : {}),
       unread: threads.filter((t) => t.unread).length,
+      open_asks: openAsks.length,
+      ...(openAsks[0] ? { ask_question: openAsks[0].question } : {}),
       conversations: threads.length,
       last_error: latest?.state === "failed" ? latest.error ?? "the last run failed" : undefined,
       next_run: next ? { at: next.at, label: next.label } : undefined,
+      ...(recent ? { last_active: lastActive, last_line: lastLine } : {}),
+      ...(spaceSummary ? { space: spaceSummary } : {}),
       model: { ...this.settingsValue.default_model, ...(bot.def.model ?? {}) },
     };
   }
 
-  botDetail(id: string): Record<string, unknown> {
+  private spaceFileMeta(rel: string): { exists: boolean; hash?: string; time?: string } {
+    let safe: string;
+    try { safe = checkRead(this.root, rel); } catch { return { exists: false }; }
+    const abs = join(this.root, safe);
+    let st;
+    try { st = statSync(abs); } catch { return { exists: false }; }
+    if (!st.isFile()) return { exists: false };
+    const row = this.files.row(safe);
+    if (row && row.size === st.size && row.mtime_ms === st.mtimeMs) {
+      return { exists: true, hash: row.hash, time: row.updated_at };
+    }
+    try {
+      const hash = sha256(readFileSync(abs));
+      const time = row && row.hash === hash ? row.updated_at : new Date(st.mtimeMs).toISOString();
+      return { exists: true, hash, time };
+    } catch {
+      return { exists: false };
+    }
+  }
+
+  private checkSpaceCached(space: { root: string; entry: string }): SpaceCheck {
+    const manifestRel = `${space.root}/${MANIFEST}`;
+    const manifestAbs = join(this.root, manifestRel);
+    let manifestHash = "missing";
+    let reads: string[] = [];
+    try {
+      const raw = readFileSync(manifestAbs);
+      manifestHash = sha256(raw);
+      reads = readManifest(this.root, space.root).reads ?? [];
+    } catch {
+      // Unreadable manifest yields empty reads.
+    }
+    const tokenOf = (rel: string): string => {
+      const m = this.spaceFileMeta(rel);
+      return m.exists ? `1:${m.hash ?? ""}:${m.time ?? ""}` : "0";
+    };
+    const entryToken = tokenOf(space.entry);
+    const cacheId = `${space.root}\0${space.entry}`;
+    const keyFor = (fromPaths: string[]): string =>
+      `${manifestHash}|${entryToken}|${fromPaths.map((p) => `${p}=${tokenOf(p)}`).join(";")}`;
+
+    const cached = this.spaceChecks.get(cacheId);
+    if (cached && keyFor(cached.fromPaths) === cached.key) {
+      return cached.check;
+    }
+
+    const check = checkSpace(this.root, space, {
+      canRead: (p) => canRead({ root: space.root, reads }, p),
+      updatedAt: (p) => this.spaceFileMeta(p).time,
+    });
+    const pathSet = new Set<string>();
+    for (const card of check.cards) {
+      for (const entry of card.from) {
+        const w = watchableFromPath(entry);
+        if (w) pathSet.add(w);
+      }
+    }
+    const fromPaths = [...pathSet].sort();
+    this.spaceChecks.set(cacheId, { key: keyFor(fromPaths), fromPaths, check });
+    return check;
+  }
+
+  private spaceSummary(space: { root: string; entry: string }, check = this.checkSpaceCached(space)): Record<string, unknown> {
+    return {
+      root: space.root,
+      entry: space.entry,
+      ok: check.ok,
+      problems: check.problems.length,
+      stale: check.cards.filter((c) => c.stale).length,
+      ...(check.status ? { status: check.status } : {}),
+      ...(check.built_at ? { built_at: check.built_at } : {}),
+    };
+  }
+
+  /** Full space check report for an agent, or 404 when it has no space (SPACES.md P9, T7.13). */
+  spaceReport(botId: string): { space: Record<string, unknown>; check: SpaceCheck } {
+    const bot = this.requireBot(botId);
+    const space = findSpace(this.root, bot);
+    if (!space) throw new NotFound(`${bot.def.name} has no space`);
+    const check = this.checkSpaceCached(space);
+    return { space: this.spaceSummary(space, check), check };
+  }
+
+  /** Kept versions of an agent's space, newest first (SPACES.md P10, T7.14). */
+  listSpaceVersions(botId: string): { versions: SpaceVersionInfo[] } {
+    const bot = this.requireBot(botId);
+    const space = findSpace(this.root, bot);
+    if (!space) throw new NotFound(`${bot.def.name} has no space`);
+    return { versions: this.spaceVersions.list(bot.def.id) };
+  }
+
+  /** Restore version `n` of an agent's space as a user change and snapshot it (SPACES.md P10, T7.14). */
+  restoreSpaceVersion(botId: string, n: number, actor?: VaultUser): {
+    n: number | null;
+    versions: SpaceVersionInfo[];
+    space: Record<string, unknown>;
+    check: SpaceCheck;
+  } {
+    const bot = this.requireBot(botId);
+    const space = findSpace(this.root, bot);
+    if (!space) throw new NotFound(`${bot.def.name} has no space`);
+    if (!Number.isInteger(n) || n <= 0) throw new BadRequest("version number n is required");
+    if (!this.spaceVersions.has(bot.def.id, n)) throw new NotFound(`no version ${n}`);
+    const pending = this.spaceTimers.get(bot.def.id);
+    if (pending) {
+      clearTimeout(pending);
+      this.spaceTimers.delete(bot.def.id);
+    }
+    const snapAuthor = this.spaceSnapshotAuthor(actor);
+    const tag = this.actorTag(actor);
+    const savedCurrent = this.takeSpaceSnapshotWithStatus(bot.def.id, snapAuthor);
+    if (savedCurrent.n === null) {
+      const latestHash = this.spaceVersions.latestHash(bot.def.id);
+      if (!savedCurrent.unchanged || !latestHash || latestHash !== spaceHash(this.root, space.root)) {
+        throw new BadRequest(
+          savedCurrent.reason
+            ? `Could not save the current version before restoring: ${savedCurrent.reason}`
+            : "Could not save the current version before restoring",
+        );
+      }
+    }
+    let restored: { files: string[] };
+    try {
+      restored = this.spaceVersions.restore(bot.def.id, n, this.root, space.root);
+    } catch (err) {
+      if (err instanceof SpaceError) {
+        if (err.status === 404) throw new NotFound(err.message);
+        throw err.status === 409 ? new Conflict(err.message) : new BadRequest(err.message);
+      }
+      throw err;
+    }
+    this.asActor(tag, () => {
+      for (const rel of restored.files) this.files.touch(rel);
+    });
+    const check = this.checkSpaceCached(space);
+    const nextN = this.spaceVersions.snapshot(bot.def.id, this.root, space.root, { author: snapAuthor, ok: check.ok });
+    this.bus.publish("file.changed", {
+      paths: restored.files.length ? restored.files : [space.entry],
+      author: tag,
+      op: "write",
+    });
+    this.bus.publish("tree.changed");
+    this.bus.publish("bots.changed", { bot_id: bot.def.id });
+    this.bus.publish("today.changed");
+    return {
+      n: nextN,
+      versions: this.spaceVersions.list(bot.def.id),
+      space: this.spaceSummary(space, check),
+      check,
+    };
+  }
+
+  botDetail(id: string, userId = this.primaryOwnerId): Record<string, unknown> {
     const bot = this.requireBot(id);
-    return { ...this.botStatus(bot), def: bot.def, write_scope: bot.def.write_scope ?? "folder", writable: this.registry.writable(bot) };
+    return { ...this.botStatus(bot, userId), def: bot.def, write_scope: bot.def.write_scope ?? "folder", writable: this.registry.writable(bot) };
   }
 
   requireBot(id: string): Bot {
@@ -421,13 +1190,82 @@ export class VaultApp {
     return bot;
   }
 
-  requireThread(id: string): ThreadView {
-    const t = this.conversations.view(id);
+  /**
+   * Whether `user` may read `botId`'s conversations, runs, and usage (ADR 0014, ADR 0023).
+   * Conversation routes and run/usage routes share this single check. Under ADR 0014, every
+   * active user sees every agent's conversations.
+   */
+  canReadBot(user: VaultUser, botId: string): boolean {
+    return !user.disabled_at && !!this.registry.get(botId);
+  }
+
+  requireReadableBot(id: string, user?: VaultUser): Bot {
+    const bot = this.requireBot(id);
+    if (user && !this.canReadBot(user, bot.def.id)) {
+      throw new Forbidden(`you cannot read ${bot.def.name}'s conversations`);
+    }
+    return bot;
+  }
+
+  readableBots(user?: VaultUser): Bot[] {
+    const bots = this.registry.list();
+    return user ? bots.filter((b) => this.canReadBot(user, b.def.id)) : bots;
+  }
+
+  requireThread(id: string, userId = this.primaryOwnerId): ThreadView {
+    const t = this.conversations.view(id, userId);
     if (!t) throw new NotFound(`no conversation ${id}`);
     return t;
   }
 
-  updateBot(id: string, patch: Partial<BotDef>): Record<string, unknown> {
+  /** Conversation messages enriched with stored run summaries for agent replies (ADR 0023). */
+  async threadMessages(threadId: string): Promise<DisplayMessage[]> {
+    await this.runs.waitIfRecording(threadId, 200);
+    const msgs = await this.conversations.messages(threadId);
+    let stored: StoredRun[];
+    try {
+      stored = this.runs.forThread(threadId);
+    } catch {
+      return msgs;
+    }
+    const { messages: enriched, missingRun } = pairRunsToMessages(msgs, stored);
+
+    const thread = this.conversations.view(threadId);
+    if (missingRun && thread && thread.state !== "working") {
+      void this.runs.recordOnLoad(threadId);
+    }
+    return enriched;
+  }
+
+  botRuns(botId: string, limit: number, user?: VaultUser): StoredRun[] {
+    const bot = this.requireReadableBot(botId, user);
+    return this.runs.listForBot(bot.def.id, limit, !user || user.role === "owner");
+  }
+
+  runDetail(runId: string, user?: VaultUser): { run: StoredRun; steps: StoredRunStep[]; steps_pruned: boolean } {
+    const detail = this.runs.get(runId);
+    if (!detail) throw new NotFound(`no run ${runId}`);
+    if (detail.run.origin === "brief" && user && user.role !== "owner") throw new NotFound(`no run ${runId}`);
+    if (user && this.registry.get(detail.run.bot_id) && !this.canReadBot(user, detail.run.bot_id)) {
+      throw new Forbidden("you cannot read this agent's runs");
+    }
+    return detail;
+  }
+
+  botUsage(botId: string, user?: VaultUser): BotUsageReport {
+    const bot = this.requireReadableBot(botId, user);
+    return this.runs.usageForBot(bot.def.id, !user || user.role === "owner");
+  }
+
+  vaultUsage(user?: VaultUser): VaultUsageReport {
+    const visible = this.readableBots(user);
+    const active = visible.filter((b) => !b.archived).map((b) => ({ id: b.def.id, name: b.def.name }));
+    const archivedWithRuns = visible.filter((b) => b.archived && this.runs.listForBot(b.def.id, 1).length > 0)
+      .map((b) => ({ id: b.def.id, name: b.def.name }));
+    return this.runs.usageByAgent([...active, ...archivedWithRuns], !user || user.role === "owner");
+  }
+
+  updateBot(id: string, patch: Partial<BotDef>, userId = this.primaryOwnerId): Record<string, unknown> {
     const bot = this.requireBot(id);
     try {
       this.registry.update(bot.def.id, patch);
@@ -435,32 +1273,51 @@ export class VaultApp {
       throw new BadRequest(err instanceof Error ? err.message : String(err));
     }
     this.bus.publish("bots.changed", { bot_id: id });
-    return this.botDetail(id);
+    return this.botDetail(id, userId);
   }
 
-  async runNow(id: string): Promise<string> {
+  async runNow(id: string, actor?: VaultUser): Promise<string> {
     const bot = this.requireBot(id);
     if (bot.def.paused || bot.archived) throw new Conflict(`${bot.def.name} is paused`);
+    const speaker = actor ? { id: actor.id, name: actor.name } : undefined;
+    const prompt = "Manual run: look over your folder and do whatever is most useful now. Tell me briefly what you did.";
     return this.conversations.start(bot,
-      "Manual run: look over your folder and do whatever is most useful now. Tell me briefly what you did.",
-      { origin: "manual", title: "Manual run" });
+      speaker ? withContext(prompt, undefined, speaker) : prompt,
+      { origin: "manual", title: "Manual run", ...(speaker ? { speaker } : {}) });
   }
 
-  async send(args: { botId: string; threadId?: string; text: string; context?: { path?: string; selection?: string } }) {
+  async send(args: {
+    botId: string; threadId?: string; text: string; context?: { path?: string; selection?: string };
+    model?: BotModel; askMessageId?: string; actor?: VaultUser;
+  }) {
     const bot = this.requireBot(args.botId);
     if (bot.archived) throw new Conflict(`${bot.def.name} is archived; restore it to talk to it`);
     const text = args.text.trim();
     if (!text) throw new BadRequest("message is empty");
     if (text.length > 20000) throw new HttpError(413, "message is too long");
+    if (args.askMessageId && !args.threadId) throw new BadRequest("ask_message_id requires thread_id");
     if (args.threadId) {
-      const t = this.requireThread(args.threadId);
+      const t = this.requireThread(args.threadId, args.actor?.id);
       if (t.bot_id !== bot.def.id) throw new BadRequest("that conversation belongs to another agent");
     }
     const context = args.context ? {
       ...(args.context.path ? { path: checkRead(this.root, args.context.path) } : {}),
       ...(args.context.selection ? { selection: args.context.selection.slice(0, 4000) } : {}),
     } : undefined;
-    return this.conversations.fromOwner({ botId: bot.def.id, ...(args.threadId ? { threadId: args.threadId } : {}), text, ...(context ? { context } : {}) });
+    try {
+      return await this.conversations.fromOwner({
+        botId: bot.def.id,
+        ...(args.threadId ? { threadId: args.threadId } : {}),
+        text,
+        ...(context ? { context } : {}),
+        ...(args.model ? { model: args.model } : {}),
+        ...(args.askMessageId ? { askMessageId: args.askMessageId } : {}),
+        ...(args.actor ? { speaker: { id: args.actor.id, name: args.actor.name } } : {}),
+      });
+    } catch (err) {
+      if (err instanceof AskConflictError) throw new Conflict(err.message);
+      throw err;
+    }
   }
 
   memory(id: string): { path: string; text: string } {
@@ -481,6 +1338,18 @@ export class VaultApp {
 
   // ------------------------------------------------------------------ files
 
+  private isTaskSkipped(rel: string): boolean {
+    const arch = this.layoutValue.archive;
+    return (!!arch && (rel === arch || rel.startsWith(`${arch}/`) || within(rel, [arch]))) ||
+      within(rel, this.layoutValue.hidden) ||
+      within(rel, this.layoutValue.readonly);
+  }
+
+  private visibleFiles(): { path: string; size: number; mtime: number }[] {
+    const hidden = this.layoutValue.hidden;
+    return this.vault.files({ skipDir: (rel) => within(rel, hidden) }).filter((f) => !within(f.path, hidden));
+  }
+
   /**
    * The tree as the client shows it: hidden parts left out, and for each path its agent,
    * each folder's front page, and what is read-only.
@@ -491,12 +1360,13 @@ export class VaultApp {
       ...n,
       ...(n.children ? { children: n.children.filter((c) => !within(c.path, layout.hidden)).map(prune) } : {}),
     });
-    const tree = prune(this.vault.tree());
+    const tree = prune(this.vault.tree({ skipDir: (rel) => within(rel, layout.hidden) }));
     const owners: Record<string, string> = {};
     for (const b of this.registry.list()) if (b.path) owners[b.path] = b.def.id;
     const fronts: Record<string, string> = {};
     const apps: string[] = [];
     const readonly: string[] = [];
+    const sources: string[] = [];
     const walk = (n: TreeNode): void => {
       for (const c of n.children ?? []) {
         if (c.type === "dir") {
@@ -508,40 +1378,336 @@ export class VaultApp {
           walk(c);
         }
         if (layout.readonly.length && within(c.path, layout.readonly) && !within(n.path, layout.readonly)) readonly.push(c.path);
+        if (layout.sources.length && within(c.path, layout.sources) && !within(n.path, layout.sources)) sources.push(c.path);
       }
     };
     walk(tree);
     const rootFront = frontPage(this.root, "");
-    return { tree, owners, fronts, apps, readonly, ...(rootFront ? { root_front: rootFront } : {}), inbox: layout.inbox ?? null, archive: layout.archive ?? null };
+    return { tree, owners, fronts, apps, readonly, sources, ...(rootFront ? { root_front: rootFront } : {}), inbox: layout.inbox ?? null, archive: layout.archive ?? null };
   }
 
-  readFile(rel: string): Record<string, unknown> {
+  readFile(rel: string, userId = this.primaryOwnerId): Record<string, unknown> {
     const path = checkRead(this.root, rel);
     const abs = join(this.root, path);
-    if (!existsSync(abs) || !statSync(abs).isFile()) throw new NotFound(`no file ${path}`);
+    let st;
+    try { st = statSync(abs); } catch { st = undefined; }
+    if (!st || !st.isFile()) throw new NotFound(`no file ${path}`);
     const kind = kindOf(path);
     const row = this.files.row(path);
     const author = row?.author ?? "external";
     const out: Record<string, unknown> = {
-      path, kind, hash: this.files.hashOf(path), author, author_name: this.authorName(author),
-      updated_at: row?.updated_at ?? new Date(statSync(abs).mtimeMs).toISOString(),
+      path, kind, hash: this.files.hashOf(path), author, author_name: this.authorName(author, userId),
+      updated_at: row?.updated_at ?? new Date(st.mtimeMs).toISOString(),
       owner: this.registry.ownerOf(path).def.id,
       ...(within(path, this.layoutValue.readonly) ? { readonly: true } : {}),
+      ...(within(path, this.layoutValue.sources) ? { source: true } : {}),
     };
     if (kind === "page" || kind === "text") {
       const content = readFileSync(abs, "utf8");
       out.content = content;
-      const change = this.files.changeFor(path, content);
+      const canHaveHistory = this.history.isEligible(path, st.size);
+      if (canHaveHistory) {
+        const latest = this.history.latest(path);
+        if (latest) out.version = latest.n;
+      }
+      const change = this.files.changeFor(path, content, userId);
       if (change) {
+        const seenHash = canHaveHistory && !change.created ? this.files.seenHash(path, userId) : undefined;
+        const baseN = seenHash ? this.history.findByHash(path, seenHash) : undefined;
         out.change = {
           created: change.created, hunks: change.hunks, author: change.author,
-          author_name: this.authorName(change.author), at: change.at, outside_scope: change.outsideScope,
+          author_name: this.authorName(change.author, userId), at: change.at, outside_scope: change.outsideScope,
+          ...(baseN !== undefined ? { base_n: baseN } : {}),
         };
       }
-    } else if (row && this.files.seenHash(path) !== row.hash) {
-      out.change = { created: !this.files.seenHash(path), hunks: [], author, author_name: this.authorName(author), at: row.updated_at, outside_scope: !!row.outside_scope };
+    } else if (row && this.files.seenHash(path, userId) !== row.hash) {
+      out.change = {
+        created: !this.files.seenHash(path, userId), hunks: [], author,
+        author_name: this.authorName(author, userId), at: row.updated_at, outside_scope: !!row.outside_scope,
+      };
     }
     return out;
+  }
+
+  // ------------------------------------------------------------------ file history & deleted pages (ADR 0021, ADR 0024)
+
+  private checkFileHistoryPath(rel: string): string {
+    if (typeof rel !== "string") throw new PolicyError("path must be a string");
+    const trimmed = rel.trim();
+    if (/^([/\\]|[A-Za-z]:)/.test(trimmed)) {
+      throw new PolicyError("absolute paths are not available");
+    }
+    return checkRead(this.root, trimmed);
+  }
+
+  pruneExpiredDeletedBatch(): { removed: number; more: boolean } {
+    return this.history.pruneExpiredBatch(this.clock.now(), (h) => this.files.dropSeenBlob(h));
+  }
+
+  pruneExpiredDeleted(): number {
+    return this.history.pruneExpired(this.clock.now(), (h) => this.files.dropSeenBlob(h));
+  }
+
+  /** Recently deleted pages whose history is still kept, newest first (at most 200; ADR 0024). */
+  listDeletedPages(userId = this.primaryOwnerId): {
+    pages: {
+      path: string;
+      deleted_at: string;
+      deleted_by: string;
+      deleted_by_name: string;
+      size: number;
+      versions: number;
+      last_n: number;
+      readonly?: boolean;
+    }[];
+    more?: boolean;
+  } {
+    const rows = this.history.listDeleted(400);
+    const pages: {
+      path: string;
+      deleted_at: string;
+      deleted_by: string;
+      deleted_by_name: string;
+      size: number;
+      versions: number;
+      last_n: number;
+      readonly?: boolean;
+    }[] = [];
+    let more = false;
+    for (const r of rows) {
+      if (r.versions <= 0) continue;
+      let safe: string;
+      try { safe = this.checkFileHistoryPath(r.path); } catch { continue; }
+      if (safe !== r.path) continue;
+      if (pages.length >= 200) {
+        more = true;
+        break;
+      }
+      const readonly = within(r.path, this.layoutValue.readonly);
+      pages.push({
+        path: r.path,
+        deleted_at: r.deleted_at,
+        deleted_by: r.deleted_by,
+        deleted_by_name: r.deleted_by ? this.authorName(r.deleted_by, userId) : "",
+        size: r.last_size,
+        versions: Number(r.versions),
+        last_n: r.last_n,
+        ...(readonly ? { readonly: true } : {}),
+      });
+    }
+    return { pages, ...(more ? { more: true } : {}) };
+  }
+
+  /** Count of readable, eligible deleted pages shown in the Files view's "Recently deleted" row (201 means 200+). */
+  countDeletedPages(): number {
+    if (!this.db.prepare("SELECT 1 FROM vault_page_deleted LIMIT 1").get()) return 0;
+    const res = this.listDeletedPages();
+    return res.more ? res.pages.length + 1 : res.pages.length;
+  }
+
+  private findBlockingParentFile(relPath: string): string | undefined {
+    const parts = relPath.split("/");
+    let cur = "";
+    for (let i = 0; i < parts.length - 1; i++) {
+      cur = cur ? `${cur}/${parts[i]!}` : parts[i]!;
+      let st;
+      try { st = lstatSync(join(this.root, cur)); } catch { return undefined; }
+      if (!st.isDirectory()) return cur;
+    }
+    return undefined;
+  }
+
+  /** Permanently remove a deleted page's history and seen marks. Answers 404 for any living or non-deleted page. */
+  forgetDeletedFile(rel: string): { ok: true } {
+    const path = this.checkFileHistoryPath(rel);
+    const abs = join(this.root, path);
+    let existsOnDisk = false;
+    try { lstatSync(abs); existsOnDisk = true; } catch { existsOnDisk = false; }
+    if (existsOnDisk || this.files.row(path)) {
+      throw new NotFound(`no deleted page ${path}`);
+    }
+    const removed = this.history.forget(path, (h) => this.files.dropSeenBlob(h));
+    if (!removed) throw new NotFound(`no deleted page ${path}`);
+    this.bus.publish("tree.changed");
+    return { ok: true };
+  }
+
+  /** Kept versions of a living or deleted page or text file, newest first (ADR 0021, ADR 0024). */
+  listFileVersions(rel: string, userId = this.primaryOwnerId): {
+    versions: PageVersionInfo[];
+    deleted?: boolean;
+    deleted_at?: string;
+    deleted_by?: string;
+    deleted_by_name?: string;
+    can_restore?: boolean;
+  } {
+    const path = this.checkFileHistoryPath(rel);
+    const abs = join(this.root, path);
+    let st;
+    try { st = lstatSync(abs); } catch { st = undefined; }
+    if (!st) {
+      const del = this.history.getDeleted(path);
+      if (!del) throw new NotFound(`no file ${path}`);
+      const rows = this.history.list(path);
+      if (rows.length === 0) throw new NotFound(`no file ${path}`);
+      return {
+        deleted: true,
+        deleted_at: del.deleted_at,
+        deleted_by: del.deleted_by,
+        deleted_by_name: del.deleted_by ? this.authorName(del.deleted_by, userId) : "",
+        can_restore: !within(path, this.layoutValue.readonly),
+        versions: rows.map((r) => ({
+          n: r.n,
+          author: r.author,
+          author_name: this.authorName(r.author, userId),
+          at: r.at,
+          size: r.size,
+          current: false,
+          ...(r.after_delete_at ? { after_delete_at: r.after_delete_at } : {}),
+        })),
+      };
+    }
+    if (!st.isFile()) throw new NotFound(`no file ${path}`);
+    if (!this.history.isEligible(path, st.size)) return { versions: [] };
+    const rows = this.history.list(path);
+    const currentHash = rows.length ? this.files.hashOf(path) : null;
+    return {
+      versions: rows.map((r, idx) => ({
+        n: r.n,
+        author: r.author,
+        author_name: this.authorName(r.author, userId),
+        at: r.at,
+        size: r.size,
+        current: idx === 0 && currentHash === r.hash,
+        ...(r.after_delete_at ? { after_delete_at: r.after_delete_at } : {}),
+      })),
+    };
+  }
+
+  /** Restore a kept version of a living or deleted page as a user change (ADR 0021, ADR 0024). */
+  restoreFile(rel: string, n: number, expectHash?: string, actor?: VaultUser): Record<string, unknown> {
+    const path = this.checkFileHistoryPath(rel);
+    if (!Number.isInteger(n) || n <= 0) throw new BadRequest("version number n is required");
+    if (within(path, this.layoutValue.readonly)) throw new Conflict("This page is read-only.");
+    const abs = join(this.root, path);
+    let st;
+    try { st = lstatSync(abs); } catch { st = undefined; }
+    const hasExpectHash = typeof expectHash === "string" && expectHash.trim().length > 0;
+
+    if (!hasExpectHash) {
+      // Restoring a deleted page (ADR 0024): never overwrite an existing file or folder.
+      if (st) throw new Conflict("A page is there already.");
+      let del = this.history.getDeleted(path);
+      if (!del && this.files.row(path)) {
+        const delChange = this.files.touch(path);
+        if (delChange) this.onFileChange(delChange);
+        del = this.history.getDeleted(path);
+      }
+      if (!del) throw new NotFound(`no deleted page ${path}`);
+      const ver = this.history.get(path, n);
+      if (!ver) throw new NotFound(`no version ${n} for ${path}`);
+      const data = this.history.readContent(ver.hash);
+      if (data === undefined) throw new NotFound(`version ${n} text is no longer available`);
+
+      const blocking = this.findBlockingParentFile(path);
+      if (blocking) throw new Conflict(`A file is in the way: ${blocking}.`);
+      const parentDir = dirname(abs);
+      if (!existsSync(parentDir)) {
+        try {
+          mkdirSync(parentDir, { recursive: true });
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | undefined)?.code;
+          if (code === "EEXIST" || code === "ENOTDIR") {
+            const blocker = this.findBlockingParentFile(path);
+            throw new Conflict(blocker ? `A file is in the way: ${blocker}.` : "A page is there already.");
+          }
+          throw err;
+        }
+      }
+      const tag = this.actorTag(actor);
+      const viewerId = actor?.id ?? this.primaryOwnerId;
+      let change: FileChange | undefined;
+      this.asActor(tag, () => {
+        try {
+          writeFileAtomicExclusive(abs, data, 0o644, this.atomicExclusiveFs);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | undefined)?.code;
+          if (code === "EEXIST") {
+            throw new Conflict("A page is there already.");
+          }
+          if (code === "ENOTDIR") {
+            const blocker = this.findBlockingParentFile(path);
+            throw new Conflict(blocker ? `A file is in the way: ${blocker}.` : "A page is there already.");
+          }
+          throw err;
+        }
+        change = this.files.touch(path, { forceNewVersion: true });
+      });
+      this.registry.sync();
+      if (change) this.onFileChange(change);
+      this.bus.publish("tree.changed");
+      this.bus.publish("bots.changed");
+      this.files.markSeen(path, data, viewerId);
+      this.bus.publish("seen.changed", { path }, { userId: viewerId });
+      this.bus.publish("today.changed", {}, { userId: viewerId });
+      return this.readFile(path, viewerId);
+    }
+
+    if (!st || !st.isFile()) throw new NotFound(`no file ${path}`);
+    if (!this.history.isEligible(path, st.size)) {
+      throw new Conflict("This file has no history here.");
+    }
+
+    // Record whatever is on disk now under normal attribution before comparing or overwriting,
+    // so an unrecorded edit is preserved as a version and never destroyed by the restore.
+    const preChange = this.files.touch(path, { forceNewVersion: true });
+    if (preChange) this.onFileChange(preChange);
+
+    // Read disk, compare expect_hash, and rename synchronously with no await between them.
+    let mode: number;
+    let diskData: Buffer;
+    try {
+      mode = lstatSync(abs).mode & 0o777;
+      diskData = readFileSync(abs);
+    } catch {
+      throw new NotFound(`no file ${path}`);
+    }
+    const currentHash = sha256(diskData);
+    if (currentHash !== expectHash) {
+      throw new Conflict("This page changed again. Open it before you restore.");
+    }
+    const ver = this.history.get(path, n);
+    if (!ver) throw new NotFound(`no version ${n} for ${path}`);
+    const data = this.history.readContent(ver.hash);
+    if (data === undefined) throw new NotFound(`version ${n} text is no longer available`);
+    const previousVersion = this.history.findByHash(path, currentHash);
+    if (previousVersion === undefined) {
+      throw new Conflict("Could not save the current text. Nothing was changed.");
+    }
+
+    const tag = this.actorTag(actor);
+    const viewerId = actor?.id ?? this.primaryOwnerId;
+    const tmp = `${abs}.${randomBytes(4).toString("hex")}.peers-tmp`;
+    let change: FileChange | undefined;
+    this.asActor(tag, () => {
+      try {
+        writeFileSync(tmp, data, { mode });
+        chmodSync(tmp, mode);
+        renameSync(tmp, abs);
+      } catch (err) {
+        try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+        throw err;
+      }
+      change = this.files.touch(path, { forceNewVersion: true });
+    });
+    if (change) this.onFileChange(change);
+    this.files.markSeen(path, data, viewerId);
+    this.bus.publish("seen.changed", { path }, { userId: viewerId });
+    this.bus.publish("today.changed", {}, { userId: viewerId });
+    return {
+      ...this.readFile(path, viewerId),
+      previous_version: previousVersion,
+    };
   }
 
   // ------------------------------------------------------------------ apps (ADR 0006)
@@ -628,62 +1794,157 @@ export class VaultApp {
     return { ok: removed };
   }
 
-  /** The owner has seen this file as it is (when `hash` still matches). */
-  markSeen(rel: string, hash?: string): boolean {
+  /** The user has seen this file as it is (when `hash` still matches). */
+  markSeen(rel: string, hash?: string, userId = this.primaryOwnerId): boolean {
     const path = checkRead(this.root, rel);
     if (hash && this.files.hashOf(path) !== hash) return false;
-    const ok = !!this.files.markSeen(path);
-    this.bus.publish("seen.changed", { path });
-    this.bus.publish("today.changed");
+    const ok = !!this.files.markSeen(path, undefined, userId);
+    this.bus.publish("seen.changed", { path }, { userId });
+    this.bus.publish("today.changed", {}, { userId });
     return ok;
   }
 
-  seeAll(): number {
-    const n = this.files.seeAll();
-    this.bus.publish("seen.changed", {});
-    this.bus.publish("tree.changed");
-    this.bus.publish("today.changed");
+  seeAll(userId = this.primaryOwnerId): number {
+    const n = this.files.seeAll(userId);
+    this.bus.publish("seen.changed", {}, { userId });
+    this.bus.publish("tree.changed", {}, { userId });
+    this.bus.publish("today.changed", {}, { userId });
     return n;
   }
 
-  authorName(author: string): string {
+  authorName(author: string, viewerUserId = this.primaryOwnerId): string {
     if (author === "external") return "outside Peers";
     if (author.startsWith("app:")) return `the ${author.slice(4).split("/").pop()} app`;
-    if (author === "human") return "you";
+    if (author.startsWith("user:")) {
+      const id = author.slice(5);
+      if (id === viewerUserId) return "you";
+      return this.getUser(id)?.name ?? "someone";
+    }
+    if (author === "human") {
+      if (viewerUserId === this.legacyHumanUserId) return "you";
+      return this.getUser(this.legacyHumanUserId)?.name ?? this.settingsValue.owner;
+    }
     return this.registry.get(author)?.def.name ?? author;
   }
 
-  private asOwner<T>(fn: () => T): T {
-    this.actingOwner = true;
-    try { return fn(); } finally { this.actingOwner = false; }
+  private asActor<T>(author: string, fn: () => T): T {
+    const prev = this.actingAuthor;
+    this.actingAuthor = author;
+    try { return fn(); } finally { this.actingAuthor = prev; }
   }
 
-  moveFile(from: string, to: string): Record<string, unknown> {
+  private actorTag(actor?: VaultUser): string {
+    if (!actor) return "human";
+    if (actor.id === this.legacyHumanUserId && this.activeUsers().length <= 1) return "human";
+    return `user:${actor.id}`;
+  }
+
+  private spaceSnapshotAuthor(actor?: VaultUser): string {
+    if (!actor || this.activeUsers().length <= 1) return "You";
+    return actor.name;
+  }
+
+  private walkFolderFiles(relDir: string): string[] {
+    const out: string[] = [];
+    const visit = (rel: string, depth: number): void => {
+      if (depth > 32) return;
+      let entries;
+      try { entries = readdirSync(join(this.root, rel), { withFileTypes: true }); } catch { return; }
+      for (const e of entries) {
+        if (e.name.startsWith(".") || e.isSymbolicLink()) continue;
+        const child = `${rel}/${e.name}`;
+        if (e.isDirectory()) visit(child, depth + 1);
+        else if (e.isFile()) out.push(child);
+      }
+    };
+    visit(relDir, 0);
+    return out;
+  }
+
+  private assertNoDeletedMoveClash(pairs: { from: string; to: string; isDir: boolean }[]): void {
+    const clashes = new Set<string>();
+    for (const pair of pairs) {
+      if (pair.from === pair.to) continue;
+      if (pair.isDir) {
+        const diskFiles = this.walkFolderFiles(pair.from);
+        for (const p of this.history.deletedClashesForFolderMove(pair.from, pair.to, diskFiles)) {
+          clashes.add(p);
+        }
+      } else if (this.history.isActiveDeleted(pair.to)) {
+        clashes.add(pair.to);
+      }
+    }
+    if (clashes.size > 0) throw new DeletedPageConflictError([...clashes]);
+  }
+
+  private assertMoveHomeNoClash(bot: Bot, dest: string): void {
+    const pairs: { from: string; to: string; isDir: boolean }[] = [
+      { from: bot.path, to: dest, isDir: this.vault.isDir(bot.path) },
+    ];
+    if (bot.kind === "page") {
+      const from = bot.path.replace(PAGE_EXT, "");
+      const to = dest.replace(PAGE_EXT, "");
+      if (this.vault.isDir(from) && !existsSync(join(this.root, to))) {
+        pairs.push({ from, to, isDir: true });
+      }
+    }
+    this.assertNoDeletedMoveClash(pairs);
+  }
+
+  moveFile(from: string, to: string, actor?: VaultUser): Record<string, unknown> {
     const a = checkRead(this.root, from);
     const b = checkRead(this.root, to);
-    if (!existsSync(join(this.root, a))) throw new NotFound(`no file ${a}`);
-    if (existsSync(join(this.root, b))) throw new Conflict(`${b} already exists`);
-    mkdirSync(dirname(join(this.root, b)), { recursive: true });
-    renameSync(join(this.root, a), join(this.root, b));
+    const absA = join(this.root, a);
+    const absB = join(this.root, b);
+    let stA;
+    try { stA = lstatSync(absA); } catch { stA = undefined; }
+    if (!stA) throw new NotFound(`no file ${a}`);
+    if (existsSync(absB)) throw new Conflict(`${b} already exists`);
+    if (stA.isDirectory()) {
+      if (b === a || b.startsWith(`${a}/`) || a.startsWith(`${b}/`)) {
+        throw new BadRequest("cannot move a folder into itself");
+      }
+      this.assertNoDeletedMoveClash([{ from: a, to: b, isDir: true }]);
+      for (const p of this.walkFolderFiles(a)) {
+        if (!this.files.row(p) && this.history.getDeleted(p)) {
+          const c = this.files.touch(p);
+          if (c) this.onFileChange(c);
+        }
+      }
+      mkdirSync(dirname(absB), { recursive: true });
+      renameSync(absA, absB);
+      this.files.movedFolder(a, b);
+      this.registry.sync();
+      this.bus.publish("tree.changed");
+      this.bus.publish("bots.changed");
+      return { ok: true, path: b };
+    }
+    this.assertNoDeletedMoveClash([{ from: a, to: b, isDir: false }]);
+    if (!this.files.row(a) && this.history.getDeleted(a)) {
+      const c = this.files.touch(a);
+      if (c) this.onFileChange(c);
+    }
+    mkdirSync(dirname(absB), { recursive: true });
+    renameSync(absA, absB);
     this.files.moved(a, b);
-    this.asOwner(() => this.files.touch(b));
+    this.asActor(this.actorTag(actor), () => this.files.touch(b));
     this.bus.publish("tree.changed");
     return { ok: true, path: b };
   }
 
-  deleteFile(rel: string): Record<string, unknown> {
+  deleteFile(rel: string, actor?: VaultUser): Record<string, unknown> {
     const path = checkRead(this.root, rel);
     const abs = join(this.root, path);
     if (!existsSync(abs) || !statSync(abs).isFile()) throw new NotFound(`no file ${path}`);
     rmSync(abs);
-    const c = this.asOwner(() => this.files.touch(path));
+    const c = this.asActor(this.actorTag(actor), () => this.files.touch(path));
     if (c) this.onFileChange(c);
     this.bus.publish("tree.changed");
     return { ok: true };
   }
 
   /** A new folder, with its own agent unless asked not to, and optionally a first conversation. */
-  async createFolder(parentRel: string, name: string, brief?: string, withAgent = true): Promise<Record<string, unknown>> {
+  async createFolder(parentRel: string, name: string, brief?: string, withAgent = true, actor?: VaultUser): Promise<Record<string, unknown>> {
     const clean = name.trim().replace(/[\\/:*?"<>|]/g, "-").slice(0, 80);
     if (!clean || clean.startsWith(".")) throw new BadRequest("name is required");
     const parent = parentRel ? checkRead(this.root, parentRel) : "";
@@ -692,13 +1953,15 @@ export class VaultApp {
     if (existsSync(join(this.root, folder))) throw new Conflict(`${folder} already exists`);
     mkdirSync(join(this.root, folder), { recursive: true });
     this.registry.sync();
-    if (withAgent && !this.registry.byPath(folder)) this.addAgent(folder);
+    if (withAgent && !this.registry.byPath(folder)) this.addAgent(folder, actor?.id);
     const bot = this.registry.byPath(folder);
     let threadId: string | undefined;
     if (bot && brief?.trim()) {
+      const speaker = actor ? { id: actor.id, name: actor.name } : undefined;
+      const prompt = `Set up this folder: ${brief.trim()}\n\nWrite its front page (README.md, or README.org in an Org vault) and a first plan.`;
       threadId = await this.conversations.start(bot,
-        `Set up this folder: ${brief.trim()}\n\nWrite its front page (README.md, or README.org in an Org vault) and a first plan.`,
-        { origin: "setup", title: `Set up ${clean}` });
+        speaker ? withContext(prompt, undefined, speaker) : prompt,
+        { origin: "setup", title: `Set up ${clean}`, ...(speaker ? { speaker } : {}) });
     }
     this.bus.publish("tree.changed");
     this.bus.publish("bots.changed");
@@ -713,8 +1976,9 @@ export class VaultApp {
     if (!archive) throw new BadRequest("this layout has no archive folder");
     if (!bot || bot.kind === "vault" || bot.archived) throw new BadRequest("only an active folder or page with an agent can be archived");
     if (this.conversations.stateOf(bot.def.id) === "working") throw new Conflict(`${bot.def.name} is working; archive it when it is idle`);
-    mkdirSync(join(this.root, archive), { recursive: true });
     const dest = this.freeName(`${archive}/${path.split("/").pop()}`);
+    this.assertMoveHomeNoClash(bot, dest);
+    mkdirSync(join(this.root, archive), { recursive: true });
     this.moveHome(bot, dest);
     this.registry.move(bot.def.id, dest, { archived_from: path });
     this.afterMove();
@@ -728,8 +1992,9 @@ export class VaultApp {
     const back = bot.def.archived_from;
     if (!back) throw new BadRequest("Peers does not know where this came from; move it back by hand");
     const parent = back.split("/").slice(0, -1).join("/");
-    if (parent) mkdirSync(join(this.root, parent), { recursive: true });
     const dest = this.freeName(back);
+    this.assertMoveHomeNoClash(bot, dest);
+    if (parent) mkdirSync(join(this.root, parent), { recursive: true });
     this.moveHome(bot, dest);
     this.registry.move(bot.def.id, dest, { archived_from: null });
     this.afterMove();
@@ -753,8 +2018,13 @@ export class VaultApp {
   }
 
   private moveFolder(from: string, to: string): void {
-    mkdirSync(dirname(join(this.root, to)), { recursive: true });
     const wasDir = this.vault.isDir(from);
+    this.assertNoDeletedMoveClash([{ from, to, isDir: wasDir }]);
+    if (!wasDir && !this.files.row(from) && this.history.getDeleted(from)) {
+      const c = this.files.touch(from);
+      if (c) this.onFileChange(c);
+    }
+    mkdirSync(dirname(join(this.root, to)), { recursive: true });
     renameSync(join(this.root, from), join(this.root, to));
     if (wasDir) this.files.movedFolder(from, to);
     else this.files.moved(from, to);
@@ -771,58 +2041,416 @@ export class VaultApp {
 
   // ------------------------------------------------------------------ overview
 
-  today(): Record<string, unknown> {
+  tasks(): { tasks: TaskView[]; total: number; truncated: boolean } {
+    const { tasks: all, filesTruncated } = this.taskIndex.openWithMeta();
+    const truncated = all.length > MAX_TASKS;
+    return { tasks: truncated ? all.slice(0, MAX_TASKS) : all, total: all.length, truncated: truncated || filesTruncated };
+  }
+
+  /** Sources an agent's notes cite, plus sources inside its home, newest first (SPACES.md P2, P3). */
+  sourcesFor(botId: string): { sources: SourceRow[]; notes: number; truncated: boolean } {
+    const bot = this.requireBot(botId);
+    const layout = this.layoutValue;
+    const allFiles = this.visibleFiles();
+    const fileMap = new Map(allFiles.map((f) => [f.path, f]));
+    const wiki = this.citations.snapshot(allFiles.map((f) => f.path));
+    const home = homeOf(bot);
+    const isSource = (rel: string): boolean => layout.sources.length > 0 && within(rel, layout.sources);
+    const isInside = (rel: string): boolean => home !== null && rel.startsWith(`${home}/`);
+
+    const ownedPages = allFiles
+      .filter((f) => kindOf(f.path) === "page" && !isSource(f.path) && this.registry.ownerOf(f.path).def.id === bot.def.id)
+      .sort((a, b) => b.mtime - a.mtime || a.path.localeCompare(b.path));
+    const MAX_NOTES = 300;
+    const truncated = ownedPages.length > MAX_NOTES;
+    const scanned = truncated ? ownedPages.slice(0, MAX_NOTES) : ownedPages;
+
+    const knownHash = (f: { path: string; size: number; mtime: number }): string | undefined => {
+      const row = this.files.row(f.path);
+      return row && row.size === f.size && row.mtime_ms === f.mtime ? row.hash : undefined;
+    };
+
+    const cited = new Map<string, Map<string, SourceCitation>>();
+    for (const note of scanned) {
+      const info = this.citations.pageInfo(note.path, wiki, knownHash(note));
+      for (const c of info.cites) {
+        if (!fileMap.has(c.target) || !isSource(c.target)) continue;
+        let byNote = cited.get(c.target);
+        if (!byNote) {
+          byNote = new Map();
+          cited.set(c.target, byNote);
+        }
+        const heading = c.headings.length ? c.headings[c.headings.length - 1] : undefined;
+        const existing = byNote.get(note.path);
+        if (!existing || (!existing.heading && heading)) {
+          byNote.set(note.path, { path: note.path, title: info.title, ...(heading ? { heading } : {}) });
+        }
+      }
+    }
+
+    const sourcePaths = new Set<string>(cited.keys());
+    if (home !== null && layout.sources.length > 0) {
+      for (const f of allFiles) {
+        if (isInside(f.path) && isSource(f.path)) sourcePaths.add(f.path);
+      }
+    }
+
+    const sources: SourceRow[] = [];
+    for (const sp of sourcePaths) {
+      const f = fileMap.get(sp);
+      if (!f) continue;
+      const row = this.files.row(sp);
+      const updated_at = row?.updated_at ?? new Date(f.mtime).toISOString();
+      const sHash = row && row.size === f.size && row.mtime_ms === f.mtime ? row.hash : undefined;
+      sources.push({
+        path: sp,
+        title: this.citations.titleOf(sp, wiki, sHash),
+        kind: kindOf(sp),
+        updated_at,
+        inside: isInside(sp),
+        cited_by: [...(cited.get(sp)?.values() ?? [])],
+      });
+    }
+    sources.sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.path.localeCompare(b.path));
+    return { sources, notes: ownedPages.length, truncated };
+  }
+
+  /** The notes behind a card (`path` or `path#heading`) and the sources they cite (SPACES.md P6). */
+  trail(botId: string, from: string[]): { notes: TrailNote[] } {
+    const bot = this.requireBot(botId);
+    const layout = this.layoutValue;
+    const allFiles = this.visibleFiles();
+    const fileMap = new Map(allFiles.map((f) => [f.path, f]));
+    const wiki = this.citations.snapshot(allFiles.map((f) => f.path));
+    const home = homeOf(bot);
+    const isSource = (rel: string): boolean => layout.sources.length > 0 && within(rel, layout.sources);
+    const isInside = (rel: string): boolean => home !== null && rel.startsWith(`${home}/`);
+
+    const entries = from.map((s) => s.trim()).filter(Boolean).slice(0, 20);
+    const notes: TrailNote[] = [];
+    for (const raw of entries) {
+      const hashIdx = raw.indexOf("#");
+      const rawPath = (hashIdx >= 0 ? raw.slice(0, hashIdx) : raw).trim();
+      const heading = hashIdx >= 0 ? raw.slice(hashIdx + 1).trim() || undefined : undefined;
+      let path: string;
+      try {
+        path = checkRead(this.root, rawPath);
+      } catch (err) {
+        if (err instanceof PolicyError) throw new BadRequest(err.message);
+        throw err;
+      }
+      const abs = join(this.root, path);
+      let st;
+      try {
+        st = statSync(abs);
+      } catch {
+        st = undefined;
+      }
+      if (!st || !st.isFile()) {
+        notes.push({ path, title: fallbackTitle(path), ...(heading ? { heading } : {}), found: false, sources: [] });
+        continue;
+      }
+      const row = this.files.row(path);
+      const updated_at = row?.updated_at ?? new Date(st.mtimeMs).toISOString();
+      const isPage = kindOf(path) === "page";
+      const info = isPage ? this.citations.pageInfo(path, wiki) : undefined;
+      const title = info?.title ?? fallbackTitle(path);
+      const wantHeading = heading?.toLowerCase();
+      const line = wantHeading ? info?.headingLines.get(wantHeading) : undefined;
+
+      const bySource = new Map<string, SourceCitation>();
+      for (const c of info?.cites ?? []) {
+        if (wantHeading && !c.headings.some((h) => h.trim().toLowerCase() === wantHeading)) continue;
+        if (!fileMap.has(c.target) || !isSource(c.target)) continue;
+        const citeHeading = c.headings.length ? c.headings[c.headings.length - 1] : undefined;
+        const prev = bySource.get(c.target);
+        if (!prev || (!prev.heading && citeHeading)) {
+          bySource.set(c.target, { path, title, ...(citeHeading ? { heading: citeHeading } : {}) });
+        }
+      }
+
+      const sources: SourceRow[] = [];
+      for (const [sp, cite] of bySource) {
+        const sf = fileMap.get(sp);
+        if (!sf) continue;
+        const srow = this.files.row(sp);
+        sources.push({
+          path: sp,
+          title: this.citations.titleOf(sp, wiki),
+          kind: kindOf(sp),
+          updated_at: srow?.updated_at ?? new Date(sf.mtime).toISOString(),
+          inside: isInside(sp),
+          cited_by: [cite],
+        });
+      }
+      sources.sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.path.localeCompare(b.path));
+      notes.push({
+        path,
+        title,
+        ...(heading ? { heading } : {}),
+        found: true,
+        updated_at,
+        ...(line !== undefined ? { line } : {}),
+        sources,
+      });
+    }
+    return { notes };
+  }
+
+  /** Count of Home `needs_you` items not derived from conversations (for push badges without rebuilding thread views). */
+  private nonThreadNeedsCount(userId: string): number {
+    const bots = this.registry.list();
+    const unseen = this.files.unseen(60, userId);
+    let brokenSpaces = 0;
+    for (const b of bots) {
+      if (b.archived) continue;
+      const space = findSpace(this.root, b);
+      if (space && !this.checkSpaceCached(space).ok) brokenSpaces++;
+    }
+    return (
+      Math.min(10, this.notes.unresolved(userId).length)
+      + bots.filter((b) => b.def.needs_review).length
+      + (this.layoutError ? 1 : 0)
+      + this.registry.invalid.size
+      + this.registry.lost.size
+      + unseen.filter((f) => f.outside_scope).length
+      + brokenSpaces
+    );
+  }
+
+  today(userId = this.primaryOwnerId): Record<string, unknown> {
+    const home = this.homeData(userId);
+    if (!this.settingsValue.brief?.enabled || this.getUser(userId)?.role !== "owner") return home;
+    const brief = this.morningBrief.today();
+    return brief ? { ...home, brief } : home;
+  }
+
+  private briefFacts(day: string, previous?: MorningBrief): string[] {
+    const userId = this.primaryOwnerId;
+    const home = this.homeData(userId, true);
+    const { needs_you: needs } = home;
+    const names = (id: string): string => this.registry.get(id)?.def.name ?? id;
+    const factGroups: string[] = [];
+    const add = (label: string, items: string[], count = items.length): void => {
+      if (count) factGroups.push(briefFactGroup(label, count, items));
+    };
+    add("Needs you", [
+      ...needs.asks.map((x) => `${x.bot} asks: ${x.question}`),
+      ...needs.waiting.map((x) => `${x.bot} needs approval: ${x.title}`),
+      ...needs.failures.map((x) => `${x.bot} had a failed run: ${x.title}`),
+      ...needs.replies.map((x) => `${x.bot} replied: ${x.title}`),
+      ...needs.notes.map((x) => `${x.bot_id ? names(x.bot_id) : "Vault"}: a note needs attention on ${x.path}`),
+      ...needs.review.map((x) => `${x.bot} needs a definition review`),
+      ...needs.invalid.map((x) => `Invalid definition: ${x.folder}`),
+      ...needs.lost.map((x) => `Missing agent: ${x.bot}`),
+      ...needs.outside_scope.map((x) => `${x.bot} edited ${x.path} outside its scope`),
+      ...needs.spaces.map((x) => `${x.bot}'s space needs attention`),
+    ]);
+
+    const since = previous?.at;
+    if (since) {
+      const pages = this.db.prepare("SELECT path FROM vault_files WHERE updated_at > ? ORDER BY updated_at DESC, path").all(since) as { path: string }[];
+      add("Pages changed", pages.filter((x) => kindOf(x.path) === "page").map((x) => x.path));
+    } else {
+      add("Pages changed", this.files.unseen(-1, userId).filter((x) => kindOf(x.path) === "page").map((x) => x.path));
+    }
+
+    const tasks = this.taskIndex.open().filter((x) => x.date && x.date <= day);
+    add("Due today or overdue", tasks.map((x) => `${x.bot}: ${x.title} (${x.date}, ${x.path})`));
+    const tz = validTimeZone(this.settingsValue.tz);
+    const [year, month, date] = day.split("-").map(Number) as [number, number, number];
+    const start = zonedTime(tz, year, month, date, 0, 0).toISOString();
+    const tomorrow = dateAfterDays(this.clock.now(), tz, 1);
+    const [nextYear, nextMonth, nextDate] = tomorrow.split("-").map(Number) as [number, number, number];
+    const end = zonedTime(tz, nextYear, nextMonth, nextDate, 0, 0).toISOString();
+    const coming = this.triggers.coming(Infinity).filter((x) => x.at < end);
+    const time = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    add("Coming up today", coming.map((x) => `${x.bot} at ${time.format(new Date(x.at))}: ${x.prompt}`));
+
+    const finished = this.db.prepare(
+      `SELECT bot_id, status FROM vault_runs WHERE completed_at > ? AND origin != 'brief'
+       ORDER BY completed_at DESC, rowid DESC`,
+    ).all(since ?? start) as { bot_id: string; status: string }[];
+    add("Runs since the last brief", finished.map((x) => `${names(x.bot_id)}: ${x.status}`));
+    return factGroups;
+  }
+
+  private homeData(userId: string, fullNeeds = false) {
     const bots = this.registry.list();
     const names = (id: string): string => this.registry.get(id)?.def.name ?? id;
-    const threads = this.conversations.all().filter((t) => !t.archived);
+    const threads = this.conversations.all(userId).filter((t) => !t.archived && (t.origin !== "brief" || t.state === "waiting"));
     const day = 24 * 3600_000;
     const now = this.clock.now().getTime();
-    const unseen = this.files.unseen(60);
+    const unseen = this.files.unseen(60, userId);
+    const openTasks = this.taskIndex.open();
+    const spaces: {
+      bot_id: string;
+      bot: string;
+      entry: string;
+      status: string;
+      ok: boolean;
+      problems: number;
+      stale: number;
+      built_at?: string;
+    }[] = [];
+    const coming = this.triggers.coming(50);
+    const botStatuses = bots.map((b) => {
+      const st = this.botStatus(b, userId, coming);
+      const sp = st.space as { entry: string; ok: boolean; problems: number; stale: number; status?: string; built_at?: string } | undefined;
+      if (!b.archived && sp) {
+        spaces.push({
+          bot_id: b.def.id,
+          bot: b.def.name,
+          entry: sp.entry,
+          status: sp.status ?? "",
+          ok: sp.ok,
+          problems: sp.problems,
+          stale: sp.stale,
+          ...(sp.built_at ? { built_at: sp.built_at } : {}),
+        });
+      }
+      return st;
+    });
+    const spaceRank = (s: { ok: boolean; stale: number }): number => (!s.ok ? 0 : s.stale > 0 ? 1 : 2);
+    spaces.sort((a, b) => {
+      const r = spaceRank(a) - spaceRank(b);
+      if (r !== 0) return r;
+      const ta = a.built_at ? Date.parse(a.built_at) || 0 : 0;
+      const tb = b.built_at ? Date.parse(b.built_at) || 0 : 0;
+      if (ta !== tb) return tb - ta;
+      return a.bot.localeCompare(b.bot);
+    });
+    const openAsks = this.conversations.openAsks();
+    const asked = new Set(openAsks.map((a) => a.thread_id));
     return {
       needs_you: {
-        replies: threads.filter((t) => t.unread && t.state !== "failed")
+        asks: openAsks.map((a) => ({
+          bot_id: a.bot_id,
+          bot: names(a.bot_id),
+          thread_id: a.thread_id,
+          message_id: a.message_id,
+          question: a.question,
+          answers: a.answers,
+          at: a.at,
+        })),
+        replies: threads.filter((t) => t.unread && t.state !== "failed" && !asked.has(t.id))
           .sort((a, b) => (b.last_run_at ?? "").localeCompare(a.last_run_at ?? ""))
-          .slice(0, 10)
+          .slice(0, fullNeeds ? undefined : 10)
           .map((t) => ({ bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title, at: t.last_run_at })),
         waiting: threads.filter((t) => t.state === "waiting").map((t) => ({ bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title })),
         failures: threads.filter((t) => t.state === "failed" && now - Date.parse(t.updated_at) < day)
           .map((t) => ({ bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title, detail: t.error, at: t.updated_at })),
-        notes: this.notes.unresolved().slice(0, 10),
+        notes: this.notes.unresolved(userId).slice(0, fullNeeds ? undefined : 10),
         review: bots.filter((b) => b.def.needs_review).map((b) => ({ bot_id: b.def.id, bot: b.def.name })),
         invalid: [
           ...(this.layoutError ? [{ folder: ".peers/layout.json", reason: this.layoutError }] : []),
           ...[...this.registry.invalid.entries()].map(([folder, reason]) => ({ folder, reason })),
         ],
         lost: [...this.registry.lost.values()].map((d) => ({ bot_id: d.id, bot: d.name, path: d.path ?? "" })),
-        outside_scope: unseen.filter((f) => f.outside_scope).map((f) => ({ path: f.path, bot_id: f.author, bot: names(f.author), at: f.updated_at })),
+        outside_scope: unseen.filter((f) => f.outside_scope).map((f) => ({
+          path: f.path, bot_id: f.author, bot: names(f.author), at: f.updated_at,
+          ...(within(f.path, this.layoutValue.sources) ? { source: true } : {}),
+        })),
+        spaces: spaces.filter((s) => !s.ok),
       },
       changes: unseen.slice(0, 30).map((f) => ({
-        path: f.path, author: f.author, author_name: this.authorName(f.author), at: f.updated_at,
-        created: !this.files.seenHash(f.path), kind: kindOf(f.path),
+        path: f.path, author: f.author, author_name: this.authorName(f.author, userId), at: f.updated_at,
+        created: !this.files.seenHash(f.path, userId), kind: kindOf(f.path),
       })),
       coming_up: this.triggers.coming(),
-      bots: bots.map((b) => this.botStatus(b)),
+      next_actions: nextActions(openTasks, this.clock.now(), this.settingsValue.tz),
+      tasks_open: openTasks.length,
+      spaces,
+      bots: botStatuses,
       demo: this.demoMode(),
     };
   }
 
-  search(q: string): Record<string, unknown>[] {
-    const query = q.trim().toLowerCase();
-    if (!query) return [];
-    const out: Record<string, unknown>[] = [];
-    for (const f of this.vault.files()) {
-      if (out.length >= 40) break;
-      const name = f.path.toLowerCase();
-      if (name.includes(query)) { out.push({ path: f.path, kind: kindOf(f.path), match: "name" }); continue; }
-      const k = kindOf(f.path);
-      if ((k !== "page" && k !== "text") || f.size > 2_000_000) continue;
-      let text = "";
-      try { text = readFileSync(join(this.root, f.path), "utf8"); } catch { continue; }
-      const lines = text.split("\n");
-      const idx = lines.findIndex((l) => l.toLowerCase().includes(query));
-      if (idx >= 0) out.push({ path: f.path, kind: k, match: "text", line: idx + 1, excerpt: lines[idx]!.trim().slice(0, 160) });
+  search(q: string): SearchResult[] {
+    return this.searchIndex.available
+      ? this.searchIndex.search(q)
+      : scanSearch(this.vault, q);
+  }
+}
+
+export type AtomicExclusiveFs = {
+  writeFileSync: (path: string, data: Buffer, opts: { mode: number; flag: string }) => void;
+  linkSync: (existingPath: string, newPath: string) => void;
+  unlinkSync: (path: string) => void;
+  openSync: (path: string, flags: string, mode: number) => number;
+  writeSync: (fd: number, buffer: Buffer, offset: number, length: number) => number;
+  fsyncSync: (fd: number) => void;
+  closeSync: (fd: number) => void;
+};
+
+const DEFAULT_ATOMIC_EXCLUSIVE_FS: AtomicExclusiveFs = {
+  writeFileSync: (path, data, opts) => writeFileSync(path, data, opts),
+  linkSync: (existingPath, newPath) => linkSync(existingPath, newPath),
+  unlinkSync: (path) => unlinkSync(path),
+  openSync: (path, flags, mode) => openSync(path, flags, mode),
+  writeSync: (fd, buffer, offset, length) => writeSync(fd, buffer, offset, length),
+  fsyncSync: (fd) => fsyncSync(fd),
+  closeSync: (fd) => closeSync(fd),
+};
+
+/** Error codes returned by `linkSync` on file systems or mounts without hard links. */
+const HARD_LINK_UNSUPPORTED_CODES = new Set([
+  "ENOTSUP",
+  "EOPNOTSUPP",
+  "EPERM",
+  "ENOSYS",
+  "EXDEV",
+  "EMLINK",
+]);
+
+/**
+ * Write `data` to a new file at `abs` atomically without ever replacing an existing entry:
+ * writes a sibling temporary file, links it to `abs` (failing with EEXIST if `abs` appeared
+ * in between), and unlinks the temporary name. On disks or mounts that do not support hard
+ * links, falls back to creating `abs` directly with `wx`, writing and fsyncing it, and
+ * cleaning up `abs` if the write fails partway.
+ */
+export function writeFileAtomicExclusive(
+  abs: string,
+  data: Buffer,
+  mode = 0o644,
+  ops?: Partial<AtomicExclusiveFs>,
+): void {
+  const fsOps: AtomicExclusiveFs = ops ? { ...DEFAULT_ATOMIC_EXCLUSIVE_FS, ...ops } : DEFAULT_ATOMIC_EXCLUSIVE_FS;
+  const tmp = `${abs}.${randomBytes(4).toString("hex")}.peers-tmp`;
+  try {
+    fsOps.writeFileSync(tmp, data, { mode, flag: "wx" });
+    try {
+      fsOps.linkSync(tmp, abs);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (!code || !HARD_LINK_UNSUPPORTED_CODES.has(code)) throw err;
+      let fd: number | undefined;
+      let created = false;
+      try {
+        fd = fsOps.openSync(abs, "wx", mode);
+        created = true;
+        let offset = 0;
+        while (offset < data.length) {
+          const written = fsOps.writeSync(fd, data, offset, data.length - offset);
+          if (written <= 0) throw new Error("short write");
+          offset += written;
+        }
+        fsOps.fsyncSync(fd);
+        fsOps.closeSync(fd);
+        fd = undefined;
+      } catch (writeErr) {
+        if (fd !== undefined) {
+          try { fsOps.closeSync(fd); } catch { /* ignore */ }
+        }
+        if (created) {
+          try { fsOps.unlinkSync(abs); } catch { /* ignore */ }
+        }
+        throw writeErr;
+      }
     }
-    return out;
+  } finally {
+    try { fsOps.unlinkSync(tmp); } catch { /* ignore */ }
   }
 }
 
@@ -836,10 +2464,16 @@ export class HttpError extends Error {
 export class NotFound extends HttpError { constructor(m: string) { super(404, m); } }
 export class Conflict extends HttpError { constructor(m: string) { super(409, m); } }
 export class BadRequest extends HttpError { constructor(m: string) { super(400, m); } }
+export class Forbidden extends HttpError { constructor(m: string) { super(403, m); } }
 
 export function statusFor(err: unknown): number {
   if (err instanceof HttpError) return err.status;
+  if (err instanceof AskConflictError) return err.status;
+  if (err instanceof AnnotationForbiddenError) return err.status;
   if (err instanceof PolicyError) return 403;
+  if (err instanceof Error && typeof (err as Error & { status?: unknown }).status === "number") {
+    return (err as Error & { status: number }).status;
+  }
   return 500;
 }
 

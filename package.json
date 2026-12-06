@@ -1,7 +1,7 @@
 {
   "name": "peers-vault",
   "version": "0.1.0",
-  "description": "A notes vault (Markdown or Emacs Org) where any folder can have its own AI agent you talk to. Agents run on T3 with Claude Code or Codex, in one container.",
+  "description": "A notes vault (Markdown or Emacs Org) where any folder can have its own AI agent you talk to. Agents run on T3 with Claude Code, Codex or Antigravity, in one container.",
   "keywords": [
     "ai-agents",
     "notes",
@@ -11,6 +11,7 @@
     "org-mode",
     "claude-code",
     "codex",
+    "antigravity",
     "t3"
   ],
   "license": "MIT",
@@ -60,6 +61,8 @@
     "test": "node --experimental-strip-types --no-warnings --test \"tests/**/*.test.ts\"",
     "test:e2e": "node scripts/e2e.mjs",
     "test:package": "node scripts/package-smoke.mjs",
+    "shots": "node scripts/shots.mjs",
+    "check:tap": "node scripts/tap-targets.mjs",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.web.json"
   },
   "dependencies": {

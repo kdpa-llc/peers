@@ -65,7 +65,17 @@ try {
     "dist/vault/org.js",
     "web/index.html",
     "web/app.ts",
-    "web/styles/app.css",
+    "web/ui/rail.ts",
+    "web/ui/dock.ts",
+    "web/ui/home.ts",
+    "web/ui/margin.ts",
+    "web/ui/deleted.ts",
+    "web/ui/runs.ts",
+    "web/lib/runs.ts",
+    "web/styles/base.css",
+    "web/styles/runs.css",
+    "web/styles/rail.css",
+    "web/styles/deleted.css",
     "examples/vault/Welcome.md",
     "container/Containerfile",
     "docs/specs/layout.schema.json",
@@ -91,7 +101,7 @@ try {
   // The installed package serves a vault with demo agents: the shell, a client module
   // stripped of types, and the shared parsers compiled to JavaScript.
   const vaultDir = join(temporaryRoot, "vault");
-  const port = 5600 + Math.floor(Math.random() * 300);
+  const port = Number(process.env.PEERS_TEST_PORT ?? (5600 + Math.floor(Math.random() * 300)));
   const vault = spawn(executable, ["serve", vaultDir, "--demo", "--scripted", "--no-watch", "--port", String(port),
     "--state-dir", join(temporaryRoot, "vault-state")], { cwd: installRoot, stdio: ["ignore", "pipe", "pipe"] });
   let vaultLog = "";

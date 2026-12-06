@@ -86,6 +86,18 @@ export function replace(el: Element, ...children: Child[]): void {
   for (const c of children) append(el, c);
 }
 
+/** Insert fresh siblings in their new order while leaving one child attached. */
+export function replaceAround(parent: HTMLElement, fresh: ParentNode, keep: Node, placeholder: Node): void {
+  for (const child of [...parent.childNodes]) {
+    if (child !== keep) child.remove();
+  }
+  let before: Node | null = keep;
+  for (const child of [...fresh.childNodes]) {
+    if (child === placeholder) before = null;
+    else parent.insertBefore(child, before);
+  }
+}
+
 export function frag(...children: Child[]): DocumentFragment {
   const f = document.createDocumentFragment();
   for (const c of children) append(f, c);
@@ -113,3 +125,15 @@ export function isTyping(target: EventTarget | null): boolean {
 
 export const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 export const mod = (e: KeyboardEvent | MouseEvent): boolean => (isMac ? e.metaKey : e.ctrlKey);
+
+export function watchKeyboard(update: () => void): () => void {
+  const vv = window.visualViewport;
+  vv?.addEventListener("resize", update);
+  vv?.addEventListener("scroll", update);
+  window.addEventListener("resize", update);
+  return () => {
+    vv?.removeEventListener("resize", update);
+    vv?.removeEventListener("scroll", update);
+    window.removeEventListener("resize", update);
+  };
+}

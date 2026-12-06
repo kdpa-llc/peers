@@ -43,12 +43,121 @@ export type T3Message = {
   runId?: string | null;
 };
 
-export type T3Run = { id: string; status: string; ordinal?: number; completedAt?: string | null };
+export type T3TokenUsage = {
+  usageStatus?: string | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cachedInputTokens?: number | null;
+  cacheCreationTokens?: number | null;
+  reasoningTokens?: number | null;
+  models?: string[] | null;
+  [key: string]: unknown;
+};
+
+export type T3Run = {
+  id: string;
+  status?: string | null;
+  ordinal?: number | null;
+  providerInstanceId?: string | null;
+  modelSelection?: ModelSelection | null;
+  requestedAt?: string | null;
+  startedAt?: string | null;
+  workStartedAt?: string | null;
+  completedAt?: string | null;
+  error?: string | null;
+  errorMessage?: string | null;
+  failure?: { class?: string | null; message?: string | null; code?: string | null } | null;
+  tokenUsage?: T3TokenUsage | null;
+  turnTokenUsage?: T3TokenUsage | null;
+  [key: string]: unknown;
+};
+
+export type T3ProviderTurn = {
+  id?: string | null;
+  runId?: string | null;
+  orchestrationRunId?: string | null;
+  providerInstanceId?: string | null;
+  model?: string | null;
+  status?: string | null;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  tokenUsage?: T3TokenUsage | null;
+  turnTokenUsage?: T3TokenUsage | null;
+  [key: string]: unknown;
+};
+
+export type T3TurnItem = {
+  id?: string | null;
+  itemId?: string | null;
+  runId?: string | null;
+  orchestrationRunId?: string | null;
+  turnId?: string | null;
+  providerTurnId?: string | null;
+  kind?: string | null;
+  type?: string | null;
+  status?: string | null;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  fileName?: string | null;
+  path?: string | null;
+  filePath?: string | null;
+  additions?: number | null;
+  deletions?: number | null;
+  changes?: Record<string, unknown>[] | null;
+  toolName?: string | null;
+  name?: string | null;
+  command?: string | null;
+  input?: unknown;
+  output?: unknown;
+  exitCode?: number | null;
+  pattern?: string | null;
+  query?: string | null;
+  results?: unknown[] | null;
+  question?: string | null;
+  prompt?: string | null;
+  title?: string | null;
+  summary?: string | null;
+  role?: string | null;
+  description?: string | null;
+  message?: string | null;
+  code?: string | null;
+  failure?: { class?: string | null; message?: string | null; code?: string | null } | null;
+  [key: string]: unknown;
+};
+
+export type T3RuntimeRequest = {
+  id?: string | null;
+  requestId?: string | null;
+  runId?: string | null;
+  kind?: string | null;
+  type?: string | null;
+  status?: string | null;
+  title?: string | null;
+  prompt?: string | null;
+  question?: string | null;
+  toolName?: string | null;
+  createdAt?: string | null;
+  startedAt?: string | null;
+  resolvedAt?: string | null;
+  completedAt?: string | null;
+  [key: string]: unknown;
+};
 
 export type T3Projection = {
-  thread: { id: string; projectId: string; title: string; createdAt: string; updatedAt: string };
-  runs: T3Run[];
+  thread?: {
+    id: string;
+    projectId?: string;
+    title?: string;
+    createdAt?: string;
+    updatedAt?: string;
+    modelSelection?: ModelSelection | null;
+  };
+  runs?: T3Run[];
+  providerTurns?: T3ProviderTurn[];
+  turnItems?: T3TurnItem[];
+  runtimeRequests?: T3RuntimeRequest[];
   messages: T3Message[];
+  [key: string]: unknown;
 };
 
 export type T3Shell = { projects: T3Project[]; threads: T3ThreadSummary[] };
@@ -57,6 +166,38 @@ export type ShellEvent =
   | { kind: "snapshot"; snapshot: { projects?: T3Project[]; threads?: T3ThreadSummary[] } }
   | { kind: "thread.updated"; thread: T3ThreadSummary }
   | { kind: string; [key: string]: unknown };
+
+export type T3ThreadStreamEvent =
+  | { kind: "synchronized" }
+  | { kind: "snapshot"; snapshotSequence: number; projection: T3Projection }
+  | { kind: "event"; sequence: number; event: { type: string; threadId: string; runId?: string; occurredAt: string; payload?: unknown } }
+  | { kind: "unknown-event"; sequence: number; eventType: string };
+
+export type T3ProviderAuthInteraction =
+  | { type: "credentials"; id: string; fields?: { name: string; label: string; secret: boolean }[] }
+  | { type: "browser"; id: string; url: string; requiresConsent?: boolean; acceptsCallback?: boolean }
+  | { type: string; id: string; [key: string]: unknown };
+
+export type T3ProviderAuthState = {
+  instanceId: string;
+  phase: "idle" | "starting" | "waiting" | "verifying" | "succeeded" | "failed" | "cancelled";
+  flowId: string | null;
+  authorizationUrl: string | null;
+  expiresAt: string | null;
+  message: string | null;
+  interaction?: T3ProviderAuthInteraction | null;
+};
+
+export type T3ProviderInstallState = {
+  driver: string;
+  operationId: string | null;
+  phase: "idle" | "downloading" | "extracting" | "verifying" | "succeeded" | "failed" | "cancelled";
+  downloadedBytes: number;
+  totalBytes: number | null;
+  version: string | null;
+  installedVersion: string | null;
+  message: string | null;
+};
 
 export class T3Error extends Error {
   readonly status?: number;
@@ -100,6 +241,7 @@ export class T3Client {
   private nextId = 1;
   private readonly pending = new Map<string, Pending>();
   private readonly streams = new Set<Stream>();
+  private readonly abortController = new AbortController();
   private closed = false;
   private retryMs = 500;
 
@@ -110,7 +252,9 @@ export class T3Client {
 
   // ------------------------------------------------------------------ HTTP
 
-  async http<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async http<T>(method: string, path: string, body?: unknown, opts?: { signal?: AbortSignal }): Promise<T> {
+    const signals: AbortSignal[] = [AbortSignal.timeout(60_000), this.abortController.signal];
+    if (opts?.signal) signals.push(opts.signal);
     const res = await fetch(`${this.baseUrl}${path}`, {
       method,
       redirect: "error",
@@ -120,7 +264,7 @@ export class T3Client {
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(60_000),
+      signal: AbortSignal.any(signals),
     });
     const text = await res.text();
     if (!res.ok) throw new T3Error(`T3 ${method} ${path} answered ${res.status}: ${text.slice(0, 300)}`, res.status);
@@ -130,17 +274,29 @@ export class T3Client {
   async shell(): Promise<T3Shell> {
     const s = await this.http<{ projects?: T3Project[]; threads?: T3ThreadSummary[]; archivedThreads?: T3ThreadSummary[] }>(
       "GET", "/api/orchestration/shell");
-    return { projects: s.projects ?? [], threads: [...(s.threads ?? []), ...(s.archivedThreads ?? [])] };
+    const archived = (s.archivedThreads ?? []).map((t) => ({ ...t, archivedAt: t.archivedAt || t.updatedAt || t.createdAt }));
+    return { projects: s.projects ?? [], threads: [...(s.threads ?? []), ...archived] };
   }
 
-  async projection(threadId: string): Promise<T3Projection> {
-    const r = await this.http<{ projection: T3Projection }>("GET", `/api/orchestration/threads/${encodeURIComponent(threadId)}/bounded`);
-    return { ...r.projection, runs: r.projection.runs ?? [], messages: r.projection.messages ?? [] };
+  async projection(threadId: string, opts?: { signal?: AbortSignal }): Promise<T3Projection> {
+    const r = await this.http<{ projection?: T3Projection }>(
+      "GET",
+      `/api/orchestration/threads/${encodeURIComponent(threadId)}/bounded`,
+      undefined,
+      opts,
+    );
+    const p = (r?.projection ?? {}) as Partial<T3Projection>;
+    return {
+      ...p,
+      ...(Array.isArray(p.runs) ? { runs: p.runs } : {}),
+      messages: Array.isArray(p.messages) ? p.messages : [],
+    };
   }
 
   // ------------------------------------------------------------------ WebSocket RPC
 
   private async socket(): Promise<WebSocket> {
+    if (this.closed) throw new T3Error("the T3 client is closed");
     if (this.ws && this.ws.readyState === WebSocket.OPEN) return this.ws;
     this.connecting ??= this.open().finally(() => { this.connecting = undefined; });
     return this.connecting;
@@ -150,7 +306,7 @@ export class T3Client {
     const res = await fetch(`${this.baseUrl}/api/auth/websocket-ticket`, {
       method: "POST", redirect: "error",
       headers: { Authorization: `Bearer ${await this.token()}` },
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.any([this.abortController.signal, AbortSignal.timeout(30_000)]),
     });
     if (!res.ok) throw new T3Error(`T3 websocket ticket answered ${res.status}`, res.status);
     const body = (await res.json()) as Record<string, string>;
@@ -161,6 +317,10 @@ export class T3Client {
       ws.addEventListener("open", () => ok(), { once: true });
       ws.addEventListener("error", () => fail(new T3Error("could not open the T3 socket")), { once: true });
     });
+    if (this.closed) {
+      ws.close();
+      throw new T3Error("the T3 client is closed");
+    }
     ws.addEventListener("message", (ev) => this.onMessage(ws, String(ev.data)));
     ws.addEventListener("close", () => this.onClose(ws));
     this.ws = ws;
@@ -219,8 +379,9 @@ export class T3Client {
     ws.send(JSON.stringify({ _tag: "Request", id: s.id, tag: s.tag, payload: s.payload, headers: [] }));
   }
 
-  async request<T = unknown>(tag: string, payload: unknown, timeoutMs = 60_000): Promise<T> {
+  async request<T = unknown>(tag: string, payload: unknown, timeoutMs = 60_000, beforeDispatch?: () => void): Promise<T> {
     const ws = await this.socket();
+    beforeDispatch?.();
     const id = String(this.nextId++);
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -239,9 +400,9 @@ export class T3Client {
   subscribe(tag: string, payload: unknown, onValues: (values: unknown[]) => void): () => void {
     const s: Stream = { tag, payload, onValues };
     this.streams.add(s);
-    void this.socket().then((ws) => { if (!s.id) this.sendStream(ws, s); }).catch(() => {});
+    void this.socket().then((ws) => { if (this.streams.has(s) && !s.id) this.sendStream(ws, s); }).catch(() => {});
     return () => {
-      this.streams.delete(s);
+      if (!this.streams.delete(s)) return;
       if (s.id && this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ _tag: "Interrupt", requestId: s.id }));
     };
   }
@@ -252,30 +413,36 @@ export class T3Client {
     });
   }
 
-  dispatch<T = unknown>(command: Record<string, unknown>): Promise<T> {
-    return this.request<T>("orchestration.dispatchCommand", { commandId: crypto.randomUUID(), ...command });
+  subscribeThread(threadId: string, onEvent: (e: T3ThreadStreamEvent) => void): () => void {
+    return this.subscribe("orchestration.subscribeThread", { threadId }, (values) => {
+      for (const value of values as T3ThreadStreamEvent[]) if (value) onEvent(value);
+    });
+  }
+
+  dispatch<T = unknown>(command: Record<string, unknown>, beforeDispatch?: () => void): Promise<T> {
+    return this.request<T>("orchestration.dispatchCommand", { commandId: crypto.randomUUID(), ...command }, undefined, beforeDispatch);
   }
 
   async launchThread(args: {
     threadId?: string; projectId: string; title: string; modelSelection: ModelSelection;
-    runtimeMode?: string; text: string;
+    runtimeMode?: string; text: string; messageId?: string; beforeDispatch?: () => void;
   }): Promise<string> {
     const threadId = args.threadId ?? crypto.randomUUID();
     const r = await this.request<{ threadId?: string }>("orchestration.launchThread", {
       commandId: crypto.randomUUID(), creationSource: "server", threadId, projectId: args.projectId,
       title: args.title.slice(0, 120), modelSelection: args.modelSelection,
       runtimeMode: args.runtimeMode ?? "auto", interactionMode: "default", workspaceStrategy: { type: "root" },
-      initialMessage: { messageId: crypto.randomUUID(), text: args.text, attachments: [] },
-    });
+      initialMessage: { messageId: args.messageId ?? crypto.randomUUID(), text: args.text, attachments: [] },
+    }, undefined, args.beforeDispatch);
     return r?.threadId ?? threadId;
   }
 
-  async sendMessage(threadId: string, text: string): Promise<void> {
+  async sendMessage(threadId: string, text: string, opts?: { messageId?: string; beforeDispatch?: () => void }): Promise<void> {
     await this.dispatch({
-      type: "message.dispatch", threadId, messageId: crypto.randomUUID(), text, attachments: [],
+      type: "message.dispatch", threadId, messageId: opts?.messageId ?? crypto.randomUUID(), text, attachments: [],
       createdBy: "agent", creationSource: "server", deliveryIntent: "auto",
       dispatchMode: { type: "queue_after_active" },
-    });
+    }, opts?.beforeDispatch);
   }
 
   async interrupt(threadId: string, runId: string): Promise<void> {
@@ -286,12 +453,67 @@ export class T3Client {
     await this.dispatch({ type: "thread.archive", threadId });
   }
 
+  async setModelSelection(threadId: string, modelSelection: ModelSelection): Promise<void> {
+    await this.dispatch({ type: "thread.model-selection.set", threadId, modelSelection });
+  }
+
   async config(): Promise<Record<string, unknown>> {
     return this.request("server.getConfig", {});
   }
 
+  async refreshProviders(input: { instanceId?: string; fresh?: boolean; refreshModels?: boolean } = {}): Promise<unknown> {
+    return this.request("server.refreshProviders", input);
+  }
+
+  async providerAuthStart(instanceId: string): Promise<T3ProviderAuthState> {
+    return this.request<T3ProviderAuthState>("provider.auth.start", { instanceId });
+  }
+
+  async providerAuthRespond(
+    instanceId: string,
+    flowId: string,
+    interactionId: string,
+    values: Record<string, string>,
+  ): Promise<T3ProviderAuthState> {
+    return this.request<T3ProviderAuthState>("provider.auth.respond", {
+      instanceId,
+      flowId,
+      interactionId,
+      response: { type: "credentials", values },
+    });
+  }
+
+  async providerAuthComplete(instanceId: string, flowId: string, callbackUrl: string): Promise<T3ProviderAuthState> {
+    return this.request<T3ProviderAuthState>("provider.auth.complete", { instanceId, flowId, callbackUrl });
+  }
+
+  async providerAuthCancel(instanceId: string, flowId: string): Promise<T3ProviderAuthState> {
+    return this.request<T3ProviderAuthState>("provider.auth.cancel", { instanceId, flowId });
+  }
+
+  providerAuthSubscribe(instanceId: string, onState: (state: T3ProviderAuthState) => void): () => void {
+    return this.subscribe("provider.auth.subscribe", { instanceId }, (values) => {
+      for (const v of values as T3ProviderAuthState[]) onState(v);
+    });
+  }
+
+  async providerInstallStart(instanceId: string): Promise<T3ProviderInstallState> {
+    return this.request<T3ProviderInstallState>("provider.install.start", { instanceId });
+  }
+
+  async providerInstallCancel(instanceId: string, operationId: string): Promise<T3ProviderInstallState> {
+    return this.request<T3ProviderInstallState>("provider.install.cancel", { instanceId, operationId });
+  }
+
+  providerInstallSubscribe(instanceId: string, onState: (state: T3ProviderInstallState) => void): () => void {
+    return this.subscribe("provider.install.subscribe", { instanceId }, (values) => {
+      for (const v of values as T3ProviderInstallState[]) onState(v);
+    });
+  }
+
   close(): void {
     this.closed = true;
+    this.abortController.abort();
     this.streams.clear();
     this.ws?.close();
   }

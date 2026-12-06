@@ -89,9 +89,9 @@ function renderBlock(b: MdBlock, hooks: RenderHooks): HTMLElement {
     case "table":
       return h("div", { class: "md-block md-table", dataset: data },
         h("table", null,
-          h("thead", null, h("tr", null, b.head.map((cell, i) =>
+          h("thead", null, h("tr", b.headLine === undefined ? null : { dataset: { line: lineAttr([b.headLine, b.headLine]) } }, b.head.map((cell, i) =>
             h("th", { style: { textAlign: b.align[i] ?? undefined } }, inline(cell, hooks))))),
-          h("tbody", null, b.rows.map((row) => h("tr", null, row.map((cell, i) =>
+          h("tbody", null, b.rows.map((row, rowIndex) => h("tr", { dataset: { line: lineAttr([b.rowLines[rowIndex]!, b.rowLines[rowIndex]!]) } }, row.map((cell, i) =>
             h("td", { style: { textAlign: b.align[i] ?? undefined } }, inline(cell, hooks))))))));
     case "hr":
       return h("hr", { class: "md-block", dataset: data });

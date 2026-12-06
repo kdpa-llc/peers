@@ -1,11 +1,11 @@
 /** Folder agents and layouts (ADR 0005): any folder or page can have an agent; PARA is a preset. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { frontPage, isFrontPage, matches, suggestLayout } from "../src/vault/layout.ts";
-import { makeVault, writeFiles } from "./helpers.ts";
+import { emptyLayout, frontPage, isFrontPage, matches, suggestLayout, validateLayout } from "../src/vault/layout.ts";
+import { botFor, makeVault, writeFiles } from "./helpers.ts";
 
 test("path patterns: * stays in one folder, ** goes any depth", () => {
   const cases: [string, string, boolean][] = [
@@ -44,6 +44,18 @@ test("a PARA vault is recognised; an Org repo's generated, source and tool folde
   const p = suggestLayout(plain);
   assert.equal(p.preset, "folders");
   assert.deepEqual(p.agents, ["Clients", "Courses"]);
+
+  // Any folder whose front page declares immutable sources goes into layout.sources, regardless of its name.
+  const withSources = mkdtempSync(join(tmpdir(), "peers-layout-"));
+  writeFiles(withSources, {
+    "Projects/A/Overview.md": "# A\n",
+    "Materials/README.md": "# Reference material\n\nOriginal sources from outside the vault. Do not rewrite or change these files.\n",
+    "Sources/README.md": "# Sources\n\nIncoming sources. Agents read them and don't edit them.\n",
+    "raw/dump.txt": "x",
+  });
+  const s = suggestLayout(withSources);
+  assert.deepEqual(s.sources.sort(), ["Materials/**", "Sources/**"]);
+  assert.deepEqual(s.hidden, ["raw"]);
 });
 
 test("front pages: index, README, main, Overview or the folder note; they never become agents", () => {
@@ -171,6 +183,161 @@ test("editing .peers/layout.json on disk takes effect; a broken one is reported 
     assert.ok(fx.app.registry.byPath("Resources"), "the last good layout stays in use");
     const today = fx.app.today() as { needs_you: { invalid: { folder: string }[] } };
     assert.ok(today.needs_you.invalid.some((i) => i.folder === ".peers/layout.json"));
+  } finally {
+    await fx.close();
+  }
+});
+
+test("R2 a late layout notification keeps the last layout when the vault root is gone", async () => {
+  const fx = await makeVault();
+  try {
+    const layout = fx.app.layout;
+    renameSync(fx.root, `${fx.root}-moved`);
+    assert.doesNotThrow(() => fx.watcher.emit(".peers/layout.json"));
+    assert.equal(fx.app.layout, layout);
+    assert.equal(existsSync(fx.root), false);
+  } finally {
+    await fx.close();
+  }
+});
+
+test("R2 late layout and folder notifications tolerate a vault root replaced by a file", async () => {
+  for (const fresh of [false, true]) {
+    const fx = await makeVault();
+    try {
+      const layout = fx.app.layout;
+      if (fresh) Reflect.set(fx.app, "layoutValue", undefined);
+      renameSync(fx.root, `${fx.root}-moved`);
+      writeFileSync(fx.root, "regular file");
+      assert.doesNotThrow(() => fx.watcher.emit(".peers/layout.json"));
+      assert.doesNotThrow(() => fx.watcher.emit("Projects/Alpha"));
+      if (fresh) assert.deepEqual(fx.app.layout, emptyLayout());
+      else assert.equal(fx.app.layout, layout);
+    } finally {
+      await fx.close();
+    }
+  }
+});
+
+test("R2 watcher sync tolerates the root disappearing between stat and registry sync", async (t) => {
+  const fx = await makeVault();
+  try {
+    const layout = fx.app.layout;
+    for (const code of ["ENOENT", "ENOTDIR"]) {
+      const sync = t.mock.method(fx.app.registry, "sync", () => {
+        throw Object.assign(new Error("root changed"), { code });
+      });
+      // A definition change and a folder change both reach registry sync.
+      assert.doesNotThrow(() => fx.watcher.emit(".peers/agents/example.bot.json"));
+      assert.doesNotThrow(() => fx.watcher.emit("Projects/Alpha"));
+      assert.equal(sync.mock.callCount(), 2);
+      assert.equal(fx.app.layout, layout);
+      sync.mock.restore();
+    }
+  } finally {
+    await fx.close();
+  }
+});
+
+test("sources in the layout: validation, tree/file flags, brief, and outside-scope reporting", async () => {
+  // Layout without sources loads cleanly with an empty list.
+  const withoutSources = validateLayout({ agents: ["Projects/*"], readonly: ["views/**"] });
+  assert.deepEqual(withoutSources.sources, []);
+
+  // Valid sources are kept; bad entries are filtered and non-array sources are rejected.
+  const withSources = validateLayout({ agents: ["Projects/*"], sources: ["Inbox/**", "Projects/*/Sources/**", "../outside"] });
+  assert.deepEqual(withSources.sources, ["Inbox/**", "Projects/*/Sources/**"]);
+  assert.throws(() => validateLayout({ sources: "Inbox/**" }), /sources must be a list of paths/);
+
+  const fx = await makeVault({
+    files: {
+      "Projects/Alpha/Plan.md": "# Plan\n",
+      "Projects/Alpha/Sources/Transcript.md": "# Call\n\nOriginal transcript.\n",
+      "Inbox/Clip.md": "# Clip\n\nIncoming mail.\n",
+      "Areas/Finances/Budget.md": "# Budget\n\n$100.\n",
+    },
+  });
+  try {
+    // An older layout.json on disk without `sources` still loads when reloaded.
+    const file = join(fx.root, ".peers/layout.json");
+    const legacy = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    delete legacy.sources;
+    writeFileSync(file, JSON.stringify(legacy));
+    fx.watcher.emit(".peers/layout.json");
+    assert.deepEqual(fx.app.layout.sources, []);
+
+    fx.app.updateLayout({ ...fx.app.layout, sources: ["Inbox/**", "Projects/*/Sources/**"] });
+
+    const view = fx.app.treeView() as { sources: string[] };
+    assert.deepEqual(view.sources.sort(), ["Inbox", "Projects/Alpha/Sources"]);
+
+    assert.equal((fx.app.readFile("Inbox/Clip.md") as { source?: boolean }).source, true);
+    assert.equal((fx.app.readFile("Projects/Alpha/Sources/Transcript.md") as { source?: boolean }).source, true);
+    assert.equal((fx.app.readFile("Projects/Alpha/Plan.md") as { source?: boolean }).source, undefined);
+
+    const alpha = fx.app.registry.byPath("Projects/Alpha")!;
+    const b = fx.app.conversations.briefFor(alpha);
+    assert.match(b, /These are sources\. Read them, cite them by linking to them, and never change them: Inbox\/\*\*, Projects\/\*\/Sources\/\*\*\./);
+
+    // An agent changing a source (even inside its own folder) is flagged outside scope with source: true.
+    const alphaId = botFor(fx.app, "Projects/Alpha");
+    await fx.app.send({ botId: alphaId, text: "Check the transcript" });
+    writeFileSync(join(fx.root, "Projects/Alpha/Sources/Transcript.md"), "# Call\n\nRewritten.\n");
+    fx.watcher.emit("Projects/Alpha/Sources/Transcript.md");
+    writeFileSync(join(fx.root, "Areas/Finances/Budget.md"), "# Budget\n\n$999.\n");
+    fx.watcher.emit("Areas/Finances/Budget.md");
+    await fx.settle();
+
+    const today = fx.app.today() as { needs_you: { outside_scope: { path: string; bot_id: string; source?: boolean }[] } };
+    const sourceItem = today.needs_you.outside_scope.find((o) => o.path === "Projects/Alpha/Sources/Transcript.md");
+    assert.ok(sourceItem, "source edit is reported in today().needs_you.outside_scope");
+    assert.equal(sourceItem.bot_id, alphaId);
+    assert.equal(sourceItem.source, true);
+
+    const otherItem = today.needs_you.outside_scope.find((o) => o.path === "Areas/Finances/Budget.md");
+    assert.ok(otherItem);
+    assert.equal(otherItem.source, undefined);
+  } finally {
+    await fx.close();
+  }
+});
+
+test("Vault.tree and Vault.files skipDir prunes skipped subtrees early without breaking treeView, tasks, or search", async () => {
+  const fx = await makeVault({
+    files: {
+      "Projects/Alpha/Plan.md": "# Plan\n\n- [ ] Active task\n",
+      "raw/deep/nested/dump.md": "# Dump\n\nSecret hidden needle\n- [ ] Hidden task\n",
+      "views/out.md": "# View\n\n- [ ] Readonly task\n",
+      "Archive/old/note.md": "# Old\n\n- [ ] Archived task\n",
+    },
+  });
+  try {
+    fx.app.updateLayout({
+      ...fx.app.layout,
+      archive: "Archive",
+      readonly: ["views/**"],
+      hidden: ["raw"],
+    });
+    const checked: string[] = [];
+    const prunedTree = fx.app.vault.tree({
+      skipDir: (rel) => {
+        checked.push(rel);
+        return rel === "raw";
+      },
+    });
+    assert.equal(checked.includes("raw"), true);
+    assert.equal(checked.includes("raw/deep"), false, "does not recurse into skipped dir");
+    assert.equal(checked.includes("raw/deep/nested"), false);
+    assert.equal((prunedTree.children ?? []).some((c) => c.path === "raw"), false);
+
+    const filteredFiles = fx.app.vault.files({ skipDir: (rel) => rel === "raw" }).map((f) => f.path);
+    assert.equal(filteredFiles.includes("Projects/Alpha/Plan.md"), true);
+    assert.equal(filteredFiles.some((p) => p.startsWith("raw/")), false);
+
+    const view = fx.app.treeView() as { tree: { children: { path: string }[] } };
+    assert.equal(view.tree.children.some((c) => c.path === "raw"), false);
+    assert.deepEqual(fx.app.tasks().tasks.map((t) => t.title), ["Active task"]);
+    assert.equal(fx.app.search("hidden needle").length, 1, "unpruned search still reaches hidden files");
   } finally {
     await fx.close();
   }

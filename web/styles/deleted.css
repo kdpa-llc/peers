@@ -1,0 +1,412 @@
+/* Deleted page address, Recently deleted list, and History delete marker (ADR 0024). */
+
+/* ------------------------------------------------------------ deleted page address */
+
+.deleted-page {
+  display: flex;
+  flex-direction: column;
+  padding-top: var(--sp-6);
+}
+
+.deleted-page-card {
+  max-width: 560px;
+  padding: var(--sp-6);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  box-shadow: none;
+}
+
+.deleted-page-folder {
+  margin: 0 0 var(--sp-1);
+  color: var(--muted);
+  font: 400 var(--fs-caption) / 1.4 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.deleted-page-title {
+  margin: 0 0 var(--sp-2);
+  color: var(--text);
+  font: 800 var(--fs-h1) / 1.2 var(--font-display);
+  overflow-wrap: anywhere;
+}
+
+.deleted-page-line {
+  margin: 0;
+  color: var(--muted);
+  font: 400 var(--fs-body) / 1.45 var(--font-ui);
+}
+
+.deleted-page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-5);
+}
+
+/* ------------------------------------------------------------ Files view quiet row */
+
+.recently-deleted-wrap {
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--line);
+}
+
+.recently-deleted-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: 36px;
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-control);
+  color: var(--muted);
+  font: 600 var(--fs-ui) / 1.25 var(--font-ui);
+  text-align: left;
+}
+
+.recently-deleted-row:hover,
+.recently-deleted-row:focus-visible {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.recently-deleted-row .file-icon {
+  color: var(--faint);
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+}
+
+.recently-deleted-row .label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recently-deleted-row .count {
+  flex: none;
+}
+
+/* ------------------------------------------------------------ Recently deleted menu */
+
+.deleted-menu {
+  width: min(400px, calc(100vw - 16px));
+  max-height: 70dvh;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.deleted-menu-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-3) var(--sp-2) var(--sp-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.deleted-menu-title {
+  color: var(--text);
+  font: 700 var(--fs-lead) / 1.2 var(--font-display);
+}
+
+.deleted-menu-head .count {
+  flex: none;
+}
+
+.deleted-menu .deleted-menu-close {
+  margin-left: auto;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: var(--r-pill);
+  justify-content: center;
+  color: var(--muted);
+  flex: none;
+}
+
+.deleted-menu .deleted-menu-close:hover,
+.deleted-menu .deleted-menu-close:focus-visible {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.deleted-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-1) var(--sp-2) var(--sp-2);
+}
+
+.deleted-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-2);
+  border-top: 1px solid var(--line);
+}
+
+.deleted-row:first-child {
+  border-top: 0;
+}
+
+.deleted-row-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.deleted-row-name {
+  color: var(--text);
+  font: 600 var(--fs-ui) / 1.3 var(--font-display);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.deleted-row-folder {
+  color: var(--muted);
+  font: 400 var(--fs-caption) / 1.3 var(--font-ui);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.deleted-row-meta {
+  color: var(--muted);
+  font: 400 var(--fs-caption) / 1.35 var(--font-ui);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.deleted-row-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.deleted-menu .btn {
+  width: auto;
+  min-height: 30px;
+  height: 30px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--r-pill);
+  border: 1.5px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent-text);
+  justify-content: center;
+  font: 600 var(--fs-ui) / 1 var(--font-display);
+  flex: none;
+}
+
+.deleted-menu .btn:hover,
+.deleted-menu .btn:focus-visible {
+  background: var(--hover);
+}
+
+.deleted-menu .deleted-row-more {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: var(--r-pill);
+  justify-content: center;
+  color: var(--muted);
+  flex: none;
+}
+
+.deleted-menu .deleted-row-more:hover,
+.deleted-menu .deleted-row-more:focus-visible {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* Row More submenu sits above Recently deleted menu and phone sheet */
+.menu.deleted-row-menu,
+html[data-duo-mode] .menu.deleted-row-menu {
+  z-index: 82;
+  min-width: 176px;
+}
+
+/* ------------------------------------------------------------ History delete marker */
+
+.page-ver-menu .ver-deleted {
+  padding: var(--sp-2) var(--sp-3) var(--sp-1);
+  color: var(--muted);
+  font: 400 var(--fs-caption) / 1.4 var(--font-ui);
+  border-top: 1px solid var(--line);
+}
+
+.page-ver-menu .ver-deleted:first-child {
+  border-top: 0;
+}
+
+.page-ver-menu .ver-deleted + .ver-row {
+  border-top: 0;
+  padding-top: var(--sp-1);
+}
+
+/* ------------------------------------------------------------ Phone, touch and Duo */
+
+@media (max-width: 819px) {
+  .deleted-page {
+    padding-top: var(--sp-4);
+  }
+
+  .deleted-page-card {
+    padding: var(--sp-5);
+  }
+
+  .deleted-page-actions .btn {
+    min-height: var(--tap);
+    min-width: var(--tap);
+  }
+
+  .recently-deleted-row {
+    min-height: var(--tap);
+    padding: var(--sp-2) var(--sp-3);
+  }
+
+  .deleted-row-menu button {
+    min-height: var(--tap);
+    min-width: var(--tap);
+  }
+
+  html .menu.deleted-menu.sheet {
+    z-index: 76;
+    width: auto;
+    max-width: none;
+    padding: 0 0 env(safe-area-inset-bottom, 0px);
+  }
+
+  .deleted-menu.sheet .deleted-menu-head {
+    padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-4);
+  }
+
+  .deleted-menu.sheet .deleted-list {
+    padding: var(--sp-1) var(--sp-2) var(--sp-3);
+  }
+
+  .deleted-menu.sheet .deleted-row {
+    padding: var(--sp-3) var(--sp-2);
+    gap: var(--sp-2);
+  }
+
+  .deleted-menu.sheet .btn,
+  .deleted-menu.sheet .btn.small {
+    width: auto;
+    min-height: var(--tap);
+    min-width: var(--tap);
+    height: auto;
+    padding: 0 var(--sp-3);
+    border-radius: var(--r-pill);
+  }
+
+  .deleted-menu.sheet .btn.small::after {
+    content: none;
+  }
+
+  .deleted-menu.sheet .deleted-menu-close,
+  .deleted-menu.sheet .deleted-row-more {
+    width: var(--tap);
+    height: var(--tap);
+    min-height: var(--tap);
+    padding: 0;
+    border-radius: var(--r-pill);
+  }
+
+  .page-ver-menu.sheet .ver-deleted {
+    padding: var(--sp-2) var(--sp-3) var(--sp-1);
+  }
+}
+
+@media (pointer: coarse) {
+  .recently-deleted-row {
+    min-height: var(--tap);
+  }
+
+  .deleted-page-actions .btn {
+    min-height: var(--tap);
+    min-width: var(--tap);
+  }
+
+  .deleted-menu .btn,
+  .deleted-menu .btn.small {
+    min-height: var(--tap);
+    min-width: var(--tap);
+    height: auto;
+    padding: 0 var(--sp-3);
+  }
+
+  .deleted-menu .btn.small::after {
+    content: none;
+  }
+
+  .deleted-menu .deleted-menu-close,
+  .deleted-menu .deleted-row-more {
+    width: var(--tap);
+    height: var(--tap);
+    min-height: var(--tap);
+  }
+
+  .deleted-row-menu button {
+    min-height: var(--tap);
+    min-width: var(--tap);
+  }
+}
+
+html[data-duo-mode]:not([data-duo-mode="none"]) .recently-deleted-row {
+  min-height: var(--tap);
+  height: auto;
+}
+
+html[data-duo-mode]:not([data-duo-mode="none"]) .deleted-page-actions .btn {
+  min-height: var(--tap);
+  min-width: var(--tap);
+  height: auto;
+}
+
+html[data-duo-mode]:not([data-duo-mode="none"]) .deleted-menu .btn,
+html[data-duo-mode]:not([data-duo-mode="none"]) .deleted-menu .btn.small {
+  width: auto;
+  min-height: var(--tap);
+  min-width: var(--tap);
+  height: auto;
+  padding: 0 var(--sp-3);
+  border-radius: var(--r-pill);
+}
+
+html[data-duo-mode]:not([data-duo-mode="none"]) .deleted-menu .btn.small::after {
+  content: none;
+}
+
+html[data-duo-mode]:not([data-duo-mode="none"]) .deleted-menu .deleted-menu-close,
+html[data-duo-mode]:not([data-duo-mode="none"]) .deleted-menu .deleted-row-more {
+  width: var(--tap);
+  height: var(--tap);
+  min-height: var(--tap);
+  padding: 0;
+  border-radius: var(--r-pill);
+}
+
+html[data-duo-mode]:not([data-duo-mode="none"]) .deleted-row-menu button {
+  min-height: var(--tap);
+  min-width: var(--tap);
+}
+
+html[data-duo-mode="folded-l"] .deleted-menu,
+html[data-duo-mode="folded-l"] .page-ver-menu {
+  max-height: min(360px, calc(50dvh - 32px));
+}

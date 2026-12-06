@@ -1,0 +1,238 @@
+/* Peers — layout and components (PRODUCT.md §4, §10, §11). */
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: var(--fs-ui)/1.45 var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  overflow: hidden;
+}
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; padding: 0; }
+:focus-visible { outline: 2px solid var(--info-dot); outline-offset: 2px; }
+::selection { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+/* Thin, quiet scrollbars that appear in the pane's own colours. */
+* { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: var(--r-pill); border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-track { background: transparent; }
+.meta { font-size: var(--fs-caption); color: var(--muted); margin-top: 4px; }
+.icon { flex: none; display: block; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.muted { color: var(--muted); }
+.hidden { display: none !important; }
+
+/* ------------------------------------------------------------ shell */
+
+.app {
+  display: grid;
+  grid-template-columns: var(--tree-w) 1px minmax(0, 1fr) 1px var(--bot-w);
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+}
+.banner { grid-column: 1 / -1; }
+.banner > .banner-inner { min-height: 0; overflow: hidden; }
+.pane { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+/* Each pane keeps its own column: when the tablet layout floats the tree over the page, the
+   other panes must not slide into its column. */
+.app > .tree-pane { grid-column: 1; grid-row: 2; }
+.app > .resizer[data-for="tree"] { grid-column: 2; grid-row: 2; }
+.app > .page-pane { grid-column: 3; grid-row: 2; }
+.app > .resizer[data-for="bot"] { grid-column: 4; grid-row: 2; }
+.app > .bot-pane { grid-column: 5; grid-row: 2; }
+.resizer { background: var(--line); cursor: col-resize; position: relative; }
+.resizer::after { content: ""; position: absolute; inset: 0 -4px; }
+.resizer:hover, .resizer.dragging { background: var(--accent); }
+
+@media (min-width: 820px) {
+  .app { padding: var(--gutter); column-gap: calc((var(--gutter) - 1px) / 2); }
+  .resizer { background: transparent; }
+}
+
+.conn-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: 6px 12px;
+  text-align: center;
+  font-size: var(--fs-caption);
+  background: var(--surface-2);
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+.conn-banner .spinner { width: 12px; height: 12px; }
+
+/* ------------------------------------------------------------ loading primitives (MOTION.md) */
+
+.skeleton { display: flex; flex-direction: column; gap: 14px; padding-top: 8px; }
+.skeleton .bar {
+  position: relative;
+  overflow: hidden;
+  height: 14px;
+  border-radius: var(--r-tiny);
+  background: var(--shimmer-base);
+}
+.skeleton .bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, var(--shimmer-sheen) 50%, transparent 100%);
+  transform: translateX(-100%);
+  animation: shimmer-sweep 1.6s var(--ease) infinite;
+  pointer-events: none;
+}
+.skeleton .bar:nth-child(2)::after { animation-delay: 80ms; }
+.skeleton .bar:nth-child(3)::after { animation-delay: 160ms; }
+.skeleton .bar:nth-child(4)::after { animation-delay: 240ms; }
+.skeleton .bar:nth-child(5)::after { animation-delay: 320ms; }
+.skeleton .bar.title { height: 30px; width: 46%; border-radius: var(--r-control); margin-bottom: 10px; }
+.skeleton .bar.short { width: 62%; }
+.skeleton.compact { gap: 8px; padding-top: 2px; }
+.skeleton.compact .bar { height: 12px; }
+.skeleton.compact .bar.title { height: 22px; margin-bottom: 4px; }
+@keyframes shimmer-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+.shimmer-text {
+  background-image: linear-gradient(110deg, var(--muted) 35%, var(--shimmer-glint) 50%, var(--muted) 65%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: shimmer-text 2.2s linear infinite;
+}
+.shimmer-text.working {
+  background-image: linear-gradient(110deg, var(--working) 35%, var(--shimmer-glint) 50%, var(--working) 65%);
+}
+@keyframes shimmer-text {
+  from { background-position: 120% 0; }
+  to { background-position: -120% 0; }
+}
+
+.progress-bar {
+  height: 2px;
+  position: relative;
+  overflow: hidden;
+  background: var(--line);
+  border-radius: var(--r-pill);
+}
+.progress-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 38%;
+  background: var(--info);
+  border-radius: inherit;
+  animation: progress-slide 1.8s var(--ease) infinite;
+}
+.progress-bar.working::after { background: var(--working); }
+@keyframes progress-slide {
+  0% { transform: translateX(-120%); }
+  100% { transform: translateX(300%); }
+}
+
+.spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: 50%;
+  border: 1.75px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-top-color: currentColor;
+  animation: spin 750ms linear infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.btn.is-loading { cursor: progress; }
+.btn.is-loading:disabled { opacity: 0.78; cursor: progress; }
+
+/* Cold-boot placeholder inside #root before app.ts mounts. */
+.boot-loading {
+  height: 100vh;
+  height: 100dvh;
+  padding: var(--gutter);
+  background: var(--bg);
+}
+.boot-shell {
+  display: grid;
+  grid-template-columns: var(--tree-w) minmax(0, 1fr);
+  gap: var(--gutter);
+  height: 100%;
+}
+.boot-side {
+  padding: var(--sp-5) var(--sp-4);
+  border-radius: var(--r-card);
+  background: var(--panel);
+  box-shadow: var(--shadow-card);
+}
+.boot-main {
+  padding: var(--sp-7) var(--sp-7);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+.boot-main .skeleton { max-width: 680px; margin: 0 auto; }
+
+@media (max-width: 819px) {
+  .boot-loading { padding: 0; }
+  .boot-shell { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .boot-side { display: none; }
+  .boot-main {
+    padding: calc(var(--sp-6) + env(safe-area-inset-top, 0px)) var(--sp-4) var(--sp-6);
+    border-radius: 0;
+    background: var(--bg);
+    box-shadow: none;
+  }
+}
+
+.boot-error {
+  height: 100vh;
+  height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 400px);
+  justify-content: center;
+  align-content: center;
+  background: var(--bg);
+  padding: var(--sp-5);
+}
+.boot-error-card { width: 100%; padding: var(--sp-6); text-align: center; }
+.boot-error-card h1 { font: 800 var(--fs-h2) / 1.2 var(--font-display); color: var(--text); margin: 0 0 var(--sp-2); }
+.boot-error-card p { font: 400 var(--fs-body) / 1.45 var(--font-ui); color: var(--muted); margin: 0 0 var(--sp-5); }
+.boot-error-card .boot-error-detail { font: 400 var(--fs-caption) / 1.4 var(--font-mono); color: var(--muted); margin: 0 0 var(--sp-4); word-break: break-word; }
+.boot-error-actions { display: grid; gap: var(--sp-2); }
+.boot-error-card .btn { height: var(--tap); }
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton .bar::after { animation: none; display: none; }
+  .shimmer-text,
+  .shimmer-text.working {
+    animation: none;
+    background: none;
+    background-image: none;
+    color: var(--muted);
+    -webkit-text-fill-color: currentColor;
+  }
+  .shimmer-text.working { color: var(--working); }
+  .progress-bar::after {
+    animation: none;
+    opacity: 0.45;
+    transform: translateX(0);
+    width: 100%;
+  }
+  .spinner {
+    animation: none;
+    border-color: currentColor;
+    opacity: 0.65;
+  }
+}
+

@@ -1,0 +1,354 @@
+/* ------------------------------------------------------------ ordinary-mode shell (LAYOUT.md C2 to C5) */
+
+.tabbar, .companion-scrim { display: none; }
+
+html[data-duo-mode] #app.app.panel-peek::after {
+  content: "";
+  position: fixed;
+  inset: 0 var(--ar-scrim-end, 0px) 0 var(--ar-scrim-start, 0px);
+  z-index: 74;
+  background: var(--ar-scrim-color, transparent);
+}
+
+@media (max-width: 1180px) and (min-width: 820px) {
+  .page-frame { padding-left: 32px; padding-right: 40px; }
+}
+
+@media (min-width: 820px) {
+  html[data-duo-mode="none"] #app.app {
+    padding: var(--gutter);
+    column-gap: 0;
+    row-gap: 0;
+  }
+  html[data-duo-mode="none"] #app.app > .app-rail {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  html[data-duo-mode="none"] #app.app > .resizer {
+    background: transparent;
+    cursor: col-resize;
+    position: relative;
+  }
+  html[data-duo-mode="none"] #app.app > .resizer::before {
+    content: "";
+    position: absolute;
+    top: var(--sp-5);
+    bottom: var(--sp-5);
+    left: 50%;
+    width: 2px;
+    margin-left: -1px;
+    border-radius: var(--r-pill);
+    background: transparent;
+    transition: background-color 150ms var(--ease);
+  }
+  html[data-duo-mode="none"] #app.app > .resizer:hover::before {
+    background: var(--line-strong);
+  }
+  html[data-duo-mode="none"] #app.app > .resizer.dragging::before {
+    background: var(--accent);
+  }
+
+  html[data-duo-mode="none"] #app.app {
+    --sidebar-column: var(--app-rail-w);
+    --bot-col: 0px;
+    --bot-gap: 0px;
+    grid-template-columns: var(--sidebar-column) var(--gutter) minmax(420px, 1fr) var(--bot-gap) var(--bot-col);
+  }
+  html[data-duo-mode="none"] #app.app.panel-pinned {
+    --sidebar-column: var(--tree-w);
+  }
+  html[data-duo-mode="none"] #app.app.companion-open:not(.companion-drawer) {
+    --bot-col: max(0px, min(var(--bot-w), 36vw, calc(100vw - var(--sidebar-column) - 420px - 4 * var(--gutter))));
+    --bot-gap: var(--gutter);
+  }
+  html[data-duo-mode="none"] #app.app:not(.panel-pinned) > .resizer[data-for="tree"],
+  html[data-duo-mode="none"] #app.app:not(.companion-open) > :is(.resizer[data-for="bot"], .bot-pane) {
+    display: none;
+  }
+  html[data-duo-mode="none"] #app.app.companion-open:not(.companion-drawer) > .bot-pane {
+    animation: pane-fade-in 150ms var(--ease-out) both;
+  }
+
+  /* Home's gutter travels with the content. Other canvases have their own card. */
+  html[data-duo-mode="none"] #app.app > .page-pane.is-home > .page-scroll {
+    margin-block: calc(-1 * var(--gutter));
+    padding-block: var(--gutter);
+  }
+  html[data-duo-mode="none"] #app.app:has(> .banner .conn-banner) > .page-pane.is-home > .page-scroll {
+    margin-top: 0;
+    padding-top: 0;
+  }
+
+  /* Canvas bounds, centering, and dock clearance (C2.2, C5) */
+  html[data-duo-mode="none"] #app.app .page-head.is-today,
+  html[data-duo-mode="none"] #app.app .page-head.is-card-title {
+    display: none !important;
+  }
+  html[data-duo-mode="none"] #app.app .today {
+    max-width: var(--canvas-max);
+    margin: 0 auto;
+  }
+  html[data-duo-mode="none"] #app.app .tasks-view {
+    max-width: min(760px, var(--canvas-max));
+    margin: 0 auto;
+  }
+  html[data-duo-mode="none"] #app.app .settings:not(.bot-settings) {
+    max-width: min(1120px, var(--canvas-max));
+    margin: 0 auto;
+  }
+  html[data-duo-mode="none"] #app.app .app-view {
+    width: 100%;
+    max-width: var(--canvas-max);
+    margin: 0 auto;
+  }
+  html[data-duo-mode="none"] #app.app.has-dock .page-frame,
+  html[data-duo-mode="none"] #app.app.has-dock .sources,
+  html[data-duo-mode="none"] #app.app.has-dock .bot-settings {
+    padding-bottom: calc(var(--sp-8) + 56px);
+  }
+}
+
+@media (min-width: 820px) and (max-width: 1180px) {
+  html[data-duo-mode="none"] #app.app.companion-drawer > .resizer[data-for="bot"] {
+    display: none;
+  }
+  html[data-duo-mode="none"] #app.app.companion-drawer.companion-open > .bot-pane {
+    position: fixed;
+    inset: var(--gutter) var(--gutter) var(--gutter) auto;
+    width: min(var(--bot-w), 420px, calc(100vw - var(--app-rail-w) - 3 * var(--gutter)));
+    z-index: 78;
+    border-radius: var(--r-card);
+    box-shadow: var(--shadow-pop);
+    transform: translateX(0);
+    transition: transform 160ms var(--ease-out);
+  }
+  @starting-style {
+    html[data-duo-mode="none"] #app.app.companion-drawer.companion-open > .bot-pane {
+      transform: translateX(var(--sp-3));
+    }
+  }
+  html[data-duo-mode="none"] #app.app.companion-drawer.companion-open > .companion-scrim {
+    display: block;
+    position: fixed;
+    inset: 0 0 0 calc(var(--app-rail-w) + var(--gutter));
+    z-index: 76;
+    background: var(--scrim);
+  }
+}
+
+@keyframes pane-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (max-width: 819px) {
+  .app { display: flex; flex-direction: column; height: 100dvh; }
+  .app > .pane { flex: 1; min-height: 0; display: none; }
+  .resizer { display: none; }
+  .app[data-screen="root"][data-tab="home"] .page-pane,
+  .app[data-screen="page"] .page-pane,
+  .app[data-screen="chat"][data-chat-from="page"] .page-pane,
+  .app[data-screen="root"][data-tab="agents"] .tree-pane,
+  .app[data-screen="root"][data-tab="files"] .tree-pane,
+  .app[data-screen="chat"] .bot-pane { display: flex; }
+  .app:not([data-screen="root"]) .tabbar { display: none; }
+  .tree-pane, .bot-pane { background: var(--bg); }
+  .rail { display: none !important; }
+  .tree-collapsed .tree-pane > :not(.rail), .bot-collapsed .bot-pane > :not(.rail) { display: revert; }
+  .tabbar {
+    flex: none;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    align-items: center;
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+    padding: var(--sp-1) var(--sp-2) env(safe-area-inset-bottom, 0);
+  }
+  .tabbar:has(.tab-new) {
+    grid-template-columns: repeat(5, 1fr);
+  }
+  .tabbar button:not(.tab-new) {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-height: 60px;
+    color: var(--muted);
+    font: 600 var(--fs-tab) / 1.2 var(--font-display);
+  }
+  .tabbar button:not(.tab-new) svg { width: 24px; height: 24px; }
+  .tabbar button:not(.tab-new)::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 64px;
+    height: 52px;
+    margin: -26px 0 0 -32px;
+    border-radius: var(--r-control);
+    background: var(--active);
+    opacity: 0;
+    transition: opacity 150ms var(--ease);
+    z-index: -1;
+  }
+  .tabbar button:not(.tab-new).active { color: var(--text); }
+  .tabbar button:not(.tab-new).active::before { opacity: 1; }
+  .tabbar button.tab-new {
+    display: inline-grid;
+    place-items: center;
+    justify-self: center;
+    align-self: center;
+    width: 52px;
+    height: 52px;
+    min-width: 52px;
+    min-height: 52px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-contrast);
+    box-shadow: var(--shadow-card);
+  }
+  .tabbar button.tab-new:has(.tab-dot) {
+    position: relative;
+  }
+  .tabbar button.tab-new:hover {
+    filter: brightness(1.08);
+  }
+  .tabbar button.tab-new svg {
+    width: 24px;
+    height: 24px;
+  }
+  .tabbar .tab-dot {
+    position: absolute;
+    top: 8px;
+    left: calc(50% + 6px);
+    width: 8px;
+    height: 8px;
+    box-sizing: content-box;
+    border-radius: 50%;
+    border: 2px solid var(--panel);
+    background: var(--attention-dot);
+  }
+  .tabbar button.tab-new .tab-dot {
+    top: 1px;
+    right: 1px;
+    left: auto;
+    pointer-events: none;
+  }
+  .tabbar button.active .tab-dot { border-color: var(--active); }
+  .page-frame { padding: 16px 20px var(--sp-7); }
+  .pins { right: 2px; }
+  body.note-open .dock, body.note-open .tabbar { visibility: hidden; pointer-events: none; }
+  .composer-box textarea, .field input, .field textarea { font-size: var(--fs-lead); }
+  .today .sub { margin-bottom: 24px; }
+  /* One list on a phone: names and folders read in full. */
+  .bot-grid { grid-template-columns: 1fr; gap: 0; border: 1px solid var(--line); border-radius: var(--r-card); overflow: hidden; background: var(--surface); }
+  .bot-tile { border: 0; border-radius: 0; border-bottom: 1px solid var(--line); padding: 11px 14px; }
+  .bot-tile:last-child { border-bottom: 0; }
+  .tree-row.selected::before { display: none; }
+  .phone-only { display: inline-grid !important; }
+  .desktop-only { display: none !important; }
+  .tree-foot { display: none; }
+  .composer-hint { display: none !important; }
+  .side-top { padding-top: env(safe-area-inset-top); min-height: calc(var(--head-h) + env(safe-area-inset-top)); }
+  .page-head:not([data-who="stacked"]) { padding: env(safe-area-inset-top, 0) var(--sp-1) 0; min-height: calc(var(--head-h) + env(safe-area-inset-top, 0)); }
+  .bot-head { padding-top: env(safe-area-inset-top); min-height: calc(var(--head-h) + 8px + env(safe-area-inset-top)); }
+  .kbd { display: none; }
+  /* Today on a phone needs no title bar: the tab says Home. */
+  .page-head.is-today { display: none; }
+  .toasts { top: calc(var(--sp-2) + env(safe-area-inset-top)); bottom: auto; }
+  @starting-style { .toast { opacity: 0; transform: translateY(-8px); } }
+  .toast.out { transform: translateY(-6px); }
+  .app[data-screen="chat"][data-chat-from="page"] .chat-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 45;
+    background: var(--scrim);
+    touch-action: none;
+    opacity: 1;
+    transition: opacity var(--sheet-enter) var(--ease-sheet);
+  }
+  @starting-style {
+    .app[data-screen="chat"][data-chat-from="page"] .chat-scrim {
+      opacity: 0;
+    }
+  }
+  .app[data-screen="chat"][data-chat-from="page"] .chat-scrim.sheet-out {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--sheet-exit) var(--ease-sheet);
+  }
+  .app[data-screen="chat"][data-chat-from="page"] .chat-scrim.dragging {
+    transition: none;
+  }
+  .app[data-screen="chat"][data-chat-from="page"] .bot-pane {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: var(--sheet-bottom, 0px);
+    z-index: 50;
+    height: var(--sheet-h, 72dvh);
+    max-height: var(--sheet-h, 72dvh);
+    background: var(--panel);
+    border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+    box-shadow: var(--shadow-pop);
+    overflow: hidden;
+    transform: translateY(0);
+    opacity: 1;
+    transition: transform var(--sheet-enter) var(--ease-sheet);
+  }
+  @starting-style {
+    .app[data-screen="chat"][data-chat-from="page"] .bot-pane {
+      transform: translateY(100%);
+    }
+  }
+  .app[data-screen="chat"][data-chat-from="page"] .bot-pane.sheet-out {
+    transform: translateY(100%);
+    transition: transform var(--sheet-exit) var(--ease-sheet);
+  }
+  .app[data-screen="chat"][data-chat-from="page"] .bot-pane.dragging {
+    transition: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tree-pane { transition: none; }
+  html[data-duo-mode="none"] #app.app.companion-open:not(.companion-drawer) > .bot-pane {
+    animation: pane-fade-in 150ms var(--ease) both;
+  }
+  html[data-duo-mode="none"] #app.app.companion-drawer.companion-open > .bot-pane {
+    transition: none;
+  }
+  .tabbar button:not(.tab-new)::before { transition: none; }
+  .toast, .toast.out { transform: none; transition-duration: 150ms; }
+  @starting-style { .toast { opacity: 0; transform: none; } }
+}
+
+@media (max-width: 819px) and (prefers-reduced-motion: reduce) {
+  .app[data-screen="chat"][data-chat-from="page"] .bot-pane {
+    transform: none;
+    opacity: 1;
+    transition: opacity 150ms var(--ease);
+  }
+  @starting-style {
+    .app[data-screen="chat"][data-chat-from="page"] .bot-pane {
+      transform: none;
+      opacity: 0;
+    }
+  }
+  .app[data-screen="chat"][data-chat-from="page"] .bot-pane.sheet-out {
+    transform: none;
+    opacity: 0;
+    transition: opacity 150ms var(--ease);
+  }
+  .app[data-screen="chat"][data-chat-from="page"] .chat-scrim {
+    transition: opacity 150ms var(--ease);
+  }
+  .app[data-screen="chat"][data-chat-from="page"] .chat-scrim.sheet-out {
+    transition: opacity 150ms var(--ease);
+  }
+}
+

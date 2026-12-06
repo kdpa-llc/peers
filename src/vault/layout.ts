@@ -29,6 +29,8 @@ export type Layout = {
   archive?: string;
   /** Generated content: shown with a note, never edited by agents. */
   readonly: string[];
+  /** Sources: what came in (transcripts, mail, files). Agents read and cite them, never change them. */
+  sources: string[];
   /** Kept out of the tree (still searchable and readable by agents). */
   hidden: string[];
   /** Files with standing rules for every agent (AGENTS.md, house rules). */
@@ -39,7 +41,7 @@ export const PAGE_EXT = /\.(md|markdown|org)$/i;
 const FRONT_NAMES = ["index", "readme", "main", "overview"];
 
 export function emptyLayout(): Layout {
-  return { agents: [], exclude: [], paused: [], readonly: [], hidden: [], rules: [] };
+  return { agents: [], exclude: [], paused: [], readonly: [], sources: [], hidden: [], rules: [] };
 }
 
 // ------------------------------------------------------------------ patterns
@@ -96,12 +98,17 @@ export function isPagePattern(pattern: string): boolean {
  */
 export function frontPage(root: string, folder: string): string | undefined {
   let names: string[];
-  try { names = readdirSync(join(root, folder)); } catch { return undefined; }
+  try {
+    names = readdirSync(join(root, folder), { withFileTypes: true })
+      .filter((e) => e.isFile() && !e.isSymbolicLink() && PAGE_EXT.test(e.name) && visibleName(e.name))
+      .map((e) => e.name);
+  } catch {
+    return undefined;
+  }
   const base = folder.split("/").pop()?.toLowerCase() ?? "";
-  const pages = names.filter((n) => PAGE_EXT.test(n) && visibleName(n));
   const stem = (n: string): string => n.replace(PAGE_EXT, "").toLowerCase();
   for (const want of [...FRONT_NAMES, ...(base ? [base] : [])]) {
-    const hit = pages.find((n) => stem(n) === want);
+    const hit = names.find((n) => stem(n) === want);
     if (hit) return folder ? `${folder}/${hit}` : hit;
   }
   return undefined;
@@ -129,9 +136,9 @@ const strings = (v: unknown, max = 200): string[] =>
 export function validateLayout(raw: unknown): Layout {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("layout must be an object");
   const r = raw as Record<string, unknown>;
-  const allowed = new Set(["preset", "agents", "exclude", "paused", "inbox", "archive", "readonly", "hidden", "rules"]);
+  const allowed = new Set(["preset", "agents", "exclude", "paused", "inbox", "archive", "readonly", "sources", "hidden", "rules"]);
   for (const k of Object.keys(r)) if (!allowed.has(k)) throw new Error(`unknown layout field '${k}'`);
-  for (const k of ["agents", "exclude", "paused", "readonly", "hidden", "rules"]) {
+  for (const k of ["agents", "exclude", "paused", "readonly", "sources", "hidden", "rules"]) {
     if (r[k] !== undefined && !Array.isArray(r[k])) throw new Error(`${k} must be a list of paths`);
   }
   const one = (k: string): string | undefined => {
@@ -148,6 +155,7 @@ export function validateLayout(raw: unknown): Layout {
     exclude: strings(r.exclude, 1000),
     paused: strings(r.paused),
     readonly: strings(r.readonly),
+    sources: strings(r.sources),
     hidden: strings(r.hidden),
     rules: strings(r.rules, 20),
     ...(one("inbox") ? { inbox: one("inbox")! } : {}),
@@ -228,7 +236,8 @@ export function suggestLayout(root: string): Layout {
     let text = "";
     try { text = fp ? readFileSync(join(root, fp), "utf8").slice(0, 2000) : ""; } catch { text = ""; }
     if (/generated/i.test(text) && /(do not|don't) (hand-)?edit/i.test(text)) layout.readonly.push(`${d}/**`);
-    else if (/^(raw|sources?|originals)$/i.test(d) || countFiles(root, d, 1001) > 1000) layout.hidden.push(d);
+    else if (/\bsources?\b/i.test(text) && /(do not|don't|never) (rewrite|edit|change)/i.test(text)) layout.sources.push(`${d}/**`);
+    else if (/^(raw|originals)$/i.test(d) || countFiles(root, d, 1001) > 1000) layout.hidden.push(d);
   }
   for (const e of top) if (!e.dir && /^(AGENTS|CLAUDE)\.md$/i.test(e.name)) layout.rules.push(e.name);
   layout.agents = layout.agents.filter((p) => !layout.hidden.includes(p));
@@ -251,6 +260,7 @@ export function paraLayout(): Layout {
     inbox: "Inbox",
     archive: "Archive",
     readonly: [],
+    sources: [],
     hidden: [],
     rules: [],
   };

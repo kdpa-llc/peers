@@ -9,6 +9,10 @@ import { extname, rootKindOf, visibleName, type RootKind } from "./paths.ts";
 
 export type Roots = Partial<Record<RootKind, string>>;
 export type FileKind = "page" | "image" | "svg" | "pdf" | "text" | "app" | "other";
+export type WalkOptions = {
+  skipDir?: (rel: string) => boolean;
+  onUnreadableDir?: (rel: string, err: unknown) => void;
+};
 
 export type TreeNode = {
   name: string;
@@ -22,7 +26,25 @@ export type TreeNode = {
 };
 
 const ROOT_ORDER: RootKind[] = ["inbox", "projects", "areas", "resources", "archive"];
-const MAX_FILE_BYTES = 20 * 1024 * 1024;
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+/** Maximum number of parent folders for a visible vault file or folder (matches `depth > 12` at 72abe44). */
+export const MAX_TREE_DEPTH = 13;
+
+/**
+ * Whether a vault-relative file path (and optional byte size) matches the inclusion rule of
+ * `Vault.files()`: every segment is a visible name, not `.peers-tmp`, folder depth is at most
+ * `MAX_TREE_DEPTH` (13), and size is at most `MAX_FILE_BYTES` (20 MB).
+ */
+export function isVisibleVaultFile(rel: string, size?: number): boolean {
+  if (!rel || rel.endsWith(".peers-tmp")) return false;
+  const parts = rel.split("/");
+  if (parts.length - 1 > MAX_TREE_DEPTH) return false;
+  for (const part of parts) {
+    if (!part || !visibleName(part)) return false;
+  }
+  if (size !== undefined && size > MAX_FILE_BYTES) return false;
+  return true;
+}
 
 export function kindOf(rel: string): FileKind {
   const ext = extname(rel);
@@ -85,14 +107,17 @@ export class Vault {
   }
 
   /** The whole visible tree. Links, dot entries and oversized files are left out. */
-  tree(): TreeNode {
+  tree(opts?: WalkOptions): TreeNode {
     const roots = this.roots();
     const rootOf = new Map(Object.entries(roots).map(([k, v]) => [v, k as RootKind]));
+    const skipDir = opts?.skipDir;
+    const onUnreadableDir = opts?.onUnreadableDir;
     const walk = (rel: string, depth: number): TreeNode[] => {
       let entries;
       try {
         entries = readdirSync(join(this.root, rel), { withFileTypes: true });
-      } catch {
+      } catch (err) {
+        onUnreadableDir?.(rel, err);
         return [];
       }
       const nodes: TreeNode[] = [];
@@ -100,7 +125,7 @@ export class Vault {
         if (!visibleName(e.name) || e.isSymbolicLink()) continue;
         const path = rel ? `${rel}/${e.name}` : e.name;
         if (e.isDirectory()) {
-          if (depth > 12) continue;
+          if (depth + 1 > MAX_TREE_DEPTH || skipDir?.(path)) continue;
           nodes.push({
             name: e.name, path, type: "dir",
             ...(depth === 0 && rootOf.has(e.name) ? { root: rootOf.get(e.name) } : {}),
@@ -129,13 +154,13 @@ export class Vault {
   }
 
   /** Every visible file path, for scans. */
-  files(): { path: string; size: number; mtime: number }[] {
+  files(opts?: WalkOptions): { path: string; size: number; mtime: number }[] {
     const out: { path: string; size: number; mtime: number }[] = [];
     const visit = (node: TreeNode): void => {
       if (node.type === "file") out.push({ path: node.path, size: node.size ?? 0, mtime: node.mtime ?? 0 });
       for (const c of node.children ?? []) visit(c);
     };
-    visit(this.tree());
+    visit(this.tree(opts));
     return out;
   }
 }

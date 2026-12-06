@@ -8,6 +8,7 @@
  * it to the session that launched Peers.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, platform } from "node:os";
@@ -16,11 +17,20 @@ import { writeJsonAtomic } from "../state.ts";
 
 export type AgentHomes = { claude: string; codex: string };
 
+/** Reduced scope set for browser pairing links minted by Peers (ADR 0010). */
+export const T3_PAIRING_SCOPES = [
+  "orchestration:read",
+  "orchestration:operate",
+  "terminal:read",
+  "terminal:operate",
+] as const;
+
 export type T3RuntimeOptions = {
   baseDir: string;
   vaultRoot: string;
   homes: AgentHomes;
   port?: number;
+  host?: string;
   bin?: string;
   log?: (line: string) => void;
 };
@@ -34,6 +44,12 @@ export function defaultAgentHomes(): AgentHomes {
   return { claude: join(base, "claude"), codex: join(base, "codex") };
 }
 
+/** Where T3 isolates Antigravity's profile and credentials per instance (ADR 0015). */
+export function antigravityProfileDir(baseDir: string): string {
+  const hash = createHash("sha256").update("antigravity").digest("hex");
+  return join(baseDir, "userdata", "providers", "antigravity", hash);
+}
+
 /** The `t3` CLI to run: PEERS_T3_BIN (set in the container image), else `t3` on PATH. */
 export function resolveT3Bin(): string | undefined {
   if (process.env.PEERS_T3_BIN) return process.env.PEERS_T3_BIN;
@@ -45,23 +61,36 @@ export function resolveT3Bin(): string | undefined {
 export function cleanEnv(env: NodeJS.ProcessEnv, extra: Record<string, string>): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(env)) {
-    if (/^(CLAUDE|CLAUDECODE|T3|T3CODE|CODEX|AI_AGENT|ANTHROPIC|OPENAI|MCP_)/.test(k)) continue;
+    if (/^(CLAUDE|CLAUDECODE|T3|T3CODE|CODEX|AI_AGENT|ANTHROPIC|OPENAI|MCP_|GEMINI_|GOOGLE_|AGY_|GCLOUD_|CLOUDSDK_)/.test(k)) continue;
     out[k] = v;
   }
   return { ...out, ...extra };
 }
 
-/** Point T3's two providers at the bots' homes, keeping any other settings. */
+/** Point T3's providers at the bots' homes and enable Antigravity, keeping any other settings. */
 export function writeProviderSettings(baseDir: string, homes: AgentHomes): void {
   const dir = join(baseDir, "userdata");
   mkdirSync(dir, { recursive: true });
   const file = join(dir, "settings.json");
   let settings: Record<string, unknown> = {};
   try { settings = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>; } catch { /* first start */ }
+  const prevInstances = (settings.providerInstances && typeof settings.providerInstances === "object"
+    ? settings.providerInstances
+    : {}) as Record<string, Record<string, unknown>>;
+  const prevAgy = prevInstances.antigravity;
+  const prevAgyConfig = (prevAgy?.config && typeof prevAgy.config === "object"
+    ? prevAgy.config
+    : {}) as Record<string, unknown>;
   settings.providerInstances = {
-    ...(settings.providerInstances as Record<string, unknown> | undefined),
+    ...prevInstances,
     claudeAgent: { driver: "claudeAgent", displayName: "Peers Claude", enabled: true, config: { homePath: homes.claude } },
     codex: { driver: "codex", displayName: "Peers Codex", enabled: true, config: { homePath: homes.codex } },
+    antigravity: {
+      driver: "antigravity",
+      displayName: "Peers Antigravity",
+      enabled: true,
+      config: { authMethod: "oauth-personal", binaryPath: "", ...prevAgyConfig },
+    },
   };
   writeJsonAtomic(file, settings);
 }
@@ -107,7 +136,7 @@ export class T3Runtime {
     writeProviderSettings(this.opts.baseDir, this.opts.homes);
     this.port = this.opts.port ?? await freePort();
     this.child = spawn(this.bin, [
-      "serve", "--base-dir", this.opts.baseDir, "--port", String(this.port), "--host", "127.0.0.1",
+      "serve", "--base-dir", this.opts.baseDir, "--port", String(this.port), "--host", this.opts.host ?? "127.0.0.1",
       "--no-browser", this.opts.vaultRoot,
     ], { cwd: this.opts.vaultRoot, env: this.env(), stdio: ["ignore", "pipe", "pipe"] });
     const keep = (d: Buffer): void => {
@@ -140,6 +169,35 @@ export class T3Runtime {
     if (r.status !== 0 || !value) throw new Error("could not issue a T3 session token");
     this.cachedToken = { value, at: Date.now() };
     return value;
+  }
+
+  /** Mint a short-lived, reduced-scope browser pairing link for the embedded T3 (ADR 0010). */
+  pairingLink(baseUrl: string): string {
+    const args = [
+      "auth", "pairing", "create",
+      "--base-dir", this.opts.baseDir,
+      "--ttl", "5m",
+      "--label", "peers-open",
+      ...T3_PAIRING_SCOPES.flatMap((s) => ["--scope", s]),
+      "--base-url", baseUrl,
+      "--json",
+    ];
+    const r = spawnSync(this.bin, args, { env: this.env(), encoding: "utf8", timeout: 30_000 });
+    if (r.error) throw new Error(`could not mint a T3 pairing link: ${r.error.message}`);
+    if (r.status !== 0) {
+      throw new Error(`could not mint a T3 pairing link: ${(r.stderr || r.stdout || `exit ${r.status}`).trim().slice(0, 300)}`);
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse((r.stdout ?? "").trim());
+    } catch {
+      throw new Error("T3 pairing command returned invalid JSON");
+    }
+    const pairUrl = (parsed as { pairUrl?: unknown })?.pairUrl;
+    if (typeof pairUrl !== "string" || !pairUrl.trim()) {
+      throw new Error("T3 pairing command did not return pairUrl");
+    }
+    return pairUrl.trim();
   }
 
   /** Register a folder as a T3 project. Returns its id. */

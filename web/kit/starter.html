@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="peers-status" content="This space is new.">
+  <title>{{name}}</title>
+  <link rel="stylesheet" href="_peers/kit.css">
+  <script src="_peers/peers.js"></script>
+  <script src="_peers/kit.js"></script>
+</head>
+<body>
+  <main class="pk-space">
+    <div class="pk-eyebrow">Space</div>
+    <h1 class="pk-title">{{name}} overview</h1>
+    <p class="pk-lead">This space is new. {{name}} is building it from its notes.</p>
+
+    <section class="pk-card" data-card="getting-started" data-from="{{front}}">
+      <div class="pk-card-h">
+        <h2>Getting started</h2>
+        <button type="button" class="pk-from">from notes</button>
+      </div>
+      <p>{{name}} is reading {{front}} and its other notes to put together the numbers, lists and questions that matter most.</p>
+    </section>
+  </main>
+</body>
+</html>
