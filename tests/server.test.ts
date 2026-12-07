@@ -957,7 +957,8 @@ test("push routes require session and X-Peers, enforce endpoint/key validation, 
 
     // Valid subscription saves and hides endpoint & keys from GET /api/push
     const keys = mkKeys();
-    const endpoint = "https://fcm.googleapis.com/fcm/send/unique-sub-token-123";
+    const subToken = "unique-sub-token-123";
+    const endpoint = `https://fcm.googleapis.com/fcm/send/${subToken}`;
     const okSub = await call(port, "/api/push/subscription", {
       method: "PUT",
       headers: jsonHeaders,
@@ -965,7 +966,8 @@ test("push routes require session and X-Peers, enforce endpoint/key validation, 
     });
     assert.equal(okSub.status, 200);
     assert.ok(!okSub.body.includes(privRow.value));
-    assert.ok(!okSub.body.includes(endpoint));
+    assert.ok(!okSub.body.includes(subToken));
+    assert.equal("endpoint" in (JSON.parse(okSub.body) as Record<string, unknown>), false);
     assert.ok(!okSub.body.includes(keys.p256dh));
     assert.ok(!okSub.body.includes(keys.auth));
 
@@ -975,7 +977,8 @@ test("push routes require session and X-Peers, enforce endpoint/key validation, 
     assert.equal(afterSubBody.subscribed, true);
     assert.equal(afterSubBody.last_error, undefined);
     assert.ok(!afterSub.body.includes(privRow.value));
-    assert.ok(!afterSub.body.includes(endpoint));
+    assert.ok(!afterSub.body.includes(subToken));
+    assert.equal("endpoint" in afterSubBody, false);
     assert.ok(!afterSub.body.includes(keys.p256dh));
     assert.ok(!afterSub.body.includes(keys.auth));
 

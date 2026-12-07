@@ -285,6 +285,34 @@ function decodeEntities(s: string): string {
   return s.replace(/&(?:amp|quot|#39|lt|gt);/g, (m) => ENTITIES[m] ?? m);
 }
 
+/** Remove `<!-- ... -->` comment spans in one linear pass for static space inspection. */
+function stripHtmlComments(raw: string): string {
+  const out: string[] = [];
+  let pos = 0;
+  while (pos < raw.length) {
+    const start = raw.indexOf("<!--", pos);
+    if (start < 0) { out.push(raw.slice(pos)); break; }
+    out.push(raw.slice(pos, start));
+    const end = raw.indexOf("-->", start + 4);
+    if (end < 0) break;
+    pos = end + 3;
+  }
+  return out.join("");
+}
+
+/** Extract plain text from an HTML heading fragment in one linear pass (never rendered as HTML). */
+function stripHtmlTags(raw: string): string {
+  const out: string[] = [];
+  let inTag = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (ch === "<") { inTag = true; continue; }
+    if (ch === ">" && inTag) { inTag = false; continue; }
+    if (!inTag) out.push(ch);
+  }
+  return out.join("");
+}
+
 function parseAttrs(raw: string): Map<string, string> {
   const attrs = new Map<string, string>();
   ATTR_RE.lastIndex = 0;
@@ -357,7 +385,7 @@ export function checkSpace(
   const builtMs = Date.parse(built_at);
   const rawHtml = readFileSync(abs, "utf8");
   // Ignore HTML comments so commented-out tags never trigger or satisfy checks.
-  const html = rawHtml.replace(/<!--[\s\S]*?-->/g, "");
+  const html = stripHtmlComments(rawHtml);
 
   let hasPeersJs = false;
   let hasKitCss = false;
@@ -424,7 +452,7 @@ export function checkSpace(
       const sliceEnd = i + 1 < cardTags.length ? cardTags[i + 1]!.start : html.length;
       const h2 = H2_RE.exec(html.slice(ct.end, sliceEnd));
       if (h2) {
-        title = decodeEntities(h2[1]!.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ").trim();
+        title = decodeEntities(stripHtmlTags(h2[1]!)).replace(/\s+/g, " ").trim();
       }
     }
     title = title.slice(0, 120);
