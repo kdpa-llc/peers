@@ -190,9 +190,10 @@ export class SignIns {
     try {
       st = await bridge.status();
     } catch (err) {
+      console.error("antigravity status failed:", err);
       const state: NonNullable<SignInState["login"]> = {
         status: "failed",
-        message: err instanceof Error ? err.message : String(err),
+        message: "Could not check Antigravity status",
       };
       this.last.set("antigravity", state);
       this.changed();
@@ -281,11 +282,12 @@ export class SignIns {
       const initial = await bridge.startAuth();
       applyAuthState(initial);
     } catch (err) {
+      console.error("antigravity sign-in failed:", err);
       flow.unsubscribe?.();
       if (this.agyFlow === flow) this.agyFlow = undefined;
       const failed: NonNullable<SignInState["login"]> = {
         status: "failed",
-        message: err instanceof Error ? err.message : String(err),
+        message: "Could not start Google sign-in",
       };
       this.last.set("antigravity", failed);
       this.changed();
@@ -365,9 +367,10 @@ export class SignIns {
           applyInstallState(init);
         },
         (err) => {
+          console.error("antigravity install failed:", err);
           const failed: NonNullable<SignInState["login"]> = {
             status: "failed",
-            message: err instanceof Error ? err.message : String(err),
+            message: "Could not install Antigravity runtime",
           };
           this.last.set("antigravity", failed);
           this.changed();

@@ -46,15 +46,15 @@ function applyProps(el: Element, props: Props | null | undefined): void {
   }
 }
 
-function append(parent: Node, child: Child): void {
+function append(parent: ParentNode, child: Child): void {
   if (child === null || child === undefined || child === false) return;
   if (Array.isArray(child)) { for (const c of child) append(parent, c); return; }
-  // Strings and numbers only ever become text nodes: nothing given here is parsed as markup.
-  if (typeof child === "string" || typeof child === "number") {
-    parent.appendChild(document.createTextNode(String(child)));
+  if (child instanceof Node) {
+    parent.append(child);
     return;
   }
-  parent.appendChild(child);
+  // Strings, numbers, and any other non-node values only ever become text nodes: nothing is parsed as markup.
+  parent.append(document.createTextNode(String(child)));
 }
 
 export function h<K extends keyof HTMLElementTagNameMap>(

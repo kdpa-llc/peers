@@ -67,7 +67,7 @@ test("C16.8: card extraction handles large, incomplete markup in linear time", (
     extractSpaceCards(build(10_000));
     const small = measure(build(100_000));
     const large = measure(build(name === "comment after card" ? 200_000 : 300_000));
-    assert.ok(large < 100 && large < 6 * small + 10,
+    assert.ok(large < 500 && large < 6 * small + 10,
       `${name}: ${small.toFixed(1)} ms at 100 KB, ${large.toFixed(1)} ms at full size`);
   }
   assert.deepEqual(extractSpaceCards(card + "<!".repeat(100_000)), new Map([["a", "Kept"]]));

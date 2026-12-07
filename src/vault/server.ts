@@ -8,7 +8,7 @@
  * so there is no build step.
  */
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,7 @@ import * as nodeModule from "node:module";
 import { AnnotationTextConflict } from "./annotations.ts";
 import { BadRequest, Conflict, Forbidden, HttpError, NotFound, statusFor, type BusEvent, type VaultApp } from "./app.ts";
 import { appCsp, appData, appFile, canRead, type AppReply, type AppSession } from "./apps.ts";
+import { ServerUnavailable } from "./appserver.ts";
 import { validateDef } from "./bots.ts";
 import type { Provider } from "./engine.ts";
 import { checkRead } from "./paths.ts";
@@ -452,7 +453,7 @@ export class VaultServer {
         try {
           model = validateDef({ id: "model-check", name: "x", model: b.model }).model;
         } catch (err) {
-          throw new BadRequest(err instanceof Error ? err.message : String(err));
+          throw new BadRequest(err instanceof Error ? err.message : "invalid model");
         }
       }
       const result = await app.send({
@@ -508,7 +509,7 @@ export class VaultServer {
       try {
         model = validateDef({ id: "model-check", name: "x", model: b.model }).model;
       } catch (err) {
-        throw new BadRequest(err instanceof Error ? err.message : String(err));
+        throw new BadRequest(err instanceof Error ? err.message : "invalid model");
       }
       if (!model) throw new BadRequest("model is required");
       await app.conversations.setModel(thread.id, model);
@@ -560,7 +561,7 @@ export class VaultServer {
       try {
         accepted = await app.signins.submit(provider, String(b.code ?? ""));
       } catch (err) {
-        throw new BadRequest(err instanceof Error ? err.message : String(err));
+        throw new BadRequest(err instanceof Error ? err.message : "could not submit sign-in code");
       }
       if (!accepted) throw new BadRequest("no sign-in is waiting for a code");
       return this.send(res, 200, { ok: true });
@@ -653,7 +654,7 @@ export class VaultServer {
           if (!model?.provider) throw new Error("choose Claude, Codex or Antigravity");
           patch.default_model = model;
         } catch (err) {
-          throw new BadRequest(err instanceof Error ? err.message : String(err));
+          throw new BadRequest(err instanceof Error ? err.message : "invalid default model");
         }
       }
       if ("t3_origin" in b && b.t3_origin !== undefined) {
@@ -663,7 +664,7 @@ export class VaultServer {
           try {
             patch.t3_origin = validateT3Origin(b.t3_origin);
           } catch (err) {
-            throw new BadRequest(err instanceof Error ? err.message : String(err));
+            throw new BadRequest(err instanceof Error ? err.message : "invalid t3_origin");
           }
         } else {
           throw new BadRequest("t3_origin must be an https:// origin, http://127.0.0.1, http://localhost, or null");
@@ -966,7 +967,9 @@ export class VaultServer {
     try {
       port = await this.app.appServers.ensure(session.app);
     } catch (err) {
-      return this.send(res, 503, { error: (err as Error).message });
+      if (err instanceof ServerUnavailable) return this.send(res, 503, { error: err.message });
+      console.error("app server start failed:", err);
+      return this.send(res, 503, { error: "could not start the app's server" });
     }
     const body = method === "GET" || method === "HEAD" ? undefined : await this.raw(req, APP_BODY_LIMIT);
     const headers: Record<string, string | string[]> = {};
@@ -1190,7 +1193,7 @@ export function mintPairingCode(db: import("node:sqlite").DatabaseSync, now: Dat
   }
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code = "";
-  for (const b of randomBytes(6)) code += alphabet[b % alphabet.length];
+  for (let i = 0; i < 6; i++) code += alphabet[randomInt(alphabet.length)];
   const expires = new Date(now.getTime() + PAIR_MINUTES * 60_000);
   db.prepare("INSERT INTO vault_pairing (code_hash, user_id, expires_at) VALUES (?, ?, ?)").run(sha(code), targetUserId, expires.toISOString());
   return code;
