@@ -707,6 +707,12 @@ export class VaultApp {
 
   /** Take a folder's or page's agent away. Its conversations and memory are kept. */
   removeAgent(id: string): Record<string, unknown> {
+    if (this.registry.lost.has(id)) {
+      this.registry.removeLost(id);
+      this.bus.publish("bots.changed", {});
+      this.bus.publish("today.changed", {});
+      return { ok: true };
+    }
     const bot = this.requireBot(id);
     if (bot.kind === "vault") throw new BadRequest("the vault agent cannot be removed");
     const literal = this.layoutValue.agents.includes(bot.path);
@@ -2333,7 +2339,7 @@ export class VaultApp {
           answers: a.answers,
           at: a.at,
         })),
-        replies: threads.filter((t) => t.unread && t.state !== "failed" && !asked.has(t.id))
+        replies: threads.filter((t) => t.unread && t.origin !== "trigger" && t.state !== "failed" && !asked.has(t.id))
           .sort((a, b) => (b.last_run_at ?? "").localeCompare(a.last_run_at ?? ""))
           .slice(0, fullNeeds ? undefined : 10)
           .map((t) => ({ bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title, at: t.last_run_at })),

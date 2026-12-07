@@ -13,9 +13,24 @@ import { describeSchedule, latestSlot, nextSlot } from "./schedules.ts";
 import type { BotRegistry, FileTrigger } from "./bots.ts";
 import type { Conversations } from "./conversations.ts";
 import type { FileChange } from "./files.ts";
+import { SPACE_NOTES_PROMPT, SPACE_WEEKLY_PROMPT } from "./spaces.ts";
 
 const BATCH_MS = 30_000;
 const PER_HOUR = 4;
+
+/** Concise conversation title for a background trigger run. */
+export function triggerThreadTitle(kind: "schedule" | "file_change", prompt: string): string {
+  const clean = prompt.replace(/\s+/g, " ").trim();
+  if (clean === SPACE_WEEKLY_PROMPT) return "Weekly space check";
+  if (clean === SPACE_NOTES_PROMPT) return "Space updated from notes";
+  const prefix = kind === "schedule" ? "Schedule: " : "When files change: ";
+  const maxBody = 72;
+  if (clean.length <= maxBody) return `${prefix}${clean}`;
+  const cut = clean.slice(0, maxBody);
+  const space = cut.lastIndexOf(" ");
+  const body = (space >= 36 ? cut.slice(0, space) : cut).replace(/[.,;:!?-]+$/, "");
+  return `${prefix}${body}…`;
+}
 
 type Row = { bot_id: string; trigger_id: string; pending: string; first_pending_at: string | null; fired: string; last_slot: string | null };
 
@@ -87,7 +102,7 @@ export class Triggers {
         if (row.last_slot >= slot.toISOString()) continue;
         this.db.prepare("UPDATE vault_triggers SET last_slot = ? WHERE bot_id = ? AND trigger_id = ?").run(slot.toISOString(), bot.def.id, s.id);
         if (await this.fire(bot.def.id, s.id, `${s.prompt}\n\n(${describeSchedule(s)}; due ${slot.toISOString()})`,
-          `Schedule: ${s.trigger.prompt}`, { fresh: !!s.trigger.fresh_thread })) started++;
+          triggerThreadTitle("schedule", s.trigger.prompt), { fresh: !!s.trigger.fresh_thread })) started++;
       }
       // File triggers: after the batch window, within the hourly cap.
       for (const t of (bot.def.triggers ?? []).filter((x): x is FileTrigger => x.kind === "file_change" && !!x.enabled)) {
@@ -104,7 +119,7 @@ export class Triggers {
           "UPDATE vault_triggers SET pending = '[]', first_pending_at = NULL, fired = ? WHERE bot_id = ? AND trigger_id = ?",
         ).run(JSON.stringify(fired), bot.def.id, t.id);
         const text = `${t.prompt}\n\nChanged files:\n${paths.map((p) => `- ${p}`).join("\n")}`;
-        if (await this.fire(bot.def.id, t.id, text, `When files change: ${t.prompt}`)) started++;
+        if (await this.fire(bot.def.id, t.id, text, triggerThreadTitle("file_change", t.prompt))) started++;
       }
     }
     // Pending changes for triggers that were turned off are dropped.

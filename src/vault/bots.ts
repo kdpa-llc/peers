@@ -274,6 +274,33 @@ export class BotRegistry {
     return `.peers/agents/${bot.def.id}.memory.md`;
   }
 
+  /** Whether a bot has any recorded conversations in this vault. */
+  private hasThreads(id: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM vault_threads WHERE bot_id = ? LIMIT 1").get(id));
+  }
+
+  /**
+   * True when a definition is purely auto-created defaults with no custom instructions,
+   * triggers, scope, model override, memory file, or conversations.
+   */
+  private isUntouchedDef(d: BotDef): boolean {
+    if ((d.instructions ?? "").trim()) return false;
+    if ((d.triggers ?? []).length > 0) return false;
+    if (d.write_scope && d.write_scope !== "folder") return false;
+    if (d.model) return false;
+    if (existsSync(join(this.agentsDir, `${d.id}.memory.md`))) return false;
+    return !this.hasThreads(d.id);
+  }
+
+  /** Remove a lost agent definition file and clear it from the lost list. */
+  removeLost(id: string): boolean {
+    if (!this.lost.has(id)) return false;
+    rmSync(this.defFile(id), { force: true });
+    this.lost.delete(id);
+    this.db.prepare("UPDATE vault_bots SET retired = 1 WHERE bot_id = ?").run(id);
+    return true;
+  }
+
   /** The folder an id was last bound to, if this vault has seen it. */
   private boundFolder(id: string): string | undefined {
     const row = this.db.prepare("SELECT folder FROM vault_bots WHERE bot_id = ?").get(id) as { folder?: string } | undefined;
@@ -409,7 +436,9 @@ export class BotRegistry {
     };
     place("", "vault");
     for (const h of homes) place(h.path, h.kind);
-    for (const d of unplaced) if (!next.has(d.id)) this.lost.set(d.id, d);
+    for (const d of unplaced) {
+      if (!next.has(d.id) && !this.isUntouchedDef(d)) this.lost.set(d.id, d);
+    }
     this.bots = next;
     const bind = this.db.prepare(
       `INSERT INTO vault_bots (bot_id, folder, retired, def_json) VALUES (?, ?, 0, ?)

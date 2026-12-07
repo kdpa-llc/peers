@@ -6,9 +6,9 @@ import { stripPageExt } from "../lib/agents.ts";
 import { sendToVault, type VaultSendAction, type VaultSendKind } from "../lib/command-bar.ts";
 import { AskFlightTracker } from "../lib/redraw-hold.ts";
 import { ago, clock } from "../lib/time.ts";
-import { answerAsk, botById, fail, go, HAS_TASKS, loadToday, openThread, persist, selectBot, showChat, store, toast, type AskAnswerResult } from "../state.ts";
+import { answerAsk, botById, fail, go, HAS_TASKS, loadState, loadToday, openThread, persist, selectBot, showChat, store, toast, type AskAnswerResult } from "../state.ts";
 import type { BotStatus, TaskView } from "../types.ts";
-import { withButtonLoading } from "./common.ts";
+import { confirmDialog, withButtonLoading } from "./common.ts";
 import { crew } from "./crew.ts";
 import {
   canSendAskChoiceClick, renderOrdinaryHome, renderOrdinaryHomeError, renderOrdinaryHomeSkeleton,
@@ -199,15 +199,33 @@ export function homeAsks(t: any): Ask[] {
       open: () => go({ view: "bot", id: r.bot_id }),
     });
   });
+  const isOwner = store.get().user?.role !== "member";
   (n.lost ?? []).forEach((l: any) => {
     asks.push({
       key: `lost:${l.bot_id}:${l.path}`,
       bot: botById(l.bot_id),
       name: l.bot,
       text: `Lost what it looks after: ${l.path}`,
-      button: "Fix",
+      ...(isOwner
+        ? {
+            button: "Remove",
+            open: async () => {
+              const ok = await confirmDialog(
+                `Remove ${l.bot}?`,
+                `Its page or folder (${l.path}) is no longer there. Removing it clears this notice; past conversations stay in history.`,
+                "Remove",
+                true,
+              );
+              if (!ok) return;
+              try {
+                await api.del(`/api/bots/${encodeURIComponent(l.bot_id)}`);
+                await Promise.all([loadState(), loadToday()]);
+                toast(`Removed ${l.bot}`);
+              } catch (err) { fail(err); }
+            },
+          }
+        : {}),
       pose: "needs",
-      open: () => go({ view: "settings" }),
     });
   });
   (n.spaces ?? []).forEach((sp: any) => {

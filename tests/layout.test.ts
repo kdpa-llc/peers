@@ -1,7 +1,7 @@
 /** Folder agents and layouts (ADR 0005): any folder or page can have an agent; PARA is a preset. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { emptyLayout, frontPage, isFrontPage, matches, suggestLayout, validateLayout } from "../src/vault/layout.ts";
@@ -338,6 +338,41 @@ test("Vault.tree and Vault.files skipDir prunes skipped subtrees early without b
     assert.equal(view.tree.children.some((c) => c.path === "raw"), false);
     assert.deepEqual(fx.app.tasks().tasks.map((t) => t.title), ["Active task"]);
     assert.equal(fx.app.search("hidden needle").length, 1, "unpruned search still reaches hidden files");
+  } finally {
+    await fx.close();
+  }
+});
+
+test("lost agents: untouched archived page-agents stay quiet; customized lost agents can be removed", async () => {
+  const fx = await makeVault({
+    files: {
+      "Projects/Untouched.org": "#+TITLE: Untouched\n",
+      "Projects/Customized.org": "#+TITLE: Customized\n",
+    },
+  });
+  try {
+    fx.app.updateLayout({ ...fx.app.layout, agents: ["Projects/*.org"], paused: ["Archive/**"] });
+    const untouchedId = botFor(fx.app, "Projects/Untouched.org");
+    const customizedId = botFor(fx.app, "Projects/Customized.org");
+    fx.app.updateBot(customizedId, { instructions: "Track milestones carefully." });
+
+    mkdirSync(join(fx.root, "Archive", "Projects"), { recursive: true });
+    renameSync(join(fx.root, "Projects/Untouched.org"), join(fx.root, "Archive/Projects/Untouched.org"));
+    renameSync(join(fx.root, "Projects/Customized.org"), join(fx.root, "Archive/Projects/Customized.org"));
+    fx.app.registry.sync();
+
+    const lost = [...fx.app.registry.lost.keys()];
+    assert.equal(lost.includes(untouchedId), false, "untouched default agent is not reported as lost");
+    assert.equal(lost.includes(customizedId), true, "customized agent is still reported as lost");
+
+    const todayBefore = fx.app.today() as { needs_you: { lost: { bot_id: string }[] } };
+    assert.deepEqual(todayBefore.needs_you.lost.map((x) => x.bot_id), [customizedId]);
+
+    fx.app.removeAgent(customizedId);
+    assert.equal(fx.app.registry.lost.has(customizedId), false);
+    assert.equal(existsSync(join(fx.root, ".peers", "agents", `${customizedId}.json`)), false);
+    const todayAfter = fx.app.today() as { needs_you: { lost: { bot_id: string }[] } };
+    assert.equal(todayAfter.needs_you.lost.length, 0);
   } finally {
     await fx.close();
   }

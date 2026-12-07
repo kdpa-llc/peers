@@ -882,7 +882,7 @@ function buildCandidates(args: {
   }
 
   const replies = activeThreads
-    .filter((t) => t.unread && t.state !== "failed" && !asked.has(t.id))
+    .filter((t) => t.unread && t.origin !== "trigger" && t.state !== "failed" && !asked.has(t.id))
     .sort((a, b) => (b.last_run_at ?? "").localeCompare(a.last_run_at ?? ""));
   for (const t of replies) {
     const bot = args.botName(t.bot_id);
@@ -913,7 +913,7 @@ function countThreadNeeds(threads: readonly ThreadView[], openAsks: readonly Ope
   for (const t of active) {
     if (t.state === "waiting") waiting++;
     if (t.state === "failed" && nowMs - Date.parse(t.updated_at) < day) failures++;
-    if (t.unread && t.state !== "failed" && !asked.has(t.id)) replies++;
+    if (t.unread && t.origin !== "trigger" && t.state !== "failed" && !asked.has(t.id)) replies++;
   }
   return openAsks.length + Math.min(10, replies) + waiting + failures;
 }

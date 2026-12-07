@@ -4,7 +4,7 @@ import { icon } from "../lib/icons.ts";
 import { api } from "../lib/api.ts";
 import { DUO_MODES, duoStatusSummary, type DuoPreference } from "../lib/duo.ts";
 import { ago } from "../lib/time.ts";
-import { fail, loadState, loadTree, openInT3, saveBriefSettings, setDuoPreference, setTheme, store, toast, writeMorningBrief, type State, type Theme } from "../state.ts";
+import { fail, loadState, loadToday, loadTree, openInT3, saveBriefSettings, setDuoPreference, setTheme, store, toast, writeMorningBrief, type State, type Theme } from "../state.ts";
 import type { BriefSettings, BriefStart, Layout, ModelChoice, PushPrefs, PushStatus, UserInfo } from "../types.ts";
 import { confirmDialog, formatEffort, skeletonLines, withButtonLoading } from "./common.ts";
 import { renderVaultUsageCard } from "./runs.ts";
@@ -492,6 +492,7 @@ function buildSettingsContent(s: State): {
     ? h("section", { class: "card", id: "settings-layout" },
         h("h2", { class: "sec" }, "Layout"),
         h("p", { class: "muted" }, "Which folders and pages have their own agent."),
+        lostAgentsView(cleanups),
         layoutView(() => disposed))
     : h("section", { class: "card", id: "settings-layout" },
         h("h2", { class: "sec" }, "Layout"),
@@ -1267,6 +1268,44 @@ const LAYOUT_FIELDS: { key: "agents" | "exclude" | "paused" | "readonly" | "sour
   { key: "rules", label: "Rules every agent follows", placeholder: "AGENTS.md" },
   { key: "exclude", label: "No agent, even if a pattern matches", placeholder: "Projects/Someday" },
 ];
+
+function lostAgentsView(cleanups: (() => void)[]): HTMLElement {
+  const host = h("div", { class: "lost-agents" });
+  const render = (): void => {
+    const lost = ((store.get().today as { needs_you?: { lost?: { bot_id: string; bot: string; path: string }[] } } | null)?.needs_you?.lost ?? []);
+    if (!lost.length) { replace(host); return; }
+    replace(host,
+      h("div", { class: "field", style: { marginBottom: "var(--sp-4)" } },
+        h("label", null, "Missing agents"),
+        h("span", { class: "hint" }, "These customized agents lost their page or folder. Remove them to clear their notice on Home."),
+        ...lost.map((item) =>
+          h("div", { class: "row", style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--sp-3)", padding: "var(--sp-2) 0" } },
+            h("div", { style: { minWidth: "0" } },
+              h("div", { style: { fontWeight: "600" } }, item.bot),
+              h("div", { class: "muted", style: { fontSize: "var(--fs-caption)", overflowWrap: "anywhere" } }, item.path)),
+            h("button", {
+              type: "button",
+              class: "btn danger",
+              onclick: async (e: Event) => {
+                const ok = await confirmDialog(
+                  `Remove ${item.bot}?`,
+                  `Its page or folder (${item.path}) is no longer there. Removing it clears this notice; past conversations stay in history.`,
+                  "Remove",
+                  true,
+                );
+                if (!ok) return;
+                await withButtonLoading(e.currentTarget as HTMLButtonElement, async () => {
+                  await api.del(`/api/bots/${encodeURIComponent(item.bot_id)}`);
+                  await Promise.all([loadState(), loadToday()]);
+                  toast(`Removed ${item.bot}`);
+                }, "Removing…");
+              },
+            }, "Remove")))));
+  };
+  cleanups.push(store.on(["today", "bots"], render));
+  render();
+  return host;
+}
 
 function layoutView(isDisposed: () => boolean): HTMLElement {
   const host = h("div", { class: "layout-edit" }, skeletonLines(["45%", "90%", "75%", "82%"], { compact: true, label: "Loading layout" }));
