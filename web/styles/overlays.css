@@ -106,8 +106,18 @@ body:has(.request-card) iframe { pointer-events: none; }
   white-space: pre;
 }
 .palette.command-bar .cb-input::placeholder { color: var(--muted); }
-.palette.command-bar .cb-field:has(.cb-input[rows="3"]) {
+.palette.command-bar .cb-field:has(.cb-input:not([rows="1"])) {
   height: auto;
+  align-items: flex-start;
+}
+.palette.command-bar .cb-field:has(.cb-input:not([rows="1"])) > .icon {
+  margin-top: 15px;
+}
+.palette.command-bar .cb-field:has(.cb-input:not([rows="1"])) > .cb-send {
+  margin-top: 8px;
+}
+.palette.command-bar .cb-input:not([rows="1"]) {
+  white-space: pre-wrap;
 }
 .palette.command-bar .cb-modes {
   display: flex;

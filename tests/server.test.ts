@@ -831,7 +831,7 @@ test("static assets include ETag + Content-Length, revalidate with 304, serve bo
 
     const sw = await call(port, "/sw.js");
     assert.equal(sw.headers["service-worker-allowed"], "/");
-    assert.match(sw.body, /peers-shell-v42/);
+    assert.match(sw.body, /peers-shell-v43/);
     assert.match(sw.body, /endsWith\("\.ts"\)/);
     assert.match(sw.body, /endsWith\("\.js"\)/);
     assert.doesNotMatch(sw.body, /"\/web\/boot-guard\.js"/);

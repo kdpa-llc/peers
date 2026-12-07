@@ -155,6 +155,11 @@ export function openPalette(initial = "", opts: { mode?: CommandBarMode } = {}):
     "aria-autocomplete": "list",
   });
 
+  const syncInputRows = (): void => {
+    const lines = input.value.split("\n").length;
+    input.rows = lines > 1 ? Math.min(6, Math.max(2, lines)) : 1;
+  };
+
   const results = h("div", { class: "results", id: "command-bar-results", role: "listbox" });
   const searchAlert = h("div", { class: "group", role: "alert" }, SEARCH_NO_ANSWER);
   const modeButtons = new Map<CommandBarMode, HTMLButtonElement>();
@@ -506,7 +511,7 @@ export function openPalette(initial = "", opts: { mode?: CommandBarMode } = {}):
   };
 
   const renderModeChrome = (): void => {
-    input.rows = input.value.includes("\n") ? 3 : 1;
+    syncInputRows();
     if (panel) {
       const isSearch = mode === "search";
       input.setAttribute("aria-expanded", String(isSearch));
@@ -531,6 +536,7 @@ export function openPalette(initial = "", opts: { mode?: CommandBarMode } = {}):
                     onmousedown: (e: MouseEvent) => e.preventDefault(),
                     onclick: () => {
                       input.value = text;
+                      syncInputRows();
                       renderModeChrome();
                       input.focus();
                       input.setSelectionRange(text.length, text.length);
@@ -586,7 +592,7 @@ export function openPalette(initial = "", opts: { mode?: CommandBarMode } = {}):
   };
 
   input.addEventListener("input", () => {
-    input.rows = input.value.includes("\n") ? 3 : 1;
+    syncInputRows();
     if (mode === "search") {
       const q = input.value.trim();
       if (q !== textResultsQuery) {
@@ -648,7 +654,7 @@ export function openPalette(initial = "", opts: { mode?: CommandBarMode } = {}):
         const it = active >= 0 ? items[active] : undefined;
         if (it) activateItem(it);
       }
-    } else if (e.key === "Enter") {
+    } else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       sendVaultFromBar(mode, input.value, mode);
     }
@@ -660,6 +666,7 @@ export function openPalette(initial = "", opts: { mode?: CommandBarMode } = {}):
     pendingEnter = false;
     const joined = input.value ? `${input.value}\n\n${text}` : text;
     input.value = joined;
+    syncInputRows();
     if (allowModes && mode !== resolved) {
       setMode(resolved);
     } else if (mode === "search") {
@@ -680,6 +687,7 @@ export function openPalette(initial = "", opts: { mode?: CommandBarMode } = {}):
   };
 
   document.body.append(scrim, box);
+  syncInputRows();
   store.set({ layoutTick: store.get().layoutTick + 1 });
   if (mode === "search") {
     buildSearch();

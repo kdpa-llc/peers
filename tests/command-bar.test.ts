@@ -84,8 +84,8 @@ test("command bar modes, placeholders, starters and key hints match C10.2–C10.
   assert.equal(commandFieldLabel(false), "Search");
 
   assert.deepEqual(modeKeyHints("search", true), ["↑↓ move", "↵ open", "tab mode", "esc close"]);
-  assert.deepEqual(modeKeyHints("ask", true), ["↵ send", "tab mode", "esc close"]);
-  assert.deepEqual(modeKeyHints("capture", true), ["↵ send", "tab mode", "esc close"]);
+  assert.deepEqual(modeKeyHints("ask", true), ["↵ send", "⇧↵ new line", "tab mode", "esc close"]);
+  assert.deepEqual(modeKeyHints("capture", true), ["↵ send", "⇧↵ new line", "tab mode", "esc close"]);
   assert.deepEqual(modeKeyHints("search", false), ["↑↓ move", "↵ open", "esc close"]);
 });
 

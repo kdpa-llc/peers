@@ -50,7 +50,7 @@ export function commandFieldLabel(hasVault: boolean): string {
 export function modeKeyHints(mode: CommandBarMode, hasVault: boolean): string[] {
   if (!hasVault) return ["↑↓ move", "↵ open", "esc close"];
   if (mode === "search") return ["↑↓ move", "↵ open", "tab mode", "esc close"];
-  return ["↵ send", "tab mode", "esc close"];
+  return ["↵ send", "⇧↵ new line", "tab mode", "esc close"];
 }
 
 /**

@@ -230,6 +230,17 @@ async function checkCommandBar(page, origin) {
   assert.equal(await page.locator("#app.panel-peek").count(), 0, "a command bar owns the sidebar shortcuts");
   await pressed(page, "Tab");
   assert.equal(await active(), null, "no option is active in Ask Vault");
+  await pressed(page, "Tab");
+  assert.equal(await bar.locator(".cb-modes button[data-mode='capture']").getAttribute("aria-pressed"), "true");
+  await input.type("- First task");
+  await pressed(page, "Shift+Enter");
+  await input.type("- Second task");
+  assert.equal(await bar.isVisible(), true, "Shift+Enter inserts a newline instead of submitting");
+  assert.equal(await input.inputValue(), "- First task\n- Second task");
+  assert.equal(await input.getAttribute("rows"), "2", "multiline capture grows textarea rows");
+  await input.fill("");
+  await pressed(page, "Shift+Tab");
+  assert.equal(await bar.locator(".cb-modes button[data-mode='ask']").getAttribute("aria-pressed"), "true");
 
   let finish;
   const wait = new Promise((resolve) => { finish = resolve; });
