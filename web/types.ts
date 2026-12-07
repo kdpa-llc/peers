@@ -458,6 +458,8 @@ export type TaskView = {
   tags?: string[];
   deadline?: string;
   scheduled?: string;
+  repeater?: string;
+  level?: number;
   date?: string;
   bot_id: string;
   bot: string;

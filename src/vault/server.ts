@@ -24,6 +24,7 @@ import { PushUnavailableError } from "./push.ts";
 import { isValidTimeHHMM } from "./schedules.ts";
 import { SEARCH_MAX_QUERY_CHARS } from "./search.ts";
 import { DEFAULT_BRIEF_SETTINGS, getUser, primaryOwnerId, validateT3Origin, type UserRole, type VaultUser } from "./state.ts";
+import { TaskConfirmNeededError, type TaskActionKind } from "./task-actions.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Repository (or installed package) root: src/vault/ → ../../ */
@@ -623,6 +624,54 @@ export class VaultServer {
       return this.send(res, 200, { status });
     }
     if (method === "GET" && p === "/api/tasks") return this.send(res, 200, app.tasks());
+    if (method === "POST" && p === "/api/tasks/action") {
+      const b = await this.json(ctx.req);
+      const action = parseTaskAction(b.action);
+      const line = typeof b.line === "number" && Number.isInteger(b.line) && b.line > 0 ? b.line : NaN;
+      if (!Number.isFinite(line)) throw new BadRequest("line must be a positive integer");
+      if (typeof b.title !== "string") throw new BadRequest("title is required");
+      if (typeof b.path !== "string" || !b.path.trim()) throw new BadRequest("path is required");
+      const date = b.date === undefined ? undefined : (b.date === null ? null : (typeof b.date === "string" ? b.date : (() => { throw new BadRequest("date must be YYYY-MM-DD or null"); })()));
+      const todo = b.todo === undefined ? undefined : (typeof b.todo === "string" ? b.todo : (() => { throw new BadRequest("todo must be a string"); })());
+      try {
+        return this.send(res, 200, app.actOnTask({
+          path: b.path,
+          line,
+          title: b.title,
+          action,
+          ...(date !== undefined ? { date } : {}),
+          ...(todo !== undefined ? { todo } : {}),
+          ...(b.force === true ? { force: true } : {}),
+        }, user));
+      } catch (err) {
+        if (err instanceof TaskConfirmNeededError) {
+          return this.send(res, 409, { error: err.message, needs_confirm: true, detail: err.detail });
+        }
+        throw err;
+      }
+    }
+    if (method === "POST" && p === "/api/tasks/batch") {
+      const b = await this.json(ctx.req);
+      const action = parseTaskAction(b.action);
+      if (!Array.isArray(b.items)) throw new BadRequest("items must be an array");
+      const items = b.items.map((raw: unknown) => {
+        if (!raw || typeof raw !== "object") throw new BadRequest("each item must be an object");
+        const r = raw as Record<string, unknown>;
+        if (typeof r.path !== "string" || !r.path.trim()) throw new BadRequest("each item needs path");
+        if (typeof r.line !== "number" || !Number.isInteger(r.line) || r.line <= 0) throw new BadRequest("each item needs a positive integer line");
+        if (typeof r.title !== "string") throw new BadRequest("each item needs title");
+        return { path: r.path, line: r.line, title: r.title };
+      });
+      const date = b.date === undefined ? undefined : (b.date === null ? null : (typeof b.date === "string" ? b.date : (() => { throw new BadRequest("date must be YYYY-MM-DD or null"); })()));
+      const todo = b.todo === undefined ? undefined : (typeof b.todo === "string" ? b.todo : (() => { throw new BadRequest("todo must be a string"); })());
+      return this.send(res, 200, app.actOnTasksBatch({
+        action,
+        ...(date !== undefined ? { date } : {}),
+        ...(todo !== undefined ? { todo } : {}),
+        ...(b.force === true ? { force: true } : {}),
+        items,
+      }, user));
+    }
     if (method === "GET" && p === "/api/trail") {
       const rawFrom = q("from");
       const from = rawFrom ? rawFrom.split(";").map((s) => s.trim()).filter(Boolean) : [];
@@ -1197,6 +1246,11 @@ export function mintPairingCode(db: import("node:sqlite").DatabaseSync, now: Dat
   const expires = new Date(now.getTime() + PAIR_MINUTES * 60_000);
   db.prepare("INSERT INTO vault_pairing (code_hash, user_id, expires_at) VALUES (?, ?, ?)").run(sha(code), targetUserId, expires.toISOString());
   return code;
+}
+
+function parseTaskAction(raw: unknown): TaskActionKind {
+  if (raw === "done" || raw === "delete" || raw === "postpone" || raw === "state") return raw;
+  throw new BadRequest("action must be done, delete, postpone, or state");
 }
 
 function within(base: string, rel: string): string | undefined {

@@ -821,7 +821,11 @@ export function mountPage(pane: HTMLElement): void {
       const nextToday = renderToday(prevHome);
       if (nextToday !== prevHome) replace(scroll, nextToday);
     }
-    else if (s.route.view === "tasks") replace(scroll, renderTasks());
+    else if (s.route.view === "tasks") {
+      const prevTasks = scroll.querySelector<HTMLElement>(":scope > .tasks-view");
+      const nextTasks = renderTasks(prevTasks);
+      if (nextTasks !== prevTasks) replace(scroll, nextTasks);
+    }
     else if (s.route.view === "settings") replace(scroll, renderSettings());
     else if (inNeeds) replace(scroll, needs);
     else if (s.route.view === "bot") replace(scroll, renderBotSettings(s.route.id));

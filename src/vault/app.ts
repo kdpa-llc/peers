@@ -33,6 +33,7 @@ import { SignIns } from "./signin.ts";
 import { checkSpace, createSpace, findSpace, homeOf, SPACE_NOTES_PROMPT, SPACE_WEEKLY_PROMPT, SpaceError, spaceHash, SpaceVersions, watchableFromPath, type SpaceCheck, type SpaceVersionInfo } from "./spaces.ts";
 import { CitationIndex, fallbackTitle, type SourceCitation, type SourceRow, type TrailNote } from "./citations.ts";
 import { dateAfterDays, MAX_TASKS, nextActions, TaskIndex, type TaskView } from "./tasks.ts";
+import { applyTaskAction, TaskConfirmNeededError, type TaskActionInput, type TaskActionKind } from "./task-actions.ts";
 import { validTimeZone, zonedTime } from "./schedules.ts";
 import { defaultAgentHomes, type AgentHomes } from "./t3/runtime.ts";
 import { Triggers } from "./triggers.ts";
@@ -1707,6 +1708,7 @@ export class VaultApp {
       change = this.files.touch(path, { forceNewVersion: true });
     });
     if (change) this.onFileChange(change);
+    this.taskIndex.invalidate(path);
     this.files.markSeen(path, data, viewerId);
     this.bus.publish("seen.changed", { path }, { userId: viewerId });
     this.bus.publish("today.changed", {}, { userId: viewerId });
@@ -2051,6 +2053,224 @@ export class VaultApp {
     const { tasks: all, filesTruncated } = this.taskIndex.openWithMeta();
     const truncated = all.length > MAX_TASKS;
     return { tasks: truncated ? all.slice(0, MAX_TASKS) : all, total: all.length, truncated: truncated || filesTruncated };
+  }
+
+  /** Edit one Markdown or Org task in place as a user change with PageHistory undo support. */
+  actOnTask(
+    req: { path: string; line: number; title: string; action: TaskActionKind; date?: string | null; todo?: string; force?: boolean },
+    actor?: VaultUser,
+  ): {
+    ok: true;
+    path: string;
+    hash: string;
+    changed: boolean;
+    previous_version?: number;
+    repeated?: boolean;
+    next_date?: string;
+    tasks: { tasks: TaskView[]; total: number; truncated: boolean };
+  } {
+    const path = this.checkTaskWritablePath(req.path);
+    const abs = join(this.root, path);
+    const preChange = this.files.touch(path, { forceNewVersion: true });
+    if (preChange) this.onFileChange(preChange);
+
+    let mode: number;
+    let diskData: Buffer;
+    try {
+      mode = lstatSync(abs).mode & 0o777;
+      diskData = readFileSync(abs);
+    } catch {
+      throw new NotFound(`no file ${path}`);
+    }
+    const beforeHash = sha256(diskData);
+    const previousVersion = this.history.findByHash(path, beforeHash);
+
+    const input: TaskActionInput = {
+      action: req.action,
+      line: req.line,
+      title: req.title,
+      ...(req.date !== undefined ? { date: req.date } : {}),
+      ...(req.todo !== undefined ? { todo: req.todo } : {}),
+      ...(req.force ? { force: true } : {}),
+    };
+    const res = applyTaskAction(diskData.toString("utf8"), path, input, { now: this.clock.now(), tz: this.settings.tz });
+    if (!res.ok) {
+      if (res.reason === "needs_confirm") throw new TaskConfirmNeededError(res.message, res.detail);
+      if (res.reason === "not_found" || res.reason === "ambiguous") throw new Conflict(res.message);
+      throw new BadRequest(res.message);
+    }
+    if (!res.changed) {
+      return {
+        ok: true,
+        path,
+        hash: beforeHash,
+        changed: false,
+        ...(previousVersion !== undefined ? { previous_version: previousVersion } : {}),
+        ...(res.repeated ? { repeated: true } : {}),
+        ...(res.nextDate ? { next_date: res.nextDate } : {}),
+        tasks: this.tasks(),
+      };
+    }
+
+    const outData = Buffer.from(res.text, "utf8");
+    const newHash = this.writeUserFileAtomic(path, abs, mode, outData, actor);
+    return {
+      ok: true,
+      path,
+      hash: newHash,
+      changed: true,
+      ...(previousVersion !== undefined ? { previous_version: previousVersion } : {}),
+      ...(res.repeated ? { repeated: true } : {}),
+      ...(res.nextDate ? { next_date: res.nextDate } : {}),
+      tasks: this.tasks(),
+    };
+  }
+
+  /** Apply one quick action across many tasks in a single atomic write per touched file. */
+  actOnTasksBatch(
+    req: {
+      action: TaskActionKind;
+      date?: string | null;
+      todo?: string;
+      force?: boolean;
+      items: { path: string; line: number; title: string }[];
+    },
+    actor?: VaultUser,
+  ): {
+    ok: true;
+    applied: number;
+    repeated: number;
+    needs_confirm: { path: string; line: number; title: string; message: string; detail: string }[];
+    failed: { path: string; line: number; title: string; error: string }[];
+    undo: { path: string; n: number; hash: string }[];
+    tasks: { tasks: TaskView[]; total: number; truncated: boolean };
+  } {
+    if (!Array.isArray(req.items) || req.items.length === 0) {
+      throw new BadRequest("at least one task is required");
+    }
+    if (req.items.length > 200) {
+      throw new BadRequest("at most 200 tasks can be updated at once");
+    }
+
+    const byPath = new Map<string, { path: string; line: number; title: string }[]>();
+    const failed: { path: string; line: number; title: string; error: string }[] = [];
+    const needsConfirm: { path: string; line: number; title: string; message: string; detail: string }[] = [];
+    const undo: { path: string; n: number; hash: string }[] = [];
+    let applied = 0;
+    let repeated = 0;
+
+    for (const raw of req.items) {
+      let safePath: string;
+      try {
+        safePath = this.checkTaskWritablePath(raw.path);
+      } catch (err) {
+        const msg = err instanceof HttpError || err instanceof PolicyError
+          ? (err instanceof Conflict ? "This page is read-only." : err instanceof Forbidden ? "This page is hidden." : err instanceof NotFound ? "Page not found." : "Invalid task path.")
+          : "Invalid task path.";
+        failed.push({ path: String(raw.path ?? ""), line: raw.line, title: raw.title, error: msg });
+        continue;
+      }
+      const list = byPath.get(safePath) ?? [];
+      list.push({ path: safePath, line: raw.line, title: raw.title });
+      byPath.set(safePath, list);
+    }
+
+    const opts = { now: this.clock.now(), tz: this.settings.tz };
+    for (const [path, fileItems] of byPath) {
+      // Edit bottom-to-top within each file so deleting/inserting lines preserves earlier line numbers.
+      const ordered = [...fileItems].sort((a, b) => b.line - a.line);
+      const abs = join(this.root, path);
+      const preChange = this.files.touch(path, { forceNewVersion: true });
+      if (preChange) this.onFileChange(preChange);
+
+      let mode: number;
+      let diskData: Buffer;
+      try {
+        mode = lstatSync(abs).mode & 0o777;
+        diskData = readFileSync(abs);
+      } catch {
+        for (const it of ordered) failed.push({ ...it, error: `no file ${path}` });
+        continue;
+      }
+      const beforeHash = sha256(diskData);
+      const previousVersion = this.history.findByHash(path, beforeHash);
+
+      let currentText = diskData.toString("utf8");
+      let fileChanged = false;
+      for (const it of ordered) {
+        const res = applyTaskAction(
+          currentText,
+          path,
+          {
+            action: req.action,
+            line: it.line,
+            title: it.title,
+            ...(req.date !== undefined ? { date: req.date } : {}),
+            ...(req.todo !== undefined ? { todo: req.todo } : {}),
+            ...(req.force ? { force: true } : {}),
+          },
+          opts,
+        );
+        if (!res.ok) {
+          if (res.reason === "needs_confirm") {
+            needsConfirm.push({ ...it, message: res.message, detail: res.detail ?? res.message });
+          } else {
+            failed.push({ ...it, error: res.message });
+          }
+          continue;
+        }
+        applied++;
+        if (res.repeated) repeated++;
+        if (res.changed) {
+          currentText = res.text;
+          fileChanged = true;
+        }
+      }
+
+      if (fileChanged) {
+        const outData = Buffer.from(currentText, "utf8");
+        const newHash = this.writeUserFileAtomic(path, abs, mode, outData, actor);
+        if (previousVersion !== undefined) undo.push({ path, n: previousVersion, hash: newHash });
+      }
+    }
+
+    return { ok: true, applied, repeated, needs_confirm: needsConfirm, failed, undo, tasks: this.tasks() };
+  }
+
+  private checkTaskWritablePath(rel: string): string {
+    const path = this.checkFileHistoryPath(rel);
+    if (!PAGE_EXT.test(path)) throw new BadRequest("tasks can only be edited in Markdown or Org pages");
+    if (within(path, this.layoutValue.readonly)) throw new Conflict("This page is read-only.");
+    if (within(path, this.layoutValue.hidden)) throw new Forbidden("This page is hidden.");
+    const abs = join(this.root, path);
+    let st;
+    try { st = lstatSync(abs); } catch { st = undefined; }
+    if (!st || !st.isFile()) throw new NotFound(`no file ${path}`);
+    return path;
+  }
+
+  private writeUserFileAtomic(path: string, abs: string, mode: number, data: Buffer, actor?: VaultUser): string {
+    const tag = this.actorTag(actor);
+    const viewerId = actor?.id ?? this.primaryOwnerId;
+    const tmp = `${abs}.${randomBytes(4).toString("hex")}.peers-tmp`;
+    let change: FileChange | undefined;
+    this.asActor(tag, () => {
+      try {
+        writeFileSync(tmp, data, { mode });
+        chmodSync(tmp, mode);
+        renameSync(tmp, abs);
+      } catch (err) {
+        try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+        throw err;
+      }
+      change = this.files.touch(path, { forceNewVersion: true });
+    });
+    this.taskIndex.invalidate(path);
+    if (change) this.onFileChange(change);
+    this.files.markSeen(path, data, viewerId);
+    this.bus.publish("seen.changed", { path }, { userId: viewerId });
+    this.bus.publish("today.changed", {});
+    return sha256(data);
   }
 
   /** Sources an agent's notes cite, plus sources inside its home, newest first (SPACES.md P2, P3). */

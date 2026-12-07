@@ -34,3 +34,60 @@ export function dueLabel(date: string | undefined, now: Date): DueLabel | null {
   const today = `${String(now.getFullYear()).padStart(4, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   return { text, overdue: date < today };
 }
+
+export type PostponePreset = { id: string; label: string; date: string; hint: string };
+
+function localIso(d: Date): string {
+  return `${String(d.getFullYear()).padStart(4, "0")}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function shortDateHint(d: Date, nowYear: number): string {
+  const base = `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+  return d.getFullYear() === nowYear ? base : `${base} ${d.getFullYear()}`;
+}
+
+/** Quick postpone date presets relative to `now` in local calendar time. */
+export function postponePresets(now: Date): PostponePreset[] {
+  const year = now.getFullYear();
+  const addDays = (days: number): Date => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+  const tomorrow = addDays(1);
+  const inThree = addDays(3);
+  const dow = now.getDay();
+  const daysToNextMon = dow === 0 ? 1 : 8 - dow;
+  const nextMon = addDays(daysToNextMon);
+  const nextWeek = addDays(7);
+  const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  const presets: PostponePreset[] = [
+    { id: "tomorrow", label: "Tomorrow", date: localIso(tomorrow), hint: shortDateHint(tomorrow, year) },
+    { id: "3d", label: "In 3 days", date: localIso(inThree), hint: shortDateHint(inThree, year) },
+  ];
+  if (localIso(nextMon) !== localIso(tomorrow) && localIso(nextMon) !== localIso(inThree)) {
+    presets.push({ id: "next-mon", label: "Next Monday", date: localIso(nextMon), hint: shortDateHint(nextMon, year) });
+  }
+  if (localIso(nextWeek) !== localIso(nextMon)) {
+    presets.push({ id: "next-week", label: "Next week", date: localIso(nextWeek), hint: shortDateHint(nextWeek, year) });
+  }
+  presets.push({ id: "next-month", label: "Next month", date: localIso(nextMonth), hint: shortDateHint(nextMonth, year) });
+  return presets;
+}
+
+/** Stable key identifying a task across renders. */
+export function taskKey(task: { path: string; line: number; title: string }): string {
+  return JSON.stringify([task.path, task.line, task.title]);
+}
+
+/** Case-insensitive multi-term search across a task's title, agent, path, keyword, and tags. */
+export function matchesTaskQuery(
+  task: { title: string; bot: string; path: string; todo?: string; tags?: string[] },
+  rawQuery: string,
+): boolean {
+  const terms = rawQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return true;
+  const hay = `${task.title} ${task.bot} ${task.path} ${task.todo ?? ""} ${(task.tags ?? []).join(" ")}`.toLowerCase();
+  return terms.every((term) => hay.includes(term));
+}
+
+/** True when a task is an Org heading (supports dates and TODO keywords). */
+export function isOrgHeadingTask(task: { level?: number; todo?: string; path: string }): boolean {
+  return /\.org$/i.test(task.path) && (typeof task.level === "number" || Boolean(task.todo));
+}

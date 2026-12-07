@@ -2,10 +2,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { request } from "node:http";
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pageTasks, parsePage } from "../src/vault/apps.ts";
 import { VaultServer } from "../src/vault/server.ts";
+import { advanceOrgRepeater, applyTaskAction } from "../src/vault/task-actions.ts";
 import { MAX_TASK_FILES, MAX_TASKS, TaskIndex, type TaskView } from "../src/vault/tasks.ts";
 import { BASE_FILES, botFor, makeVault } from "./helpers.ts";
 
@@ -314,6 +315,202 @@ test("tasks: GET /api/tasks caps at 500 with total and truncated, and requires a
     const todayBody = JSON.parse(todayRes.body) as { next_actions: TaskView[]; tasks_open: number };
     assert.equal(todayBody.tasks_open, 602);
     assert.deepEqual(todayBody.next_actions, []);
+  } finally {
+    await server.close();
+    await fx.close();
+  }
+});
+
+test("task-actions: marks Org headings and Markdown checkboxes done, handles CLOSED and repeaters", () => {
+  const now = new Date("2026-12-07T18:30:00.000Z");
+
+  // Org heading without planning gets DONE + CLOSED line.
+  const orgSrc = [
+    "#+TITLE: Errands",
+    "* NEXT [#A] Call plumber :home:",
+    "Check leak under sink.",
+    "* TODO Weekly review",
+    "SCHEDULED: <2026-12-01 Tue +1w>",
+    "- [ ] Buy tape",
+  ].join("\n") + "\n";
+
+  const donePlumber = applyTaskAction(orgSrc, "Projects/Errands.org", { action: "done", line: 2, title: "Call plumber" }, { now, tz: "UTC" });
+  assert.equal(donePlumber.ok, true);
+  if (donePlumber.ok) {
+    assert.match(donePlumber.text, /\* DONE \[#A\] Call plumber :home:\nCLOSED: \[2026-12-07 Mon 18:30\]\nCheck leak under sink\./);
+  }
+
+  // Org heading with repeater advances date instead of closing.
+  const repeat = applyTaskAction(orgSrc, "Projects/Errands.org", { action: "done", line: 4, title: "Weekly review" }, { now, tz: "UTC" });
+  assert.equal(repeat.ok, true);
+  if (repeat.ok) {
+    assert.equal(repeat.repeated, true);
+    assert.equal(repeat.nextDate, "2026-12-08");
+    assert.match(repeat.text, /\* TODO Weekly review\nSCHEDULED: <2026-12-08 Tue \+1w>/);
+  }
+
+  // Org checkbox flips to [X]; Markdown checkbox flips to [x].
+  const orgBox = applyTaskAction(orgSrc, "Projects/Errands.org", { action: "done", line: 6, title: "Buy tape" }, { now, tz: "UTC" });
+  assert.equal(orgBox.ok, true);
+  if (orgBox.ok) assert.match(orgBox.text, /- \[X\] Buy tape/);
+
+  const mdSrc = "# Plan\n- [ ] Ship build\n- [ ] Write notes\n";
+  const mdBox = applyTaskAction(mdSrc, "Projects/Plan.md", { action: "done", line: 2, title: "Ship build" }, { now, tz: "UTC" });
+  assert.equal(mdBox.ok, true);
+  if (mdBox.ok) assert.equal(mdBox.text, "# Plan\n- [x] Ship build\n- [ ] Write notes\n");
+
+  // Repeater kinds: +, ++, .+
+  assert.equal(advanceOrgRepeater("2026-11-01", "++1w", "2026-12-07"), "2026-12-13");
+  assert.equal(advanceOrgRepeater("2026-11-01", ".+3d", "2026-12-07"), "2026-12-10");
+});
+
+test("task-actions: postpones, clears dates, changes status, and guards subtree deletes", () => {
+  const orgSrc = [
+    "#+TITLE: Work",
+    "* TODO File taxes",
+    "DEADLINE: <2026-12-05 Sat 17:00 -2d>",
+    "* TODO Simple task",
+    "* TODO Big project",
+    "Line 1",
+    "Line 2",
+    "Line 3",
+    "** TODO Subtask",
+  ].join("\n") + "\n";
+
+  // Postpone updates DEADLINE while keeping time and warning.
+  const p1 = applyTaskAction(orgSrc, "Work.org", { action: "postpone", line: 2, title: "File taxes", date: "2026-12-14" });
+  assert.equal(p1.ok, true);
+  if (p1.ok) assert.match(p1.text, /DEADLINE: <2026-12-14 Mon 17:00 -2d>/);
+
+  // Postpone on undated heading inserts SCHEDULED.
+  const p2 = applyTaskAction(orgSrc, "Work.org", { action: "postpone", line: 4, title: "Simple task", date: "2026-12-10" });
+  assert.equal(p2.ok, true);
+  if (p2.ok) assert.match(p2.text, /\* TODO Simple task\nSCHEDULED: <2026-12-10 Thu>/);
+
+  // Clear date removes the planning line cleanly.
+  const cleared = applyTaskAction(orgSrc, "Work.org", { action: "postpone", line: 2, title: "File taxes", date: null });
+  assert.equal(cleared.ok, true);
+  if (cleared.ok) assert.ok(!cleared.text.includes("DEADLINE:"));
+
+  // Change status updates keyword.
+  const state = applyTaskAction(orgSrc, "Work.org", { action: "state", line: 4, title: "Simple task", todo: "NEXT" });
+  assert.equal(state.ok, true);
+  if (state.ok) assert.match(state.text, /\* NEXT Simple task/);
+
+  // Delete simple leaf task succeeds without force.
+  const delSimple = applyTaskAction(orgSrc, "Work.org", { action: "delete", line: 4, title: "Simple task" });
+  assert.equal(delSimple.ok, true);
+  if (delSimple.ok) assert.ok(!delSimple.text.includes("Simple task"));
+
+  // Delete heading with notes + subheading asks confirmation unless force: true.
+  const delBlocked = applyTaskAction(orgSrc, "Work.org", { action: "delete", line: 5, title: "Big project" });
+  assert.equal(delBlocked.ok, false);
+  if (!delBlocked.ok) assert.equal(delBlocked.reason, "needs_confirm");
+
+  const delForced = applyTaskAction(orgSrc, "Work.org", { action: "delete", line: 5, title: "Big project", force: true });
+  assert.equal(delForced.ok, true);
+  if (delForced.ok) {
+    assert.ok(!delForced.text.includes("Big project"));
+    assert.ok(!delForced.text.includes("Subtask"));
+  }
+});
+
+test("tasks: POST /api/tasks/action and /api/tasks/batch update pages, support undo, and enforce policy", async () => {
+  const fx = await makeVault({
+    start: "2026-12-07T18:00:00.000Z",
+    files: {
+      "Projects/Alpha/Work.org": [
+        "#+TITLE: Work",
+        "* TODO First item",
+        "DEADLINE: <2026-12-06 Sun>",
+        "* TODO Second item",
+        "* TODO Third item",
+        "Note 1",
+        "Note 2",
+        "Note 3",
+      ].join("\n") + "\n",
+      "Projects/Alpha/Plan.md": "# Plan\n- [ ] Write docs\n- [ ] Ship release\n",
+      "Readonly/Locked.org": "#+TITLE: Locked\n* TODO Do not edit\n",
+    },
+  });
+  fx.app.updateLayout({ ...fx.app.layout, readonly: ["Readonly/**"] });
+  const server = new VaultServer(fx.app, { port: 0 });
+  const port = await server.listen();
+  try {
+    // Requires session + X-Peers CSRF header.
+    assert.equal((await call(port, "/api/tasks/action", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-peers": "1" },
+      body: JSON.stringify({ path: "Projects/Alpha/Plan.md", line: 2, title: "Write docs", action: "done" }),
+    })).status, 401);
+
+    const code = server.createPairingCode();
+    const pair = await call(port, "/api/pair", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-peers": "1" },
+      body: JSON.stringify({ code, name: "test" }),
+    });
+    const cookie = String(pair.headers["set-cookie"]).split(";")[0]!;
+    const jsonHeaders = { "content-type": "application/json", "x-peers": "1", cookie };
+
+    // Readonly path rejected with 409.
+    const ro = await call(port, "/api/tasks/action", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ path: "Readonly/Locked.org", line: 2, title: "Do not edit", action: "done" }),
+    });
+    assert.equal(ro.status, 409);
+
+    // Postpone single Org task and verify fresh tasks list returned immediately.
+    const postp = await call(port, "/api/tasks/action", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ path: "Projects/Alpha/Work.org", line: 2, title: "First item", action: "postpone", date: "2026-12-14" }),
+    });
+    assert.equal(postp.status, 200);
+    const postpBody = JSON.parse(postp.body) as { previous_version: number; hash: string; tasks: { tasks: TaskView[] } };
+    assert.equal(postpBody.tasks.tasks.find((t) => t.title === "First item")?.date, "2026-12-14");
+    assert.ok(Number.isInteger(postpBody.previous_version));
+
+    // Undo via POST /api/file/restore brings back original deadline.
+    const undo = await call(port, "/api/file/restore", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ path: "Projects/Alpha/Work.org", n: postpBody.previous_version, expect_hash: postpBody.hash }),
+    });
+    assert.equal(undo.status, 200);
+    assert.equal(fx.app.tasks().tasks.find((t) => t.title === "First item")?.date, "2026-12-06");
+
+    // Delete with >2 body lines returns 409 needs_confirm.
+    const needConf = await call(port, "/api/tasks/action", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ path: "Projects/Alpha/Work.org", line: 5, title: "Third item", action: "delete" }),
+    });
+    assert.equal(needConf.status, 409);
+    assert.equal(JSON.parse(needConf.body).needs_confirm, true);
+
+    // Batch mark done across multiple files + undo in one pass.
+    const batch = await call(port, "/api/tasks/batch", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        action: "done",
+        items: [
+          { path: "Projects/Alpha/Work.org", line: 2, title: "First item" },
+          { path: "Projects/Alpha/Work.org", line: 4, title: "Second item" },
+          { path: "Projects/Alpha/Plan.md", line: 2, title: "Write docs" },
+        ],
+      }),
+    });
+    assert.equal(batch.status, 200);
+    const batchBody = JSON.parse(batch.body) as { applied: number; undo: { path: string; n: number; hash: string }[]; tasks: { tasks: TaskView[] } };
+    assert.equal(batchBody.applied, 3);
+    assert.equal(batchBody.undo.length, 2, "one undo snapshot per touched file");
+    assert.equal(batchBody.tasks.tasks.some((t) => t.title === "First item"), false);
+    assert.equal(batchBody.tasks.tasks.some((t) => t.title === "Second item"), false);
+    assert.equal(batchBody.tasks.tasks.some((t) => t.title === "Write docs"), false);
+    assert.match(readFileSync(join(fx.root, "Projects/Alpha/Plan.md"), "utf8"), /- \[x\] Write docs/);
   } finally {
     await server.close();
     await fx.close();

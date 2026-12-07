@@ -134,6 +134,10 @@ export class TaskIndex {
     return { tasks: out, filesTruncated };
   }
 
+  invalidate(path: string): void {
+    this.cache.delete(path);
+  }
+
   open(): TaskView[] {
     return this.openWithMeta().tasks;
   }
