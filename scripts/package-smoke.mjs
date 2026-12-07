@@ -117,10 +117,13 @@ try {
       assert.match(String(res.headers.get("content-type")), type);
     }
   } finally {
+    const exited = new Promise((resolve) => vault.once("exit", resolve));
     vault.kill("SIGTERM");
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 3000))]);
+    if (vault.exitCode === null && vault.signalCode === null) vault.kill("SIGKILL");
   }
 
   console.log(`Package smoke passed: ${packed.filename} (${packed.size} bytes)`);
 } finally {
-  await rm(temporaryRoot, { recursive: true, force: true });
+  await rm(temporaryRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
