@@ -37,7 +37,7 @@ jobs:
         run: npm run build
 
       - name: Tests
-        run: npm test
+        run: npm test -- --test-reporter=spec
 
       # Pack, install in a clean folder, and run the installed command and server.
       - name: Installed package smoke test

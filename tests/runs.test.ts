@@ -236,6 +236,7 @@ test("sparse projections (missing runs or missing tokens/steps) are tolerated an
     baseDir: "/tmp/unused-t3",
     vaultRoot: "/vault",
     homes: { claude: "/tmp/c", codex: "/tmp/x" },
+    bin: "fixture",
     log: (line) => logs.push(line),
   });
   (t3 as unknown as { client: { projection: (id: string) => Promise<T3Projection> } }).client = {
@@ -1273,6 +1274,7 @@ test("fix 8: stop() aborts hanging runtime reads and returns within 200 ms", asy
       baseDir: join(dir, "t3"),
       vaultRoot: "/vault",
       homes: { claude: join(dir, "c"), codex: join(dir, "x") },
+      bin: "fixture",
     });
     const client = new T3Client({ baseUrl: `http://127.0.0.1:${addr.port}`, token: async () => "test-token" });
     (t3 as unknown as { client: T3Client }).client = client;
@@ -2730,6 +2732,7 @@ test("round 2 fix 6: failed runtime read logs only error class and HTTP status, 
       baseDir: join(dir, "t3"),
       vaultRoot: "/vault",
       homes: { claude: join(dir, "c"), codex: join(dir, "x") },
+      bin: "fixture",
     });
     const client = new T3Client({ baseUrl: `http://127.0.0.1:${addr.port}`, token: async () => "test-token" });
     (t3 as unknown as { client: T3Client }).client = client;
