@@ -282,7 +282,7 @@ export type ThreadView = {
   id: string;
   bot_id: string;
   title: string;
-  origin: "chat" | "notes" | "trigger" | "mention" | "manual" | "setup" | "brief";
+  origin: "chat" | "notes" | "trigger" | "mention" | "handoff" | "manual" | "setup" | "brief";
   state: "working" | "idle" | "failed" | "waiting";
   activity?: string;
   error?: string;
@@ -297,7 +297,22 @@ export type ThreadView = {
   ask?: { message_id?: string; question: string; answers: string[] };
 };
 
+export type LiveStep = {
+  id: string;
+  summary: string;
+  status: "running" | "done" | "failed";
+  kind?: string;
+};
+
+export type LiveWork = {
+  startedAt: string;
+  steps: LiveStep[];
+  thinking?: string;
+  text?: string;
+};
+
 export type BotActivityEvent = { bot_id: string; thread_id: string; activity: string | null };
+export type BotStreamEvent = { bot_id: string; thread_id: string; live: LiveWork | null };
 export type ThreadStateEvent = { bot_id: string; thread_id: string; state: ThreadView["state"]; archived?: boolean };
 export type LiveThreadUpdate = BotActivityEvent | ThreadStateEvent;
 
@@ -417,6 +432,13 @@ export type VaultUsageReport = {
   agents: AgentUsageRow[];
 };
 
+export type MessageHandoff = {
+  bot_id: string;
+  bot: string;
+  thread_id: string;
+  summary: string;
+};
+
 export type Message = {
   id: string;
   role: "owner" | "bot" | "trigger" | "system";
@@ -431,6 +453,7 @@ export type Message = {
   author_name?: string;
   run_id?: string;
   run?: RunMessageSummary;
+  handoffs?: MessageHandoff[];
 };
 
 export type MorningBrief = { day: string; at: string; bot_id: string; thread_id: string; lines: string[] };
@@ -442,7 +465,7 @@ export type BriefStatus = {
 };
 export type BriefStart = "started" | "off" | "paused" | "already" | "busy" | "empty" | "not_due" | "failed";
 
-export type Conversation = { thread: ThreadView; messages: Message[]; notes: Note[] };
+export type Conversation = { thread: ThreadView; messages: Message[]; notes: Note[]; live?: LiveWork | null };
 
 export type Mentioned = { bot_id: string; name: string; thread_id: string };
 

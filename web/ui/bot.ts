@@ -20,7 +20,7 @@ import {
   agentGroups, botById, chatDrafts, closeCompanion, COLOR_VAR, fail, go, goBack, isCompanionOpen, isMobile, isOrdinaryMode, isPhoneTabMode, loadConversation, loadState, loadThreads, loadToday, localChatThreads, newConversation, openThread, persist, rawUrl,
   resolveRelative, resolveWiki, selectBot, sendMessage, setThreadModel, showChat, store, toast, toggleCompanion, toggleCompanionPin,
 } from "../state.ts";
-import type { BotDetail, BotStatus, Conversation, Message, ModelChoice, Note, ThreadView, Trigger } from "../types.ts";
+import type { BotDetail, BotStatus, Conversation, LiveStep, LiveWork, Message, ModelChoice, Note, ThreadView, Trigger } from "../types.ts";
 import { appHeaderSlot, editSpaceComment, showSpaceCommentPlace } from "./apppage.ts";
 import { agentStateMark, canMarkCurrentPage, formatEffort, markToolsFor, openMenu, placeOverlayInDuo, skeletonLines, stateText, withButtonLoading } from "./common.ts";
 import { crew } from "./crew.ts";
@@ -42,6 +42,125 @@ let detailCache: { id: string; data: BotDetail } | undefined;
 let closeSheetFn: (() => void) | undefined;
 let nextSheetOpener: (() => HTMLElement | null) | undefined;
 let focusCommentRow: ((note: Note) => void) | undefined;
+const expandedLiveThinking = new Set<string>();
+let liveClockTimer: number | undefined;
+
+function formatLiveElapsed(startedAt: string): string {
+  const startMs = Date.parse(startedAt);
+  if (!Number.isFinite(startMs)) return "";
+  const secs = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+  if (secs < 1) return "";
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  return `${mins}m ${String(rem).padStart(2, "0")}s`;
+}
+
+function syncLiveClock(): void {
+  const root = chatRefs?.thread;
+  if (!root || !root.isConnected) {
+    if (liveClockTimer !== undefined) {
+      clearInterval(liveClockTimer);
+      liveClockTimer = undefined;
+    }
+    return;
+  }
+  const nodes = root.querySelectorAll<HTMLElement>("[data-live-started-at]");
+  if (nodes.length === 0) {
+    if (liveClockTimer !== undefined) {
+      clearInterval(liveClockTimer);
+      liveClockTimer = undefined;
+    }
+    return;
+  }
+  for (const el of nodes) {
+    const started = el.dataset.liveStartedAt;
+    if (started) el.textContent = formatLiveElapsed(started);
+  }
+}
+
+function ensureLiveClock(): void {
+  if (liveClockTimer !== undefined) return;
+  liveClockTimer = window.setInterval(syncLiveClock, 1000);
+}
+
+function renderLiveStepRow(step: LiveStep): HTMLElement {
+  const mark = step.status === "done"
+    ? h("span", { class: "live-step-mark done", "aria-hidden": "true" }, icon("check", 12))
+    : step.status === "failed"
+      ? h("span", { class: "live-step-mark failed", "aria-hidden": "true" }, icon("alert", 12))
+      : h("span", { class: "live-step-mark running", "aria-hidden": "true" }, h("span", { class: "live-step-dot" }));
+  return h("li", { class: ["live-step", step.status] },
+    mark,
+    h("span", { class: "live-step-text" }, step.summary));
+}
+
+function renderLiveWorkTurn(
+  bot: BotStatus,
+  conv: Conversation,
+  liveWork: LiveWork | null,
+  streamText: string | undefined,
+  contextPath: string,
+): HTMLElement {
+  const threadId = conv.thread.id;
+  const startedAt = liveWork?.startedAt || conv.thread.updated_at || new Date().toISOString();
+  const runningStep = liveWork?.steps.findLast((st) => st.status === "running");
+  const headLabel = streamText
+    ? "Writing…"
+    : runningStep?.summary
+      || (liveWork?.thinking ? "Thinking…" : "")
+      || cleanOneLine(conv.thread.activity)
+      || (conv.thread.bot_id === bot.id ? cleanOneLine(bot.activity) : "")
+      || "Thinking…";
+  const elapsed = formatLiveElapsed(startedAt);
+  const steps = liveWork?.steps ?? [];
+  const thinking = liveWork?.thinking?.trim() || "";
+  const hasDetails = steps.length > 0 || Boolean(thinking) || Boolean(streamText);
+
+  let thinkingEl: HTMLElement | null = null;
+  if (thinking) {
+    const isOpen = expandedLiveThinking.has(threadId);
+    const bodySlot = h("div", { class: ["live-thinking-body", !isOpen && "hidden"] }, thinking);
+    const toggleBtn = h("button", {
+      type: "button",
+      class: "live-thinking-toggle",
+      dataset: { tap: "extended" },
+      "aria-expanded": isOpen ? "true" : "false",
+      onclick: () => {
+        const nextOpen = !expandedLiveThinking.has(threadId);
+        if (nextOpen) expandedLiveThinking.add(threadId);
+        else expandedLiveThinking.delete(threadId);
+        toggleBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+        bodySlot.classList.toggle("hidden", !nextOpen);
+        if (nextOpen) bodySlot.scrollTop = bodySlot.scrollHeight;
+      },
+    },
+      icon("sparkle", 12),
+      h("span", null, "Thinking"),
+      h("span", { class: "live-thinking-caret", "aria-hidden": "true" }, icon("chevronDown", 12))) as HTMLButtonElement;
+    if (isOpen) {
+      queueMicrotask(() => {
+        if (bodySlot.isConnected) bodySlot.scrollTop = bodySlot.scrollHeight;
+      });
+    }
+    thinkingEl = h("div", { class: "live-thinking" }, toggleBtn, bodySlot);
+  }
+
+  return h("div", { class: "msg thinking", role: "status", "aria-label": `${bot.name} is working` },
+    crew(bot, 28),
+    h("div", { class: "thinking-body live-work" },
+      h("div", { class: "live-work-head" },
+        h("span", { class: "shimmer-text working thinking-label" }, headLabel),
+        h("span", { class: "live-elapsed", dataset: { liveStartedAt: startedAt } }, elapsed)),
+      steps.length > 0 ? h("ol", { class: "live-steps" }, steps.map(renderLiveStepRow)) : null,
+      thinkingEl,
+      streamText ? h("div", { class: "live-reply" }, md(streamText, contextPath)) : null,
+      !hasDetails
+        ? h("div", { class: "skeleton compact", "aria-hidden": "true" },
+            h("div", { class: "bar", style: { width: "78%" } }),
+            h("div", { class: "bar", style: { width: "52%" } }))
+        : null));
+}
 
 export function openPageCommentsAt(note: Note, opener: () => HTMLElement | null): void {
   const s = store.get();
@@ -1529,7 +1648,12 @@ async function detail(id: string): Promise<BotDetail> {
 // ------------------------------------------------------------------ conversation list
 
 function originIcon(t: ThreadView): string {
-  return t.origin === "trigger" ? "clock" : t.origin === "notes" ? "pen" : t.origin === "mention" ? "at" : t.origin === "manual" ? "play" : "comment";
+  return t.origin === "trigger" ? "clock"
+    : t.origin === "notes" ? "pen"
+      : t.origin === "mention" ? "at"
+        : t.origin === "handoff" ? "send"
+          : t.origin === "manual" ? "play"
+            : "comment";
 }
 
 function threadList(bot: BotStatus): Node {
@@ -1555,7 +1679,7 @@ function threadList(bot: BotStatus): Node {
           t.state === "working"
             ? [h("span", { class: "shimmer-text working" }, cleanOneLine(t.activity) || "Working…"), " · "]
             : t.state === "failed" ? "Failed · " : t.state === "waiting" ? "Waiting for approval · " : "",
-          t.origin === "trigger" ? "Trigger · " : t.origin === "mention" ? "Mentioned · " : t.origin === "notes" ? "Comments · " : "",
+          t.origin === "trigger" ? "Trigger · " : t.origin === "mention" ? "Mentioned · " : t.origin === "handoff" ? "Handed off · " : t.origin === "notes" ? "Comments · " : "",
           ago(t.updated_at))),
       t.unread ? h("span", { class: "dot changed", "aria-label": "new reply" }) : null),
     h("button", {
@@ -2359,8 +2483,11 @@ function updateChat(): void {
   const intro: Node[] = [];
   if (conv?.thread.from_thread) {
     const from = conv.thread.from_thread;
+    const isHandoff = conv.thread.origin === "handoff";
     intro.push(h("div", { class: "card peer" },
-      h("div", { class: "card-head" }, icon("at", 14), h("span", null, "You mentioned this agent in another conversation")),
+      h("div", { class: "card-head" },
+        icon(isHandoff ? "send" : "at", 14),
+        h("span", null, isHandoff ? "Handed off from another agent" : "You mentioned this agent in another conversation")),
       h("button", { class: "action-chip", style: { marginTop: "6px" }, onclick: () => void openFrom(from) }, icon("comment", 12), "Open that conversation")));
   }
   const suggest = (text: string): void => {
@@ -2371,8 +2498,11 @@ function updateChat(): void {
   };
   const TEN_MIN = 10 * 60 * 1000;
   const convNotes = conv?.notes ?? [];
+  const lastItem = items[items.length - 1];
+  const mergeLastStreaming = Boolean(working && lastItem?.role === "bot" && lastItem.streaming);
+  const renderCount = mergeLastStreaming ? items.length - 1 : items.length;
   const messageNodes: Node[] = [];
-  for (let idx = 0; idx < items.length; idx++) {
+  for (let idx = 0; idx < renderCount; idx++) {
     const m = items[idx]!;
     const prev = items[idx - 1];
     const currT = Date.parse(m.at);
@@ -2394,17 +2524,18 @@ function updateChat(): void {
         // Starting points: they fill the box, they do not send.
         h("div", { class: "suggestions" }, suggestionsFor(bot).map((text) =>
           h("button", { class: "suggestion", onclick: () => suggest(text) }, icon("sparkle", 13), h("span", null, text))))));
-  const lastItem = items[items.length - 1];
-  if (working && (lastItem?.role !== "bot" || !lastItem.streaming)) {
-    thread.append(
-      h("div", { class: "msg thinking", role: "status", "aria-label": `${bot.name} is thinking` },
-        crew(bot, 28),
-        h("div", { class: "thinking-body" },
-          h("span", { class: "shimmer-text working thinking-label" }, "Thinking…"),
-          h("div", { class: "skeleton compact", "aria-hidden": "true" },
-            h("div", { class: "bar", style: { width: "78%" } }),
-            h("div", { class: "bar", style: { width: "52%" } })))),
-    );
+  if (working && conv) {
+    const liveWork = conv.live ?? null;
+    const msgStreamText = mergeLastStreaming && lastItem?.text ? lastItem.text : undefined;
+    const liveText = liveWork?.text;
+    const streamText = liveText && (!msgStreamText || liveText.length >= msgStreamText.length)
+      ? liveText
+      : msgStreamText;
+    thread.append(renderLiveWorkTurn(bot, conv, liveWork, streamText, s.page?.path ?? ""));
+    ensureLiveClock();
+  } else {
+    if (conv) expandedLiveThinking.delete(conv.thread.id);
+    syncLiveClock();
   }
   if (
     conv?.thread.ask &&
@@ -2430,9 +2561,11 @@ function updateChat(): void {
   }
   live.classList.toggle("hidden", !working);
   if (working) {
-    const activity = cleanOneLine(conv.thread.activity)
-      || (conv.thread.bot_id === bot.id ? cleanOneLine(bot.activity) : "")
-      || "Working…";
+    const activity = conv.live?.text
+      ? "Writing…"
+      : cleanOneLine(conv.thread.activity)
+        || (conv.thread.bot_id === bot.id ? cleanOneLine(bot.activity) : "")
+        || (conv.live?.thinking ? "Thinking…" : "Working…");
     replace(
       live,
       h("div", { class: "progress-bar working", "aria-hidden": "true" }),
@@ -2576,15 +2709,34 @@ export function renderMessage(m: Message, bot: BotStatus | undefined, prev?: Mes
       m.pending ? h("div", { class: "meta" }, h("span", { class: "shimmer-text" }, "Sending…")) : null));
   }
   const showAvatar = !prev || prev.role !== "bot";
+  const handoffs = m.handoffs?.length
+    ? h("div", { class: "handoff-list", role: "group", "aria-label": "Handed off to other agents" },
+        m.handoffs.map((ho) => {
+          const target = botById(ho.bot_id);
+          return h("button", {
+            type: "button",
+            class: "handoff-chip",
+            dataset: { tap: "extended", handoffBot: ho.bot_id, handoffThread: ho.thread_id },
+            title: ho.summary ? `Open ${ho.bot}: ${ho.summary}` : `Open conversation with ${ho.bot}`,
+            onclick: () => { openThread(ho.bot_id, ho.thread_id); showChat(); },
+          },
+            target ? crew(target, 18) : icon("send", 14),
+            h("span", { class: "handoff-chip-label" }, `Passed to ${ho.bot}`),
+            icon("chevronRight", 13));
+        }))
+    : null;
   return h("div", { class: "msg" },
     showAvatar ? crew(bot, 28) : h("span", { class: "crew-gap" }),
     h("div", { class: "bot-text" },
       m.plain ? h("p", { class: "brief-reply" }, m.text) : md(m.text, contextPath),
+      handoffs,
       m.streaming ? h("div", { class: "meta" }, h("span", { class: "shimmer-text" }, "Writing…")) : null,
       !m.streaming && m.run ? renderRunTrail(m.run) : null));
 }
 
 function contextLabel(context: string): string {
+  const handoff = /Handed off to you by Peers from the (.+?) agent/.exec(context)?.[1];
+  if (handoff) return `from ${handoff}`;
   const from = /sent to you from the (.+?) chat/.exec(context)?.[1];
   if (from) return `from ${from}`;
   const path = /looking at (.+?)\.(?:\s|$)/.exec(context)?.[1];

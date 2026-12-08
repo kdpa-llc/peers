@@ -2,9 +2,17 @@
  * Pure formatting and layout helpers for agent runs and usage views (R1, ADR 0023).
  * No DOM dependencies so unit tests can import directly under Node.
  */
-import type { BucketUsageStatus, DayUsage, RunMessageSummary, RunStep, RunUsageStatus, TreeNode } from "../types.ts";
+import type { BucketUsageStatus, DayUsage, RunMessageSummary, RunRecord, RunStep, RunUsageStatus, TreeNode } from "../types.ts";
 
 export const EMPTY_RUNS_COPY = "No runs recorded yet. Peers records them from now on.";
+
+function formatShortCount(n: number): string {
+  const v = Math.max(0, n);
+  if (v < 1000) return String(Math.round(v));
+  if (v < 10_000) return `${(v / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  if (v < 999_500) return `${Math.round(v / 1000)}k`;
+  return `${(v / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+}
 
 export function formatTokens(
   tokens: number | null | undefined,
@@ -13,15 +21,53 @@ export function formatTokens(
   if (usageStatus === "unavailable" || tokens === null || tokens === undefined || !Number.isFinite(tokens)) {
     return "tokens not reported";
   }
-  const n = Math.max(0, tokens);
-  const base = n < 1000
-    ? `${Math.round(n)} tokens`
-    : n < 10_000
-      ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k tokens`
-      : n < 999_500
-        ? `${Math.round(n / 1000)}k tokens`
-        : `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M tokens`;
+  const base = `${formatShortCount(tokens)} tokens`;
   return usageStatus === "partial" ? `${base} or more` : base;
+}
+
+/**
+ * Concise cached / uncached / output breakdown shown inside an expanded run trail:
+ * e.g. "81k cached · 26k cache write · 4 new in · 379 out" or "1.2k in · 420 out".
+ */
+export function formatTokenBreakdown(
+  run: Pick<
+    RunRecord,
+    "usage_status" | "input_tokens" | "output_tokens" | "cached_input_tokens" | "cache_creation_tokens" | "reasoning_tokens"
+  >,
+): string | null {
+  if (run.usage_status === "unavailable") return null;
+  const input = typeof run.input_tokens === "number" && Number.isFinite(run.input_tokens) && run.input_tokens >= 0
+    ? Math.round(run.input_tokens)
+    : null;
+  const output = typeof run.output_tokens === "number" && Number.isFinite(run.output_tokens) && run.output_tokens >= 0
+    ? Math.round(run.output_tokens)
+    : null;
+  if (input === null || output === null) return null;
+  const cached = typeof run.cached_input_tokens === "number" && Number.isFinite(run.cached_input_tokens) && run.cached_input_tokens > 0
+    ? Math.round(run.cached_input_tokens)
+    : 0;
+  const cacheWrite = typeof run.cache_creation_tokens === "number" && Number.isFinite(run.cache_creation_tokens) && run.cache_creation_tokens > 0
+    ? Math.round(run.cache_creation_tokens)
+    : 0;
+  const reasoning = typeof run.reasoning_tokens === "number" && Number.isFinite(run.reasoning_tokens) && run.reasoning_tokens > 0
+    ? Math.round(run.reasoning_tokens)
+    : 0;
+
+  const parts: string[] = [];
+  if (cached > 0 || cacheWrite > 0) {
+    if (cached > 0) parts.push(`${formatShortCount(cached)} cached`);
+    if (cacheWrite > 0) parts.push(`${formatShortCount(cacheWrite)} cache write`);
+    const freshInput = Math.max(0, input - cached - cacheWrite);
+    if (freshInput > 0) parts.push(`${formatShortCount(freshInput)} new in`);
+  } else {
+    parts.push(`${formatShortCount(input)} in`);
+  }
+  const outLabel = reasoning > 0
+    ? `${formatShortCount(output)} out (${formatShortCount(reasoning)} thinking)`
+    : `${formatShortCount(output)} out`;
+  parts.push(outLabel);
+  const line = parts.join(" · ");
+  return run.usage_status === "partial" ? `${line} (partial)` : line;
 }
 
 export function formatDuration(ms: number | null | undefined): string {
@@ -40,7 +86,7 @@ export function formatRunsCount(n: number): string {
 }
 
 export function formatRunOrigin(origin: string): string {
-  return origin === "trigger" ? "Trigger" : "You";
+  return origin === "trigger" ? "Trigger" : origin === "handoff" ? "Handoff" : "You";
 }
 
 export function formatRunStatus(status: string): string {

@@ -1314,6 +1314,17 @@ CREATE TABLE IF NOT EXISTS vault_threads (
 );
 CREATE INDEX IF NOT EXISTS idx_vault_threads_bot ON vault_threads(bot_id);
 
+CREATE TABLE IF NOT EXISTS vault_handoffs (
+  source_thread_id TEXT NOT NULL,
+  source_message_id TEXT NOT NULL,
+  target_bot_id TEXT NOT NULL,
+  target_thread_id TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (source_thread_id, source_message_id, target_bot_id)
+);
+CREATE INDEX IF NOT EXISTS idx_vault_handoffs_source ON vault_handoffs(source_thread_id);
+
 CREATE TABLE IF NOT EXISTS vault_thread_reads (
   user_id TEXT NOT NULL,
   thread_id TEXT NOT NULL,

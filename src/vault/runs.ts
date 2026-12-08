@@ -106,6 +106,21 @@ export type RunMessageSummary = {
   error_message?: string;
 };
 
+/** Ephemeral in-memory live step/thinking/text state while a run is working (never persisted). */
+export type LiveStep = {
+  id: string;
+  summary: string;
+  status: "running" | "done" | "failed";
+  kind?: string;
+};
+
+export type LiveWork = {
+  startedAt: string;
+  steps: LiveStep[];
+  thinking?: string;
+  text?: string;
+};
+
 export type UsageBucket = {
   runs: number;
   duration_ms: number;
@@ -153,6 +168,9 @@ export type VaultUsageReport = {
 
 export const STEP_RETENTION_DAYS = 30;
 export const RUN_RETENTION_DAYS = 400;
+export const LIVE_STEPS_MAX = 25;
+export const LIVE_THINKING_MAX_CHARS = 2000;
+const LIVE_THINKING_SCAN_TAIL = 12_000;
 const TEXT_MAX_CHARS = 120;
 const SUMMARY_MAX_CHARS = 240;
 const PATH_MAX_CHARS = 4096;
@@ -1005,6 +1023,194 @@ export function liveStepSummary(item: T3TurnItem, vaultRoot?: string): string | 
   return summary ? cut(replaceControlChars(maskSecrets(summary)), TEXT_MAX_CHARS) : undefined;
 }
 
+const LIVE_FAILED_STATUSES = new Set([
+  "failed",
+  "error",
+  "errored",
+  "interrupted",
+  "cancelled",
+  "canceled",
+  "aborted",
+  "stopped",
+]);
+
+/** Structured ephemeral step for the live working feed (reuses R1/R2 sanitization). */
+export function liveStepEntry(item: T3TurnItem, vaultRoot?: string): LiveStep | undefined {
+  const summary = liveStepSummary(item, vaultRoot);
+  if (!summary) return undefined;
+  const rawKind = (asString(item.kind) ?? asString(item.type) ?? "").toLowerCase();
+  const rawId = asString(item.id) ?? asString(item.itemId);
+  const id = rawId ? hashItemId(rawId, 0) : `step-${sha256Hex16(`${rawKind}:${summary}`)}`;
+  const rawStatus = (asString(item.status) ?? "").toLowerCase();
+  const status: LiveStep["status"] = rawKind === "error" || LIVE_FAILED_STATUSES.has(rawStatus)
+    ? "failed"
+    : TERMINAL_RUN_STATUSES.has(rawStatus)
+      ? "done"
+      : "running";
+  return { id, summary, status, ...(rawKind ? { kind: rawKind } : {}) };
+}
+
+function splitLongThinkingLine(line: string, maxChunk = 900): string[] {
+  if (line.length <= maxChunk) return [line];
+  const chunks: string[] = [];
+  let rest = line;
+  while (rest.length > maxChunk) {
+    // Prefer a sentence boundary so flag-value or key=value pairs stay together for maskSecrets.
+    let splitAt = rest.lastIndexOf(". ", maxChunk);
+    if (splitAt < Math.floor(maxChunk * 0.4)) splitAt = rest.lastIndexOf("; ", maxChunk);
+    if (splitAt >= Math.floor(maxChunk * 0.4)) {
+      chunks.push(rest.slice(0, splitAt + 1));
+      rest = rest.slice(splitAt + 2);
+    } else {
+      // Leave maskSecrets to handle single uninterrupted chunks safely.
+      chunks.push(rest.slice(0, maxChunk));
+      rest = rest.slice(maxChunk);
+      break;
+    }
+  }
+  if (rest.trim()) chunks.push(rest);
+  return chunks;
+}
+
+/**
+ * Sanitize ephemeral live reasoning/thinking text before sending over SSE:
+ * masks secrets per line/chunk, redacts paths outside the vault, preserves readable
+ * paragraphs, and trims to the trailing `LIVE_THINKING_MAX_CHARS`. Never persisted.
+ */
+export function sanitizeLiveThinking(raw: unknown, vaultRoot?: string): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  let src = raw.replace(/\r\n?/g, "\n");
+  if (!src.trim()) return undefined;
+  let truncatedHead = false;
+  if (src.length > LIVE_THINKING_SCAN_TAIL) {
+    // Drop any partial leading line so slicing never cuts a secret token in half.
+    const tail = src.slice(src.length - LIVE_THINKING_SCAN_TAIL);
+    const firstNl = tail.indexOf("\n");
+    src = firstNl >= 0 ? tail.slice(firstNl + 1) : tail.replace(/^\S+\s+/, "");
+    truncatedHead = true;
+  }
+  const outLines: string[] = [];
+  let prevBlank = true;
+  for (const rawLine of src.split("\n")) {
+    const cleaned = replaceControlChars(rawLine).trim();
+    if (!cleaned) {
+      if (!prevBlank) {
+        outLines.push("");
+        prevBlank = true;
+      }
+      continue;
+    }
+    const pieces = splitLongThinkingLine(cleaned);
+    const safe = pieces
+      .map((piece) => redactLivePaths(maskSecrets(piece), vaultRoot))
+      .filter(Boolean)
+      .join(" ");
+    if (safe) {
+      outLines.push(safe);
+      prevBlank = false;
+    }
+  }
+  while (outLines.length > 0 && outLines[outLines.length - 1] === "") outLines.pop();
+  if (outLines.length === 0) return undefined;
+  let joined = outLines.join("\n");
+  if (joined.length > LIVE_THINKING_MAX_CHARS) {
+    const sliceStart = joined.length - (LIVE_THINKING_MAX_CHARS - 2);
+    const nl = joined.indexOf("\n", sliceStart);
+    const sp = joined.indexOf(" ", sliceStart);
+    const cutAt = nl >= sliceStart && nl - sliceStart < 120
+      ? nl + 1
+      : sp >= sliceStart && sp - sliceStart < 80
+        ? sp + 1
+        : sliceStart;
+    joined = `…\n${joined.slice(cutAt).trimStart()}`;
+  } else if (truncatedHead) {
+    joined = `…\n${joined}`;
+  }
+  return joined.trim() ? joined : undefined;
+}
+
+function readThinkingText(item: T3TurnItem): string | undefined {
+  const candidates: unknown[] = [
+    (item as Record<string, unknown>).text,
+    item.summary,
+    (item as Record<string, unknown>).content,
+    item.message,
+  ];
+  for (const c of candidates) {
+    if (typeof c === "string" && c.trim()) return c;
+    if (Array.isArray(c)) {
+      const parts = c
+        .map((part) => typeof part === "string" ? part : asString(asRecord(part)?.text))
+        .filter((p): p is string => !!p);
+      if (parts.length > 0) return parts.join("\n");
+    }
+  }
+  return undefined;
+}
+
+/** Extract sanitized ephemeral thinking text from a reasoning/thinking turn item. */
+export function extractLiveThinking(item: T3TurnItem, vaultRoot?: string): string | undefined {
+  const rawKind = (asString(item.kind) ?? asString(item.type) ?? "").toLowerCase();
+  if (rawKind !== "reasoning" && rawKind !== "thinking") return undefined;
+  return sanitizeLiveThinking(readThinkingText(item), vaultRoot);
+}
+
+/**
+ * Strip trailing `peers-ask` / `peers-handoff` fenced directive blocks (including partial ones
+ * mid-stream) from a streaming assistant reply preview so raw directives never flash in chat.
+ */
+export function cleanLiveAssistantText(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const lines = raw.replace(/\r\n?/g, "\n").split("\n");
+  const out: string[] = [];
+  let inDirective = false;
+  let inCode = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const trimmed = line.trim();
+    if (inDirective) {
+      if (trimmed === "```") inDirective = false;
+      continue;
+    }
+    if (inCode) {
+      out.push(line);
+      if (trimmed === "```") inCode = false;
+      continue;
+    }
+    if (trimmed.startsWith("```")) {
+      const info = trimmed.slice(3).trim().toLowerCase();
+      const isLastLine = i === lines.length - 1;
+      if (
+        info === "peers-ask"
+        || info === "peers-handoff"
+        || (isLastLine && info.length > 0 && ("peers-ask".startsWith(info) || "peers-handoff".startsWith(info)))
+      ) {
+        inDirective = true;
+        continue;
+      }
+      inCode = true;
+      out.push(line);
+      continue;
+    }
+    out.push(line);
+  }
+  const text = out.join("\n").trimEnd();
+  return text.length > 0 ? text : undefined;
+}
+
+/** Extract live streaming assistant reply text from an assistant_message turn item. */
+export function extractLiveAssistantText(item: T3TurnItem): string | undefined {
+  const rawKind = (asString(item.kind) ?? asString(item.type) ?? "").toLowerCase();
+  if (rawKind !== "assistant_message" && rawKind !== "message") return undefined;
+  if (rawKind === "message" && asString(item.role)?.toLowerCase() === "user") return undefined;
+  const raw = typeof (item as Record<string, unknown>).text === "string"
+    ? (item as Record<string, unknown>).text
+    : typeof (item as Record<string, unknown>).content === "string"
+      ? (item as Record<string, unknown>).content
+      : undefined;
+  return cleanLiveAssistantText(raw);
+}
+
 /** Seed a new subscription from the active run, or from the last turn in a sparse projection. */
 export function latestLiveStep(
   projection: T3Projection,
@@ -1036,6 +1242,88 @@ export function latestLiveStep(
     if (summary && (!latest || !at || !latest.at || at >= latest.at)) latest = { summary, at };
   }
   return latest?.summary;
+}
+
+/**
+ * Extract full ephemeral `LiveWork` (steps + sanitized thinking + streaming reply text) for
+ * the active run in a T3 thread snapshot. Never leaks prior finished runs.
+ */
+export function extractLiveWorkFromProjection(
+  projection: T3Projection,
+  vaultRoot?: string,
+  activeRunId?: string,
+  nowIso?: string,
+): LiveWork | undefined {
+  const runs = Array.isArray(projection.runs) ? projection.runs : [];
+  const activeRun = activeRunId
+    ? runs.find((run) => run?.id === activeRunId)
+    : runs.findLast((run) => ACTIVE_RUN_STATUSES.has(asString(run?.status)?.toLowerCase() ?? ""));
+  if (!activeRunId && !activeRun && runs.length && runs.every((run) => TERMINAL_RUN_STATUSES.has(asString(run?.status)?.toLowerCase() ?? ""))) {
+    return undefined;
+  }
+  const runId = activeRunId ?? asString(activeRun?.id);
+  const startedAt = asIso(activeRun?.workStartedAt)
+    ?? asIso(activeRun?.startedAt)
+    ?? asIso(activeRun?.requestedAt)
+    ?? nowIso
+    ?? new Date().toISOString();
+  const items = Array.isArray(projection.turnItems) ? projection.turnItems.filter(asRecord) : [];
+  const turns = Array.isArray(projection.providerTurns) ? projection.providerTurns : [];
+  const runOfTurn = new Map(turns.filter((turn) => turn?.id).map((turn) => [turn.id, turn.runId ?? turn.orchestrationRunId]));
+  const turnOf = (item: T3TurnItem) => asString(item.turnId) ?? asString(item.providerTurnId);
+  const runOf = (item: T3TurnItem) => asString(item.runId) ?? asString(item.orchestrationRunId) ?? runOfTurn.get(turnOf(item));
+  const lastTurnId = asString(turns.at(-1)?.id) ?? turnOf(items.at(-1) ?? {});
+
+  const stepMap = new Map<string, LiveStep>();
+  let thinking: string | undefined;
+  let text: string | undefined;
+
+  for (const item of items) {
+    const itemRun = runOf(item);
+    if (runId && itemRun && itemRun !== runId) continue;
+    if (lastTurnId && (!runId || !itemRun) && turnOf(item) !== lastTurnId) continue;
+    const at = asIso(item.updatedAt) ?? asIso(item.completedAt) ?? asIso(item.startedAt) ?? "";
+    if (activeRun?.startedAt && !itemRun && at && at < activeRun.startedAt) continue;
+
+    const thought = extractLiveThinking(item, vaultRoot);
+    if (thought) {
+      thinking = thought;
+      continue;
+    }
+    const msgText = extractLiveAssistantText(item);
+    if (msgText) {
+      text = msgText;
+      continue;
+    }
+    const entry = liveStepEntry(item, vaultRoot);
+    if (entry) stepMap.set(entry.id, entry);
+  }
+
+  // Also check live streaming assistant messages on the projection itself.
+  const messages = Array.isArray(projection.messages) ? projection.messages : [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (!m || m.role !== "assistant") continue;
+    const mRun = asString(m.runId);
+    if (runId && mRun && mRun !== runId) continue;
+    if (!m.streaming && !runId) break;
+    if (!m.streaming && runId && mRun !== runId) continue;
+    const cleaned = cleanLiveAssistantText(m.text);
+    if (cleaned) {
+      text = cleaned;
+      break;
+    }
+  }
+
+  const allSteps = [...stepMap.values()];
+  const steps = allSteps.length > LIVE_STEPS_MAX ? allSteps.slice(allSteps.length - LIVE_STEPS_MAX) : allSteps;
+  if (steps.length === 0 && !thinking && !text && !activeRun) return undefined;
+  return {
+    startedAt,
+    steps,
+    ...(thinking ? { thinking } : {}),
+    ...(text ? { text } : {}),
+  };
 }
 
 function mapRuntimeRequestToItem(req: T3RuntimeRequest): T3TurnItem | undefined {

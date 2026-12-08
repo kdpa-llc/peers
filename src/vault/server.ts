@@ -474,7 +474,13 @@ export class VaultServer {
     if (method === "GET" && (match = m(/^\/api\/threads\/([\w:.-]+)$/))) {
       const thread = app.requireThread(match[1]!, user.id);
       if (app.registry.get(thread.bot_id)) app.requireReadableBot(thread.bot_id, user);
-      return this.send(res, 200, { thread, messages: await app.threadMessages(thread.id), notes: app.notes.forThread(thread.id) });
+      const live = app.liveWorkFor(thread.id, user);
+      return this.send(res, 200, {
+        thread,
+        messages: await app.threadMessages(thread.id),
+        notes: app.notes.forThread(thread.id),
+        ...(live ? { live } : {}),
+      });
     }
     if (method === "GET" && p === "/api/runs") {
       const botId = q("bot").trim();

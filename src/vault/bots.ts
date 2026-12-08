@@ -247,6 +247,17 @@ export class BotRegistry {
     return this.list().find((b) => !b.archived && b.def.name.toLowerCase() === n);
   }
 
+  /** Resolve an active bot by exact name, id, or path (case-insensitive). */
+  byNameOrPath(query: string): Bot | undefined {
+    const clean = query.trim().replace(/\/+$/, "");
+    if (!clean) return undefined;
+    const low = clean.toLowerCase();
+    const active = this.list().filter((b) => !b.archived);
+    return active.find((b) => b.def.name.toLowerCase() === low)
+      ?? active.find((b) => b.def.id.toLowerCase() === low)
+      ?? active.find((b) => b.path && b.path.toLowerCase() === low);
+  }
+
   /** The agent that answers for a path: the page's own agent, or the nearest folder's. */
   ownerOf(rel: string): Bot {
     const pages = this.list().filter((b) => b.kind === "page");
@@ -493,14 +504,14 @@ export class BotRegistry {
   /** The sentence in an agent's brief that says where it may write. */
   writeHint(bot: Bot): string {
     const scope = bot.def.write_scope ?? "folder";
-    if (scope === "vault") return "You may create and edit pages anywhere in the vault.";
+    if (scope === "vault") return "You may create and edit pages anywhere in the vault, including pages looked after by other agents.";
     if (bot.kind === "vault") {
-      return "You may edit pages that no other agent looks after (see the list below); ask the owner before changing theirs.";
+      return "You may edit pages that no other agent looks after (see the list below). To have another agent edit its own pages, hand work off with peers-handoff, or ask the owner to set your write scope to 'The whole vault' in your Settings.";
     }
     if (bot.kind === "page") {
-      return `Edit only your page${existsSync(join(this.vault.root, bot.path.replace(PAGE_EXT, ""))) ? ` and the folder ${bot.path.replace(PAGE_EXT, "")}/ next to it` : ""}. To change anything else, ask the owner.`;
+      return `Edit only your page${existsSync(join(this.vault.root, bot.path.replace(PAGE_EXT, ""))) ? ` and the folder ${bot.path.replace(PAGE_EXT, "")}/ next to it` : ""}. To change anything else, hand it off with peers-handoff or ask the owner.`;
     }
-    return "Create and edit pages only inside your folder. To change anything else, ask the owner.";
+    return "Create and edit pages inside your folder (including pages inside it). To change anything outside your folder, hand it off with peers-handoff or ask the owner.";
   }
 
   schedules(bot: Bot): (Schedule & { trigger: ScheduleTrigger })[] {

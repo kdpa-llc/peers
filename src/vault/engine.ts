@@ -7,16 +7,20 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { T3Client, type ModelSelection, type T3ThreadStreamEvent, type T3ThreadSummary, type T3TurnItem } from "./t3/client.ts";
+import { T3Client, type ModelSelection, type T3Message, type T3ThreadStreamEvent, type T3ThreadSummary, type T3TurnItem } from "./t3/client.ts";
 import { T3Runtime, type T3RuntimeOptions } from "./t3/runtime.ts";
 import { forDisplay, parseNotesMessage } from "./messages.ts";
 import { scriptedMorningBrief } from "./morning-brief.ts";
-import { latestLiveStep, liveStepSummary, mapT3ProjectionRuns, type EngineRun, type EngineRunStep, type UsageStatus } from "./runs.ts";
+import {
+  cleanLiveAssistantText, extractLiveAssistantText, extractLiveThinking, extractLiveWorkFromProjection,
+  latestLiveStep, LIVE_STEPS_MAX, liveStepEntry, mapT3ProjectionRuns,
+  type EngineRun, type EngineRunStep, type LiveStep, type LiveWork, type UsageStatus,
+} from "./runs.ts";
 import { applyNotes } from "./scripted.ts";
 import type { AntigravityAuthBridge } from "./signin.ts";
 import { writeJsonAtomic } from "./state.ts";
 
-export type { EngineRun, EngineRunStep, UsageStatus };
+export type { EngineRun, EngineRunStep, LiveStep, LiveWork, UsageStatus };
 
 export type Provider = "claude" | "codex" | "antigravity";
 export const ALL_PROVIDERS: readonly Provider[] = ["claude", "codex", "antigravity"];
@@ -66,6 +70,7 @@ export type ProviderStatus = { provider: Provider; ready: boolean; message?: str
 type EngineDispatch = { messageId?: string; beforeDispatch?: () => void };
 type EngineLaunch = EngineDispatch & { threadId?: string; projectId: string; title: string; model: BotModel; text: string };
 type ActivityListener = (threadId: string, step: string | undefined) => void;
+type LiveWorkListener = (threadId: string, work: LiveWork | undefined) => void;
 
 export interface BotEngine {
   readonly kind: "t3" | "demo";
@@ -86,6 +91,8 @@ export interface BotEngine {
   onThread(fn: (t: EngineThread) => void): () => void;
   activity?(threadId: string): string | undefined;
   onActivity?(fn: ActivityListener): () => void;
+  liveWork?(threadId: string): LiveWork | undefined;
+  onLiveWork?(fn: LiveWorkListener): () => void;
   models(): Promise<ModelChoice[]>;
   providers(): Promise<ProviderStatus[]>;
   invalidateConfig?(): void;
@@ -115,6 +122,54 @@ class LiveSteps {
   clear(): void {
     for (const id of this.steps.keys()) this.set(id);
   }
+}
+
+/** Ephemeral structured live work (steps, sanitized thinking, streamed reply) per working thread. */
+class LiveWorkStore {
+  private readonly items = new Map<string, LiveWork>();
+  private readonly listeners = new Set<LiveWorkListener>();
+
+  get(id: string): LiveWork | undefined { return this.items.get(id); }
+
+  on(fn: LiveWorkListener): () => void {
+    this.listeners.add(fn);
+    return () => { this.listeners.delete(fn); };
+  }
+
+  set(id: string, work?: LiveWork): void {
+    const prev = this.items.get(id);
+    if (prev === work) return;
+    if (prev && work && JSON.stringify(prev) === JSON.stringify(work)) return;
+    if (work === undefined) this.items.delete(id);
+    else this.items.set(id, work);
+    for (const fn of this.listeners) {
+      try { fn(id, work); } catch { /* a listener never breaks the engine */ }
+    }
+  }
+
+  clear(): void {
+    for (const id of this.items.keys()) this.set(id);
+  }
+}
+
+function upsertLiveStep(work: LiveWork | undefined, entry: LiveStep, startedAt: string): LiveWork {
+  const base = work ?? { startedAt, steps: [] };
+  const idx = base.steps.findIndex((s) => s.id === entry.id);
+  const nextSteps = idx >= 0
+    ? base.steps.map((s, i) => (i === idx ? entry : s))
+    : [...base.steps, entry];
+  const steps = nextSteps.length > LIVE_STEPS_MAX ? nextSteps.slice(nextSteps.length - LIVE_STEPS_MAX) : nextSteps;
+  return { ...base, steps };
+}
+
+function updateLiveThinking(work: LiveWork | undefined, thinking: string, startedAt: string): LiveWork {
+  const base = work ?? { startedAt, steps: [] };
+  return { ...base, thinking };
+}
+
+function updateLiveText(work: LiveWork | undefined, text: string, startedAt: string): LiveWork {
+  const base = work ?? { startedAt, steps: [] };
+  return { ...base, text };
 }
 
 const INSTANCE: Record<Provider, string> = { claude: "claudeAgent", codex: "codex", antigravity: "antigravity" };
@@ -257,6 +312,7 @@ type ThreadStream = {
   runId?: string;
   sequence?: number;
   pending?: { runId: string; summary: string };
+  pendingWork?: { runId: string; work: LiveWork };
 };
 
 export class T3Engine implements BotEngine {
@@ -269,6 +325,7 @@ export class T3Engine implements BotEngine {
   private readonly cache = new Map<string, EngineThread>();
   private readonly listeners = new Set<(t: EngineThread) => void>();
   private readonly live = new LiveSteps();
+  private readonly liveWorkStore = new LiveWorkStore();
   private readonly threadStreams = new Map<string, ThreadStream>();
   private unsubscribe?: () => void;
   private config?: { at: number; models: ModelChoice[]; providers: ProviderStatus[]; environmentId?: string };
@@ -329,6 +386,10 @@ export class T3Engine implements BotEngine {
 
   onActivity(fn: ActivityListener): () => void { return this.live.on(fn); }
 
+  liveWork(threadId: string): LiveWork | undefined { return this.liveWorkStore.get(threadId); }
+
+  onLiveWork(fn: LiveWorkListener): () => void { return this.liveWorkStore.on(fn); }
+
   private syncThreadStream(thread: EngineThread, runId?: string | null): void {
     const id = thread.id;
     const stream = this.threadStreams.get(id);
@@ -336,6 +397,7 @@ export class T3Engine implements BotEngine {
       this.threadStreams.delete(id);
       stream?.unsubscribe();
       this.live.set(id);
+      this.liveWorkStore.set(id);
       return;
     }
     if (stream) {
@@ -345,6 +407,9 @@ export class T3Engine implements BotEngine {
         if (stream.pending?.runId === runId) this.live.set(id, stream.pending.summary);
         else if (wasKnown) this.live.set(id);
         stream.pending = undefined;
+        if (stream.pendingWork?.runId === runId) this.liveWorkStore.set(id, stream.pendingWork.work);
+        else if (wasKnown) this.liveWorkStore.set(id);
+        stream.pendingWork = undefined;
       }
       return;
     }
@@ -361,22 +426,58 @@ export class T3Engine implements BotEngine {
     if (e.kind === "snapshot" && e.projection) {
       stream.sequence = e.snapshotSequence;
       stream.pending = undefined;
+      stream.pendingWork = undefined;
       this.live.set(id, latestLiveStep(e.projection, this.vaultRoot, stream.runId));
-    } else if (e.kind === "event" && e.event?.type === "turn-item.updated" && e.event.threadId === id) {
-      if (stream.sequence !== undefined && e.sequence <= stream.sequence) return;
-      stream.sequence = e.sequence;
+      this.liveWorkStore.set(id, extractLiveWorkFromProjection(e.projection, this.vaultRoot, stream.runId));
+      return;
+    }
+    if (e.kind !== "event" || !e.event || e.event.threadId !== id) return;
+    if (stream.sequence !== undefined && e.sequence <= stream.sequence) return;
+    stream.sequence = e.sequence;
+    const nowIso = e.event.occurredAt || new Date().toISOString();
+
+    const applyWork = (runId: string | undefined, fn: (cur: LiveWork | undefined) => LiveWork): void => {
+      if (runId && stream.runId && runId !== stream.runId) {
+        const prev = stream.pendingWork?.runId === runId ? stream.pendingWork.work : undefined;
+        stream.pendingWork = { runId, work: fn(prev) };
+      } else {
+        this.liveWorkStore.set(id, fn(this.liveWorkStore.get(id)));
+      }
+    };
+
+    if (e.event.type === "turn-item.updated") {
       const payload = e.event.payload as { item?: T3TurnItem } | null | undefined;
       const item = (payload?.item ?? payload) as T3TurnItem | null | undefined;
       if (!item || typeof item !== "object") return;
-      const runId = e.event.runId ?? item.runId ?? item.orchestrationRunId;
-      const summary = liveStepSummary(item, this.vaultRoot);
-      if (!summary) return;
+      const runId = e.event.runId ?? item.runId ?? item.orchestrationRunId ?? undefined;
+
+      const thinking = extractLiveThinking(item, this.vaultRoot);
+      if (thinking) {
+        applyWork(runId, (cur) => updateLiveThinking(cur, thinking, nowIso));
+        return;
+      }
+      const replyText = extractLiveAssistantText(item);
+      if (replyText) {
+        applyWork(runId, (cur) => updateLiveText(cur, replyText, nowIso));
+        return;
+      }
+      const entry = liveStepEntry(item, this.vaultRoot);
+      if (!entry) return;
       if (runId && stream.runId && runId !== stream.runId) {
         // The thread stream can announce the next queued run before the shell confirms it.
-        stream.pending = { runId, summary };
+        stream.pending = { runId, summary: entry.summary };
       } else {
-        this.live.set(id, summary);
+        this.live.set(id, entry.summary);
       }
+      applyWork(runId, (cur) => upsertLiveStep(cur, entry, nowIso));
+    } else if (e.event.type === "message.updated") {
+      const payload = e.event.payload as { message?: T3Message } | T3Message | null | undefined;
+      const msg = ((payload as { message?: T3Message } | null)?.message ?? payload) as T3Message | null | undefined;
+      if (!msg || typeof msg !== "object" || msg.role !== "assistant") return;
+      const runId = e.event.runId ?? msg.runId ?? undefined;
+      const cleaned = cleanLiveAssistantText(msg.text);
+      if (!cleaned) return;
+      applyWork(runId, (cur) => updateLiveText(cur, cleaned, nowIso));
     }
   }
 
@@ -387,6 +488,7 @@ export class T3Engine implements BotEngine {
     for (const stream of this.threadStreams.values()) stream.unsubscribe();
     this.threadStreams.clear();
     this.live.clear();
+    this.liveWorkStore.clear();
     client?.close();
     await this.runtime.stop();
   }
@@ -700,6 +802,7 @@ export class DemoEngine implements BotEngine {
   private state: DemoState = { projects: [], threads: [] };
   private readonly listeners = new Set<(t: EngineThread) => void>();
   private readonly live = new LiveSteps();
+  private readonly liveWorkStore = new LiveWorkStore();
   private readonly running = new Set<Promise<void>>();
   /** Per conversation: runs still queued, and a generation bumped by Stop. */
   private readonly queue = new Map<string, { pending: number; gen: number }>();
@@ -723,11 +826,15 @@ export class DemoEngine implements BotEngine {
   }
 
   async start(): Promise<void> {}
-  async stop(): Promise<void> { await this.idle(); this.live.clear(); this.save(); }
+  async stop(): Promise<void> { await this.idle(); this.live.clear(); this.liveWorkStore.clear(); this.save(); }
 
   activity(threadId: string): string | undefined { return this.live.get(threadId); }
 
   onActivity(fn: ActivityListener): () => void { return this.live.on(fn); }
+
+  liveWork(threadId: string): LiveWork | undefined { return this.liveWorkStore.get(threadId); }
+
+  onLiveWork(fn: LiveWorkListener): () => void { return this.liveWorkStore.on(fn); }
 
   /** Wait for every scripted run in flight (tests). */
   async idle(): Promise<void> {
@@ -748,7 +855,10 @@ export class DemoEngine implements BotEngine {
   }
 
   private emit(t: DemoThread): void {
-    if (t.state !== "working" || t.archived) this.live.set(t.id);
+    if (t.state !== "working" || t.archived) {
+      this.live.set(t.id);
+      this.liveWorkStore.set(t.id);
+    }
     const { messages: _m, runs: _r, ...summary } = t;
     for (const l of this.listeners) {
       try { l({ ...summary }); } catch { /* ignore */ }
@@ -958,7 +1068,17 @@ export class DemoEngine implements BotEngine {
     }
     this.save();
     this.emit(t);
-    if (t.state === "working" && !t.archived) this.live.set(t.id, "Reading notes");
+    if (t.state === "working" && !t.archived) {
+      this.live.set(t.id, "Reading notes");
+      this.liveWorkStore.set(t.id, {
+        startedAt: t.updatedAt,
+        steps: [
+          { id: "demo-1", summary: "Searched files", status: "done", kind: "file_search" },
+          { id: "demo-2", summary: "Reading notes", status: "running", kind: "dynamic_tool" },
+        ],
+        thinking: "Checking the relevant pages in this folder before answering.",
+      });
+    }
     return t.id;
   }
 
@@ -987,12 +1107,42 @@ export class DemoEngine implements BotEngine {
     // Like T3, a message sent while the bot is working runs after the current run.
     const previous = [...this.running];
     const run = Promise.all(previous).then(() => new Promise<void>((done) => {
-      const step = (text: string) => {
-        if (q.gen === gen && t.state === "working" && !t.archived) this.live.set(t.id, text);
+      const startedAt = this.now();
+      const setPhase = (phase: 1 | 2 | 3) => {
+        if (q.gen !== gen || t.state !== "working" || t.archived) return;
+        if (phase === 1) {
+          this.live.set(t.id, "Searching files");
+          this.liveWorkStore.set(t.id, {
+            startedAt,
+            steps: [{ id: "demo-search", summary: "Searching files", status: "running", kind: "file_search" }],
+            thinking: "Scanning the vault for matching notes and context.",
+          });
+        } else if (phase === 2) {
+          this.live.set(t.id, "Reading notes");
+          this.liveWorkStore.set(t.id, {
+            startedAt,
+            steps: [
+              { id: "demo-search", summary: "Searched files", status: "done", kind: "file_search" },
+              { id: "demo-read", summary: "Reading notes", status: "running", kind: "dynamic_tool" },
+            ],
+            thinking: "Scanning the vault for matching notes and context.\nReviewing the relevant pages to draft a concise reply.",
+          });
+        } else {
+          this.live.set(t.id, "Editing notes");
+          this.liveWorkStore.set(t.id, {
+            startedAt,
+            steps: [
+              { id: "demo-search", summary: "Searched files", status: "done", kind: "file_search" },
+              { id: "demo-read", summary: "Read notes", status: "done", kind: "dynamic_tool" },
+              { id: "demo-edit", summary: "Editing notes", status: "running", kind: "file_change" },
+            ],
+            thinking: "Scanning the vault for matching notes and context.\nReviewing the relevant pages to draft a concise reply.",
+          });
+        }
       };
-      step("Searching files");
-      const reading = setTimeout(step, this.delayMs / 3, "Reading notes");
-      const editing = setTimeout(step, this.delayMs * 2 / 3, "Editing notes");
+      setPhase(1);
+      const reading = setTimeout(setPhase, this.delayMs / 3, 2);
+      const editing = setTimeout(setPhase, this.delayMs * 2 / 3, 3);
       setTimeout(() => {
         clearTimeout(reading);
         clearTimeout(editing);

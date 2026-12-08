@@ -9,7 +9,7 @@ import { applyDuoToDom, watchCoverKeyboard, watchDuo } from "./lib/duo-browser.t
 import { connect } from "./lib/events.ts";
 import {
   applyRoute, applyTheme, botById, closeCompanion, currentPlaceBot, fail, go, goBack, isChatVisible, isCompanionOpen, isDuoOpenRail, isMobile, isOrdinaryMode, isPhoneTabMode, isTreeFloating, sidebarForm, loadBotsSoon, loadConversation, loadNotes, loadState, loadTasks, loadThreads, loadToday, loadTree,
-  markVisibleThreadRead, openCompanion, openThread, persist, refreshPage, routeFromHash, selectBot, setToast, showChat, showTab, store, syncDuo, updateBotActivity, type State,
+  markVisibleThreadRead, openCompanion, openThread, persist, refreshPage, routeFromHash, selectBot, setToast, showChat, showTab, store, syncDuo, updateBotActivity, updateThreadStream, type State,
 } from "./state.ts";
 import { appFilesChanged } from "./ui/apppage.ts";
 import { dismissBotChat, invalidateModelsCache, mountBot, startNewBotConversation, toggleBotPane } from "./ui/bot.ts";
@@ -614,6 +614,9 @@ function onLive(type: string, data: any): void {
       break;
     case "bot.activity":
       updateBotActivity(data);
+      break;
+    case "bot.stream":
+      updateThreadStream(data);
       break;
     case "seen.changed":
       clearTimeout(treeTimer);

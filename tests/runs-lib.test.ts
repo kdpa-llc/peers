@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   barPercent, dayBarSeries, formatBarStripSummary, formatDayTooltip, formatDuration,
-  formatRunLine, formatRunOrigin, formatRunsCount, formatRunStatus, formatTokens,
+  formatRunLine, formatRunOrigin, formatRunsCount, formatRunStatus, formatTokenBreakdown, formatTokens,
   stepDuration, stepIconName, stepIsLinkable, treeHasFile,
 } from "../web/lib/runs.ts";
 import type { DayUsage, TreeNode } from "../web/types.ts";
@@ -61,6 +61,7 @@ test("stepIconName, stepDuration, origin/status labels, and treeHasFile handle a
     "4 s",
   );
   assert.equal(formatRunOrigin("trigger"), "Trigger");
+  assert.equal(formatRunOrigin("handoff"), "Handoff");
   assert.equal(formatRunOrigin("chat"), "You");
   assert.equal(formatRunStatus("completed"), "Done");
   assert.equal(formatRunStatus("failed"), "Failed");
@@ -152,5 +153,63 @@ test("fix 10: partial token figures say 'or more', no-token days draw as active 
   assert.equal(
     formatBarStripSummary([{ date: "2026-11-03", runs: 0, duration_ms: 0, tokens: 0, usage_status: "none" }]),
     "No runs in the last 30 days.",
+  );
+});
+
+test("formatTokenBreakdown separates cached reads, cache writes, fresh input, output, and reasoning", () => {
+  assert.equal(
+    formatTokenBreakdown({
+      usage_status: "reported",
+      input_tokens: 106_979,
+      output_tokens: 379,
+      cached_input_tokens: 80_683,
+      cache_creation_tokens: 26_292,
+      reasoning_tokens: null,
+    }),
+    "81k cached · 26k cache write · 4 new in · 379 out",
+  );
+  assert.equal(
+    formatTokenBreakdown({
+      usage_status: "reported",
+      input_tokens: 12_500,
+      output_tokens: 820,
+      cached_input_tokens: 12_000,
+      cache_creation_tokens: 0,
+      reasoning_tokens: 310,
+    }),
+    "12k cached · 500 new in · 820 out (310 thinking)",
+  );
+  assert.equal(
+    formatTokenBreakdown({
+      usage_status: "reported",
+      input_tokens: 1_200,
+      output_tokens: 420,
+      cached_input_tokens: null,
+      cache_creation_tokens: null,
+      reasoning_tokens: null,
+    }),
+    "1.2k in · 420 out",
+  );
+  assert.equal(
+    formatTokenBreakdown({
+      usage_status: "partial",
+      input_tokens: 5_000,
+      output_tokens: 200,
+      cached_input_tokens: 4_000,
+      cache_creation_tokens: 0,
+      reasoning_tokens: null,
+    }),
+    "4k cached · 1k new in · 200 out (partial)",
+  );
+  assert.equal(
+    formatTokenBreakdown({
+      usage_status: "unavailable",
+      input_tokens: 1000,
+      output_tokens: 200,
+      cached_input_tokens: 500,
+      cache_creation_tokens: 0,
+      reasoning_tokens: null,
+    }),
+    null,
   );
 });

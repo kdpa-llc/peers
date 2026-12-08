@@ -13,7 +13,7 @@ import { AskConflictError, Conversations, type DisplayMessage, type ThreadView }
 import { DemoEngine, parseDemoStates, T3Engine, type BotEngine, type BotModel, type EngineThread, type T3OpenLinks } from "./engine.ts";
 import { FileTracker, sha256, type Attribution, type FileChange } from "./files.ts";
 import { DeletedPageConflictError, PageHistory, type PageVersionInfo } from "./history.ts";
-import { pairRunsToMessages, RunRecorder, type BotUsageReport, type StoredRun, type StoredRunStep, type VaultUsageReport } from "./runs.ts";
+import { pairRunsToMessages, RunRecorder, type BotUsageReport, type LiveWork, type StoredRun, type StoredRunStep, type VaultUsageReport } from "./runs.ts";
 import { scanSearch, SearchIndex, type SearchResult } from "./search.ts";
 import { AppError, appEntry, AppGrants, AppSessions, canRead, effectiveGrant, findApp, KIT_ROOT, MANIFEST, readManifest, type AppInfo } from "./apps.ts";
 import { AppServers, type SandboxMode } from "./appserver.ts";
@@ -163,8 +163,13 @@ export class VaultApp {
   private readonly atomicExclusiveFs?: Partial<AtomicExclusiveFs>;
   private unsubscribeEngine?: () => void;
   private unsubscribeActivity?: () => void;
+  private unsubscribeLiveWork?: () => void;
   /** Active summaries in arrival order, used for the bot's latest visible step. */
   private readonly liveSteps = new Map<string, string>();
+  /** Ephemeral structured live work (steps, thinking, streaming reply) per working thread. */
+  private readonly liveWorkMap = new Map<string, LiveWork>();
+  private readonly streamTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly streamLastSent = new Map<string, number>();
 
   private constructor(opts: OpenVaultOptions) {
     this.root = resolve(opts.root);
@@ -388,6 +393,7 @@ export class VaultApp {
     }
     app.runs.prune();
     app.unsubscribeActivity = app.engine.onActivity?.((id, activity) => app.onEngineActivity(id, activity));
+    app.unsubscribeLiveWork = app.engine.onLiveWork?.((id, work) => app.onEngineLiveWork(id, work));
     await app.engine.start();
     app.unsubscribeEngine = app.engine.onThread((t) => app.onEngineThread(t));
     await app.conversations.refreshAsks().catch(() => { /* best effort */ });
@@ -746,7 +752,10 @@ export class VaultApp {
   }
 
   private onEngineThread(t: EngineThread): void {
-    if (t.archived || t.state !== "working") this.onEngineActivity(t.id, undefined);
+    if (t.archived || t.state !== "working") {
+      this.onEngineActivity(t.id, undefined);
+      this.onEngineLiveWork(t.id, undefined);
+    }
     const view = this.conversations.onEngine(t);
     if (!view) return;
     const scope = view.origin === "brief" ? { ownersOnly: true } as const : undefined;
@@ -774,6 +783,66 @@ export class VaultApp {
     if (activity) this.liveSteps.set(threadId, activity);
     const scope = thread.origin === "brief" ? { ownersOnly: true } as const : undefined;
     this.bus.publish("bot.activity", { bot_id: thread.bot_id, thread_id: threadId, activity: activity ?? null }, scope);
+  }
+
+  private clearStreamTimer(threadId: string): void {
+    const timer = this.streamTimers.get(threadId);
+    if (timer) {
+      clearTimeout(timer);
+      this.streamTimers.delete(threadId);
+    }
+  }
+
+  private onEngineLiveWork(threadId: string, work: LiveWork | undefined): void {
+    const thread = this.conversations.view(threadId);
+    if (!work || !thread || thread.archived || thread.state !== "working") {
+      this.clearStreamTimer(threadId);
+      this.streamLastSent.delete(threadId);
+      const had = this.liveWorkMap.delete(threadId);
+      if (had && thread) {
+        const scope = thread.origin === "brief" ? { ownersOnly: true } as const : undefined;
+        this.bus.publish("bot.stream", { bot_id: thread.bot_id, thread_id: threadId, live: null }, scope);
+      }
+      return;
+    }
+    const prev = this.liveWorkMap.get(threadId);
+    const stepsChanged = !prev
+      || prev.steps.length !== work.steps.length
+      || prev.steps.some((s, i) => {
+        const next = work.steps[i];
+        return !next || s.id !== next.id || s.status !== next.status || s.summary !== next.summary;
+      });
+    this.liveWorkMap.set(threadId, work);
+    const scope = thread.origin === "brief" ? { ownersOnly: true } as const : undefined;
+    const now = Date.now();
+    const elapsed = now - (this.streamLastSent.get(threadId) ?? 0);
+    const STREAM_THROTTLE_MS = 120;
+    if (stepsChanged || elapsed >= STREAM_THROTTLE_MS) {
+      this.clearStreamTimer(threadId);
+      this.streamLastSent.set(threadId, now);
+      this.bus.publish("bot.stream", { bot_id: thread.bot_id, thread_id: threadId, live: work }, scope);
+      return;
+    }
+    if (!this.streamTimers.has(threadId)) {
+      const timer = setTimeout(() => {
+        this.streamTimers.delete(threadId);
+        const latest = this.liveWorkMap.get(threadId);
+        const cur = this.conversations.view(threadId);
+        if (!latest || !cur || cur.archived || cur.state !== "working") return;
+        this.streamLastSent.set(threadId, Date.now());
+        const curScope = cur.origin === "brief" ? { ownersOnly: true } as const : undefined;
+        this.bus.publish("bot.stream", { bot_id: cur.bot_id, thread_id: threadId, live: latest }, curScope);
+      }, Math.max(10, STREAM_THROTTLE_MS - elapsed));
+      timer.unref();
+      this.streamTimers.set(threadId, timer);
+    }
+  }
+
+  liveWorkFor(threadId: string, user?: VaultUser): LiveWork | undefined {
+    const thread = this.conversations.view(threadId, user?.id);
+    if (!thread || thread.archived || thread.state !== "working") return undefined;
+    if (thread.origin === "brief" && user && user.role !== "owner") return undefined;
+    return this.liveWorkMap.get(threadId) ?? this.engine.liveWork?.(threadId);
   }
 
   private recordFinishedRun(t: EngineThread): void {
@@ -960,7 +1029,12 @@ export class VaultApp {
     this.watcher?.stop();
     this.unsubscribeEngine?.();
     this.unsubscribeActivity?.();
+    this.unsubscribeLiveWork?.();
     this.liveSteps.clear();
+    for (const timer of this.streamTimers.values()) clearTimeout(timer);
+    this.streamTimers.clear();
+    this.streamLastSent.clear();
+    this.liveWorkMap.clear();
     await this.morningBrief.stop();
     await this.runs.stop();
     await this.push.stop();

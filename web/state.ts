@@ -13,7 +13,7 @@ import {
   applyDuoToDom, clearUrlDuoOverride, detectBrowserDuo, readDuoPreference, saveDuoPreference,
 } from "./lib/duo-browser.ts";
 import { Store } from "./lib/store.ts";
-import type { BotStatus, BriefSettings, BriefStart, BriefStatus, Conversation, DeletedPageInfo, Layout, LiveThreadUpdate, Mentioned, Message, Note, PageData, PageVersionsResponse, Route, SourceRow, SpaceCard, SpaceInfo, StateResponse, T3Links, TaskView, ThreadView, TrailNote, TreeNode, UserInfo } from "./types.ts";
+import type { BotStatus, BotStreamEvent, BriefSettings, BriefStart, BriefStatus, Conversation, DeletedPageInfo, Layout, LiveThreadUpdate, Mentioned, Message, Note, PageData, PageVersionsResponse, Route, SourceRow, SpaceCard, SpaceInfo, StateResponse, T3Links, TaskView, ThreadView, TrailNote, TreeNode, UserInfo } from "./types.ts";
 import { confirmDialog } from "./ui/common.ts";
 
 export const HAS_TASKS = true;
@@ -458,7 +458,41 @@ function patchTodayActivity<T extends { bots?: BotStatus[] }>(today: T, event: L
 
 function patchConversationActivity(conv: Conversation, event: LiveThreadUpdate): Conversation {
   const thread = applyThreadActivity(conv.thread, event);
-  return thread === conv.thread ? conv : { ...conv, thread };
+  if (thread === conv.thread) return conv;
+  const clearLive = (thread.state !== "working" || thread.archived) && conv.live;
+  return clearLive ? { ...conv, thread, live: null } : { ...conv, thread };
+}
+
+const pendingStreamReads = new Set<Map<string, BotStreamEvent>>();
+
+async function readWithStream<T>(read: () => Promise<T>, patch: (data: T, event: BotStreamEvent) => T): Promise<T> {
+  const events = new Map<string, BotStreamEvent>();
+  pendingStreamReads.add(events);
+  try {
+    let data: T = await read();
+    for (const event of events.values()) data = patch(data, event);
+    return data;
+  } finally {
+    pendingStreamReads.delete(events);
+  }
+}
+
+function patchConversationStream(conv: Conversation, event: BotStreamEvent): Conversation {
+  if (conv.thread.id !== event.thread_id || conv.thread.bot_id !== event.bot_id) return conv;
+  const live = conv.thread.state === "working" && !conv.thread.archived ? event.live : null;
+  if (live === conv.live) return conv;
+  return { ...conv, live };
+}
+
+export function updateThreadStream(event: BotStreamEvent): void {
+  for (const events of pendingStreamReads) {
+    events.delete(event.thread_id);
+    events.set(event.thread_id, event);
+  }
+  const cur = store.get().conversation;
+  if (!cur || cur.thread.id !== event.thread_id || cur.thread.bot_id !== event.bot_id) return;
+  const next = patchConversationStream(cur, event);
+  if (next !== cur) store.set({ conversation: next });
 }
 
 export function updateBotActivity(event: LiveThreadUpdate): void {
@@ -906,7 +940,10 @@ store.on(["screen", "route", "homeChat", "botCollapsed", "paneTab", "trail", "sh
 
 export async function loadConversation(threadId: string): Promise<void> {
   clearTimeout(pollTimer);
-  const c = await readWithActivity(() => api.get<Conversation>(`/api/threads/${encodeURIComponent(threadId)}`), patchConversationActivity);
+  const c = await readWithActivity(
+    () => readWithStream(() => api.get<Conversation>(`/api/threads/${encodeURIComponent(threadId)}`), patchConversationStream),
+    patchConversationActivity,
+  );
   if (store.get().threadId !== threadId) return;
   const pending = (store.get().conversation?.thread.id === threadId ? store.get().conversation!.messages : [])
     .filter((m) => m.pending && !c.messages.some((x) => x.role === "owner" && x.text === m.text));

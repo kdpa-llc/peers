@@ -7,7 +7,7 @@ import { icon } from "../lib/icons.ts";
 import {
   barPercent, dayBarSeries, EMPTY_RUNS_COPY, formatBarStripSummary, formatDayTooltip,
   formatDuration, formatRunLine, formatRunOrigin, formatRunsCount, formatRunStatus,
-  formatTokens, stepDuration, stepIconName, stepIsLinkable,
+  formatTokenBreakdown, formatTokens, stepDuration, stepIconName, stepIsLinkable,
 } from "../lib/runs.ts";
 import { ago } from "../lib/time.ts";
 import { botById, fail, go, openThread, showChat, store } from "../state.ts";
@@ -94,15 +94,27 @@ export function renderRunTrail(run: RunMessageSummary): HTMLElement {
         skeletonLines(["70%", "54%"], { compact: true, label: "Loading steps" })));
       return;
     }
+    const breakdown = formatTokenBreakdown(detail.run);
+    const modelLabel = detail.run.model?.trim() || "";
+    if (breakdown && !failed) btn.title = modelLabel ? `${breakdown} · ${modelLabel}` : breakdown;
+    const usageBar = breakdown || modelLabel
+      ? h("div", { class: "run-usage-bar" },
+          breakdown ? h("span", { class: "run-usage-breakdown" }, breakdown) : null,
+          modelLabel ? h("span", { class: "run-usage-model" }, modelLabel) : null)
+      : null;
     if (detail.steps.length === 0) {
       const msg = detail.steps_pruned
         ? "Step details are kept for 30 days."
         : "No tool steps were recorded for this reply.";
-      replace(listSlot, h("ol", { class: "run-steps empty" },
-        h("li", { class: "run-step muted" }, msg)));
+      replace(listSlot, h("div", { class: "run-detail-card" },
+        usageBar,
+        h("ol", { class: "run-steps empty" },
+          h("li", { class: "run-step muted" }, msg))));
       return;
     }
-    replace(listSlot, h("ol", { class: "run-steps" }, detail.steps.map(renderStepRow)));
+    replace(listSlot, h("div", { class: "run-detail-card" },
+      usageBar,
+      h("ol", { class: "run-steps" }, detail.steps.map(renderStepRow))));
   };
 
   const loadSteps = async (): Promise<void> => {

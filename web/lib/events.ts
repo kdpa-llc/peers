@@ -14,7 +14,7 @@ export type LiveHandlers = {
 
 const TYPES = [
   "file.changed", "tree.changed", "thread.updated", "bots.changed", "annotation.updated",
-  "seen.changed", "today.changed", "state.changed", "users.changed", "bot.activity",
+  "seen.changed", "today.changed", "state.changed", "users.changed", "bot.activity", "bot.stream",
 ];
 
 export function connect(h: LiveHandlers): () => void {

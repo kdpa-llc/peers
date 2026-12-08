@@ -473,3 +473,81 @@ test("markRead(threadId, upTo) does not clear newer replies and never moves seen
     await fx.close();
   }
 });
+
+test("peers-handoff dispatches once at depth 1, hides directive, attaches chips, and skips blocked targets", async () => {
+  const fx = await makeVault();
+  try {
+    const vaultId = botFor(fx.app, "");
+    const alphaId = botFor(fx.app, "Projects/Alpha");
+    const betaId = botFor(fx.app, "Projects/Beta");
+    const financesId = botFor(fx.app, "Areas/Finances");
+    // Pause Beta so we can verify paused targets are skipped.
+    fx.app.updateBot(betaId, { paused: true });
+
+    const { thread_id } = await fx.app.send({ botId: vaultId, text: "Sort my tasks" });
+    await fx.settle();
+
+    // Inject an assistant reply carrying a peers-handoff block targeting Alpha, Finances, paused Beta, self, and unknown.
+    const rawMessages = await fx.engine.messages(thread_id);
+    const lastBot = rawMessages.findLast((m) => m.role === "assistant")!;
+    lastBot.text = [
+      "Filed general items and passed the rest along.",
+      "```peers-handoff",
+      "- to: Alpha",
+      "  message: Move the launch task onto Projects/Alpha.",
+      "- to: Areas/Finances",
+      "  message: Move the budget task onto Areas/Finances.",
+      "- to: Beta",
+      "  message: Should be skipped because Beta is paused.",
+      "- to: Vault",
+      "  message: Should be skipped because self.",
+      "- to: Nonexistent Agent",
+      "  message: Should be skipped because unknown.",
+      "```",
+    ].join("\n");
+
+    const dispatched = await fx.app.conversations.processHandoffs(thread_id);
+    assert.equal(dispatched, 2, "only active non-self known targets receive handoffs");
+    await fx.settle();
+
+    // Duplicate call is idempotent: no second handoff is created.
+    const again = await fx.app.conversations.processHandoffs(thread_id);
+    assert.equal(again, 0);
+
+    // Source message hides the directive block and exposes clickable handoffs metadata.
+    const msgs = await fx.app.conversations.messages(thread_id);
+    const reply = msgs.find((m) => m.id === lastBot.id)!;
+    assert.equal(reply.text, "Filed general items and passed the rest along.");
+    assert.doesNotMatch(reply.text, /peers-handoff/);
+    assert.equal(reply.handoffs?.length, 2);
+    assert.deepEqual(reply.handoffs!.map((h) => h.bot).sort(), ["Alpha", "Finances"]);
+
+    // Target threads have origin: "handoff", from_thread set, unread true, and handoffFrom context.
+    const alphaHandoff = reply.handoffs!.find((h) => h.bot_id === alphaId)!;
+    const targetView = fx.app.conversations.view(alphaHandoff.thread_id)!;
+    assert.equal(targetView.origin, "handoff");
+    assert.equal(targetView.from_thread, thread_id);
+    assert.equal(targetView.unread, true);
+    const targetMsgs = await fx.app.conversations.messages(alphaHandoff.thread_id);
+    assert.match(targetMsgs[0]!.context!, /Handed off to you by Peers from the Vault agent/);
+    assert.equal(targetMsgs[0]!.text, "Move the launch task onto Projects/Alpha.");
+
+    // Strict depth-1 guard: if the handoff target itself emits peers-handoff, nothing chains.
+    const targetRaw = await fx.engine.messages(alphaHandoff.thread_id);
+    const targetReply = targetRaw.findLast((m) => m.role === "assistant")!;
+    targetReply.text = "Passing back.\n```peers-handoff\n- to: Finances\n  message: Loop attempt.\n```";
+    const chained = await fx.app.conversations.processHandoffs(alphaHandoff.thread_id);
+    assert.equal(chained, 0, "handoff threads never chain into depth-2 handoffs");
+    assert.equal(fx.app.conversations.list(financesId).length, 1, "Finances still has only the original handoff");
+
+    // Trigger threads also never dispatch handoffs.
+    const triggerThread = await fx.app.conversations.start(fx.app.requireBot(vaultId), "Daily check", { origin: "trigger" });
+    await fx.settle();
+    const trigRaw = await fx.engine.messages(triggerThread);
+    const trigReply = trigRaw.findLast((m) => m.role === "assistant")!;
+    trigReply.text = "Done.\n```peers-handoff\n- to: Alpha\n  message: From trigger.\n```";
+    assert.equal(await fx.app.conversations.processHandoffs(triggerThread), 0);
+  } finally {
+    await fx.close();
+  }
+});

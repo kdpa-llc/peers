@@ -14,13 +14,13 @@ import {
   DemoEngine, isProvider, type BotEngine, type BotModel, type DemoHoldState, type EngineMessage, type EngineThread,
   type Thinking, type ThreadState,
 } from "./engine.ts";
-import { brief, forDisplay, mentions, parseAsk, withContext, type Ask, type Speaker } from "./messages.ts";
+import { brief, forDisplay, mentions, parseAssistantReply, withContext, type Ask, type Speaker } from "./messages.ts";
 import type { RunMessageSummary } from "./runs.ts";
 import { findSpace } from "./spaces.ts";
 import type { Layout } from "./layout.ts";
 import { getUser, primaryOwnerId, type VaultSettings, type VaultUser } from "./state.ts";
 
-export type Origin = "chat" | "notes" | "trigger" | "mention" | "manual" | "setup" | "brief";
+export type Origin = "chat" | "notes" | "trigger" | "mention" | "handoff" | "manual" | "setup" | "brief";
 
 export type ModelLike = { provider?: string; model?: string; thinking?: string };
 
@@ -77,6 +77,13 @@ export type ThreadView = {
   ask?: { message_id: string; question: string; answers: string[] };
 };
 
+export type MessageHandoff = {
+  bot_id: string;
+  bot: string;
+  thread_id: string;
+  summary: string;
+};
+
 export type DisplayMessage = {
   id: string;
   role: "owner" | "bot" | "trigger" | "system";
@@ -89,6 +96,7 @@ export type DisplayMessage = {
   author_name?: string;
   run_id?: string;
   run?: RunMessageSummary;
+  handoffs?: MessageHandoff[];
   plain?: true;
 };
 
@@ -152,6 +160,7 @@ export class Conversations {
   private asks = new Map<string, Ask & { message_id: string; at: string }>();
   private readonly askGen = new Map<string, number>();
   private readonly answering = new Set<string>();
+  private readonly handoffsInFlight = new Set<string>();
 
   constructor(args: {
     db: DatabaseSync; engine: BotEngine; registry: BotRegistry; root: string; stateDir: string;
@@ -258,7 +267,7 @@ export class Conversations {
       `INSERT OR IGNORE INTO vault_threads (thread_id, bot_id, origin, trigger_id, from_thread, seen_at, created_at)
        VALUES (?, ?, ?, ?, ?, NULL, ?)`,
     ).run(threadId, bot.def.id, opts.origin, opts.trigger_id ?? null, opts.from_thread ?? null, nowIso);
-    if (opts.origin !== "trigger" && opts.origin !== "mention") {
+    if (opts.origin !== "trigger" && opts.origin !== "mention" && opts.origin !== "handoff") {
       this.db.prepare(
         `INSERT INTO vault_thread_reads (user_id, thread_id, seen_at) VALUES (?, ?, ?)
          ON CONFLICT(user_id, thread_id) DO UPDATE SET seen_at = excluded.seen_at`,
@@ -461,7 +470,34 @@ export class Conversations {
   async messages(threadId: string): Promise<DisplayMessage[]> {
     const row = this.row(threadId);
     if (!row) throw new Error(`no conversation ${threadId}`);
-    return (await this.engine.messages(threadId)).map((m) => display(m, row.origin)).filter((m) => m.text || m.notes || m.streaming);
+    const byMsg = this.handoffsForThread(threadId);
+    return (await this.engine.messages(threadId))
+      .map((m) => {
+        const d = display(m, row.origin);
+        const list = d.role === "bot" ? byMsg.get(m.id) : undefined;
+        return list?.length ? { ...d, handoffs: list } : d;
+      })
+      .filter((m) => m.text || m.notes || m.streaming || (m.handoffs?.length ?? 0) > 0);
+  }
+
+  private handoffsForThread(threadId: string): Map<string, MessageHandoff[]> {
+    const out = new Map<string, MessageHandoff[]>();
+    let rows: { source_message_id: string; target_bot_id: string; target_thread_id: string; summary: string }[];
+    try {
+      rows = this.db.prepare(
+        `SELECT source_message_id, target_bot_id, target_thread_id, summary
+         FROM vault_handoffs WHERE source_thread_id = ? ORDER BY created_at`,
+      ).all(threadId) as typeof rows;
+    } catch {
+      return out;
+    }
+    for (const r of rows) {
+      const bot = this.registry.get(r.target_bot_id)?.def.name ?? r.target_bot_id;
+      const list = out.get(r.source_message_id) ?? [];
+      list.push({ bot_id: r.target_bot_id, bot, thread_id: r.target_thread_id, summary: r.summary });
+      out.set(r.source_message_id, list);
+    }
+    return out;
   }
 
   unread(botId: string, userId = this.defaultUserId()): number {
@@ -532,11 +568,84 @@ export class Conversations {
       if (!cur || cur.archived || cur.state === "working") return;
       const last = msgs[msgs.length - 1];
       if (!last || last.role !== "assistant" || last.streaming) return;
-      const parsed = parseAsk(last.text);
+      const parsed = parseAssistantReply(last.text);
       if (parsed.ask) this.asks.set(threadId, { ...parsed.ask, message_id: last.id, at: last.createdAt });
     } catch {
       /* ignore: leave no entry */
     }
+  }
+
+  /**
+   * Dispatch trailing `peers-handoff` requests from a human-started conversation (depth 1).
+   * Never fires from triggers, briefs, mentions, or other handoffs, and records each delivery
+   * in `vault_handoffs` so restarts or duplicate events never re-send.
+   */
+  async processHandoffs(threadId: string): Promise<number> {
+    const v = this.view(threadId);
+    if (!v || v.archived || v.state === "working") return 0;
+    if (v.origin !== "chat" && v.origin !== "notes" && v.origin !== "manual") return 0;
+    const sourceBot = this.registry.get(v.bot_id);
+    if (!sourceBot) return 0;
+
+    let msgs: EngineMessage[];
+    try {
+      msgs = await this.engine.messages(threadId);
+    } catch {
+      return 0;
+    }
+    const last = msgs[msgs.length - 1];
+    if (!last || last.role !== "assistant" || last.streaming) return 0;
+    const { handoffs } = parseAssistantReply(last.text);
+    if (!handoffs.length) return 0;
+
+    const seenTargets = new Set<string>();
+    let dispatched = 0;
+    for (const h of handoffs) {
+      const target = this.registry.byNameOrPath(h.to);
+      if (!target || target.def.id === sourceBot.def.id || target.archived || target.def.paused || target.def.needs_review) {
+        continue;
+      }
+      if (seenTargets.has(target.def.id)) continue;
+      seenTargets.add(target.def.id);
+
+      const lockKey = `${threadId}\0${last.id}\0${target.def.id}`;
+      if (this.handoffsInFlight.has(lockKey)) continue;
+      try {
+        const exists = this.db.prepare(
+          "SELECT 1 FROM vault_handoffs WHERE source_thread_id = ? AND source_message_id = ? AND target_bot_id = ?",
+        ).get(threadId, last.id, target.def.id);
+        if (exists) continue;
+      } catch {
+        continue;
+      }
+
+      this.handoffsInFlight.add(lockKey);
+      try {
+        const summary = h.message.replace(/\s+/g, " ").trim().slice(0, 140);
+        const body = withContext(h.message, { handoffFrom: sourceBot.def.name });
+        const targetThreadId = await this.start(target, body, {
+          origin: "handoff",
+          from_thread: threadId,
+          title: titleFrom(`From ${sourceBot.def.name}: ${summary}`),
+        });
+        this.db.prepare(
+          `INSERT OR IGNORE INTO vault_handoffs
+             (source_thread_id, source_message_id, target_bot_id, target_thread_id, summary, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).run(threadId, last.id, target.def.id, targetThreadId, summary, this.now().toISOString());
+        dispatched++;
+      } catch {
+        /* best effort: never break source turn completion */
+      } finally {
+        this.handoffsInFlight.delete(lockKey);
+      }
+    }
+
+    if (dispatched > 0) {
+      const refreshed = this.view(threadId);
+      if (refreshed) this.changed(refreshed.bot_id, refreshed);
+    }
+    return dispatched;
   }
 
   /** A4: read the open questions of all non-archived conversations that have run, once at start. */
@@ -595,6 +704,7 @@ export class Conversations {
           const v = this.view(t.id);
           if (v) this.changed(v.bot_id, v);
         });
+        void this.processHandoffs(t.id);
       }
     }
     return view;
@@ -626,7 +736,7 @@ export class Conversations {
 
 function display(m: EngineMessage, origin: Origin): DisplayMessage {
   if (m.role === "assistant") {
-    const text = m.streaming || origin === "brief" ? m.text : parseAsk(m.text).text;
+    const text = m.streaming || origin === "brief" ? m.text : parseAssistantReply(m.text).text;
     return {
       id: m.id,
       role: "bot",

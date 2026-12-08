@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { T3Engine } from "../src/vault/engine.ts";
-import { latestLiveStep, liveStepSummary, redactLivePaths } from "../src/vault/runs.ts";
+import { T3Engine, type LiveWork } from "../src/vault/engine.ts";
+import {
+  cleanLiveAssistantText, extractLiveWorkFromProjection, latestLiveStep, LIVE_THINKING_MAX_CHARS,
+  liveStepEntry, liveStepSummary, redactLivePaths, sanitizeLiveThinking,
+} from "../src/vault/runs.ts";
 import type { T3ThreadSummary, T3TurnItem } from "../src/vault/t3/client.ts";
+import { botFor, makeVault } from "./helpers.ts";
 import { within } from "./timing.ts";
 
 test("R2 live steps share the run log's kinds and switch tense after a step ends", () => {
@@ -255,5 +259,198 @@ test("R2 T3 opens each working stream once, deduplicates updates, and interrupts
     assert.ok(frames.some((f) => f._tag === "Interrupt" && f.requestId === subscription(id)));
   } finally {
     await engine.stop();
+  }
+});
+
+test("live thinking sanitizer masks secrets and outside paths, keeps vault paths, and caps tail length", () => {
+  const raw = [
+    "Checking OPENAI_API_KEY=sk-live-secret-value in /Users/alice/private/secrets.md and /vault/Areas/Plan.md.",
+    "",
+    "",
+    "Next step: compare notes.",
+  ].join("\n");
+  const clean = sanitizeLiveThinking(raw, "/vault")!;
+  assert.doesNotMatch(clean, /sk-live-secret-value|\/Users\/alice|\/vault\//);
+  assert.match(clean, /secrets\.md/);
+  assert.match(clean, /Areas\/Plan\.md/);
+  assert.match(clean, /Next step: compare notes\./);
+  assert.doesNotMatch(clean, /\n\n\n/, "collapses repeated blank lines");
+
+  const huge = "Thought line with password=never-expose.\n".repeat(400) + "Final conclusion here.";
+  const capped = sanitizeLiveThinking(huge, "/vault")!;
+  assert.ok(capped.length <= LIVE_THINKING_MAX_CHARS + 4);
+  assert.doesNotMatch(capped, /never-expose/);
+  assert.match(capped, /Final conclusion here\./);
+  assert.equal(sanitizeLiveThinking("   \n\t  ", "/vault"), undefined);
+});
+
+test("cleanLiveAssistantText hides trailing complete and partial directive fences while keeping code blocks", () => {
+  assert.equal(
+    cleanLiveAssistantText("Answer here.\n```js\nconst x = 1;\n```\n\n```peers-handoff\n- to: Finances\n  message: hi"),
+    "Answer here.\n```js\nconst x = 1;\n```",
+  );
+  assert.equal(cleanLiveAssistantText("Done.\n```peers-as"), "Done.");
+  assert.equal(cleanLiveAssistantText("Done.\n```peers-ask\nquestion: Next?\n- Yes\n```"), "Done.");
+  assert.equal(cleanLiveAssistantText("```peers-handoff\n- to: Finances"), undefined);
+});
+
+test("extractLiveWorkFromProjection captures active steps, thinking, and streaming reply while ignoring old runs", () => {
+  const work = extractLiveWorkFromProjection({
+    runs: [
+      { id: "old", status: "completed", startedAt: "2026-12-05T09:00:00.000Z" },
+      { id: "cur", status: "running", workStartedAt: "2026-12-05T10:00:00.000Z" },
+    ],
+    turnItems: [
+      { id: "i0", kind: "file_search", query: "stale", runId: "old", status: "completed" },
+      { id: "i1", kind: "file_search", query: "inbox", runId: "cur", status: "completed" },
+      { id: "i2", kind: "dynamic_tool", toolName: "Read", input: { path: "/vault/inbox.org" }, runId: "cur", status: "running" },
+      { id: "i3", kind: "reasoning", text: "Need to check /Users/alice/private/x.md and /vault/inbox.org.", runId: "cur" },
+    ],
+    messages: [
+      { id: "m1", role: "assistant", text: "Old reply", streaming: false, createdAt: "2026-12-05T09:01:00.000Z", runId: "old" },
+      { id: "m2", role: "assistant", text: "Filing your tasks now…\n```peers-han", streaming: true, createdAt: "2026-12-05T10:00:05.000Z", runId: "cur" },
+    ],
+  }, "/vault", "cur")!;
+  assert.equal(work.startedAt, "2026-12-05T10:00:00.000Z");
+  assert.equal(work.steps.length, 2);
+  assert.equal(work.steps[0]!.status, "done");
+  assert.equal(work.steps[0]!.summary, "Searched files for inbox");
+  assert.equal(work.steps[1]!.status, "running");
+  assert.equal(work.steps[1]!.summary, "Reading inbox.org");
+  assert.match(work.thinking!, /x\.md and inbox\.org/);
+  assert.doesNotMatch(work.thinking!, /\/Users\/alice/);
+  assert.equal(work.text, "Filing your tasks now…");
+  assert.equal(liveStepEntry({ id: "err1", kind: "error", message: "boom" })!.status, "failed");
+});
+
+test("T3Engine streams live steps, thinking, and assistant text and clears them on completion", async (t) => {
+  const at = "2026-12-05T10:00:00.000Z";
+  const thread = (id: string, status: string, activeRunId?: string): T3ThreadSummary => ({
+    id, projectId: "project", title: id, status, activeRunId, createdAt: at, updatedAt: at,
+  });
+  const frames: Frame[] = [];
+  const replies = new EventTarget();
+  let ws: MockSocket;
+  class MockSocket extends EventTarget {
+    static OPEN = 1;
+    readyState = MockSocket.OPEN;
+    constructor() {
+      super();
+      ws = this;
+      queueMicrotask(() => this.dispatchEvent(new Event("open")));
+    }
+    send(data: string) {
+      const frame = JSON.parse(data) as Frame;
+      frames.push(frame);
+      replies.dispatchEvent(new Event(frame.tag ?? frame._tag));
+      if (frame.tag && !frame.tag.startsWith("orchestration.subscribe")) {
+        queueMicrotask(() => this.message({ _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: {} } }));
+      }
+    }
+    message(data: unknown) { this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(data) })); }
+    close() { this.readyState = 3; this.dispatchEvent(new Event("close")); }
+  }
+  const nextFrame = (tag: string) => within(new Promise<void>((done) => {
+    replies.addEventListener(tag, () => done(), { once: true });
+  }), `mock socket did not send ${tag}`);
+  const nativeSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket")!;
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, writable: true, value: MockSocket });
+  t.after(() => Object.defineProperty(globalThis, "WebSocket", nativeSocket));
+  t.mock.method(globalThis, "fetch", async (url: string) => Response.json(
+    url.endsWith("/shell") ? { threads: [thread("one", "running", "run-1")] } : { ticket: "fixture" },
+  ));
+  const engine = new T3Engine({ baseDir: "/state", vaultRoot: "/vault", homes: { claude: "/state/claude", codex: "/state/codex" }, bin: "fixture" });
+  t.mock.method(engine.runtime, "start", async () => "fixture");
+  t.mock.method(engine.runtime, "stop", async () => {});
+  t.mock.method(engine.runtime, "token", async () => "fixture");
+
+  const streamEvents: [string, LiveWork | undefined][] = [];
+  engine.onLiveWork((id, work) => streamEvents.push([id, work]));
+
+  const subscription = (id: string) => frames.findLast((f) => f.tag === "orchestration.subscribeThread" && f.payload?.threadId === id)?.id;
+  const chunk = (id: string, ...values: unknown[]) => ws.message({ _tag: "Chunk", requestId: id, values });
+  const ev = (sequence: number, type: string, payload: unknown) => ({
+    kind: "event", sequence, event: { type, threadId: "one", runId: "run-1", occurredAt: at, payload },
+  });
+  const update = (summary: T3ThreadSummary) => chunk(
+    frames.find((f) => f.tag === "orchestration.subscribeShell")!.id!, { kind: "thread.updated", thread: summary },
+  );
+
+  const shellOpen = nextFrame("orchestration.subscribeShell");
+  await engine.start();
+  try {
+    await shellOpen;
+    const one = subscription("one")!;
+    chunk(one,
+      ev(1, "turn-item.updated", { item: { id: "t1", kind: "reasoning", text: "Planning edits for /vault/inbox.org with token=secret123" } }),
+      ev(2, "turn-item.updated", { item: { id: "s1", kind: "dynamic_tool", toolName: "Read", input: { path: "/vault/inbox.org" }, status: "running" } }),
+      ev(3, "turn-item.updated", { item: { id: "s1", kind: "dynamic_tool", toolName: "Read", input: { path: "/vault/inbox.org" }, status: "completed" } }),
+      ev(4, "message.updated", { id: "m1", role: "assistant", text: "All set with your tasks.", streaming: true }),
+    );
+    const live = engine.liveWork("one")!;
+    assert.ok(live);
+    assert.equal(live.steps.length, 1, "updating the same step replaces it in place");
+    assert.equal(live.steps[0]!.status, "done");
+    assert.equal(live.steps[0]!.summary, "Read inbox.org");
+    assert.match(live.thinking!, /inbox\.org/);
+    assert.doesNotMatch(live.thinking!, /secret123/);
+    assert.equal(live.text, "All set with your tasks.");
+    // Reasoning never leaks into bot.activity summary.
+    assert.equal(engine.activity("one"), "Read inbox.org");
+
+    update(thread("one", "completed"));
+    assert.equal(engine.liveWork("one"), undefined);
+    assert.equal(streamEvents.at(-1)?.[1], undefined);
+  } finally {
+    await engine.stop();
+  }
+});
+
+test("VaultApp bot.stream publishes live work, clears on idle, and scopes morning brief to owners only (#16)", async () => {
+  const fx = await makeVault();
+  try {
+    const member = fx.app.createUser("Alex", "member");
+    const owner = fx.app.getUser(fx.app.primaryOwnerId)!;
+    const alpha = botFor(fx.app, "Projects/Alpha");
+
+    const streamEvents: { data: Record<string, unknown>; ownersOnly?: true }[] = [];
+    let memberSeenLive: unknown;
+    let briefMemberLive: unknown = "unset";
+    let briefOwnerLive: unknown;
+    const unsub = fx.app.bus.subscribe((e) => {
+      if (e.type !== "bot.stream") return;
+      streamEvents.push({ data: e.data, ...(e.ownersOnly ? { ownersOnly: true } : {}) });
+      const tid = String(e.data.thread_id ?? "");
+      if (e.data.live !== null) {
+        if (e.ownersOnly) {
+          briefOwnerLive = fx.app.liveWorkFor(tid, owner);
+          briefMemberLive = fx.app.liveWorkFor(tid, member);
+        } else {
+          memberSeenLive = fx.app.liveWorkFor(tid, member);
+        }
+      }
+    });
+
+    const sent = await fx.app.send({ botId: alpha, text: "Check Alpha notes" });
+    await fx.settle();
+    assert.ok(memberSeenLive && typeof memberSeenLive === "object");
+    assert.equal(fx.app.liveWorkFor(sent.thread_id, owner), undefined, "cleared after finishing");
+    const chatStreams = streamEvents.filter((e) => e.data.thread_id === sent.thread_id);
+    assert.ok(chatStreams.some((e) => e.data.live !== null));
+    assert.ok(chatStreams.some((e) => e.data.live === null));
+    assert.ok(chatStreams.every((e) => !e.ownersOnly), "regular chat stream is visible to vault members");
+
+    // Morning brief stream stays owners-only (CONTRACT_TESTS #16).
+    const vaultBot = fx.app.requireBot(botFor(fx.app, ""));
+    const briefThread = await fx.app.conversations.start(vaultBot, "Draft the brief", { origin: "brief" });
+    await fx.settle();
+    assert.ok(briefOwnerLive && typeof briefOwnerLive === "object", "owner sees brief liveWork");
+    assert.equal(briefMemberLive, undefined, "member cannot read brief liveWork");
+    const briefStreams = streamEvents.filter((e) => e.data.thread_id === briefThread);
+    assert.ok(briefStreams.length > 0);
+    assert.ok(briefStreams.every((e) => e.ownersOnly === true), "brief bot.stream events are strictly ownersOnly");
+    unsub();
+  } finally {
+    await fx.close();
   }
 });
