@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { extname, rootKindOf, visibleName, type RootKind } from "./paths.ts";
 
 export type Roots = Partial<Record<RootKind, string>>;
-export type FileKind = "page" | "image" | "svg" | "pdf" | "text" | "app" | "other";
+export type FileKind = "page" | "image" | "svg" | "pdf" | "audio" | "video" | "text" | "app" | "other";
 export type WalkOptions = {
   skipDir?: (rel: string) => boolean;
   onUnreadableDir?: (rel: string, err: unknown) => void;
@@ -52,6 +52,8 @@ export function kindOf(rel: string): FileKind {
   if ([".png", ".jpg", ".jpeg", ".gif", ".webp"].includes(ext)) return "image";
   if (ext === ".svg") return "svg";
   if (ext === ".pdf") return "pdf";
+  if ([".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac"].includes(ext)) return "audio";
+  if ([".mp4", ".webm", ".mov"].includes(ext)) return "video";
   if (ext === ".html" || ext === ".htm") return "app";
   if ([".txt", ".csv", ".json"].includes(ext)) return "text";
   return "other";

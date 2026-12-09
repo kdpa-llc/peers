@@ -831,7 +831,7 @@ test("static assets include ETag + Content-Length, revalidate with 304, serve bo
 
     const sw = await call(port, "/sw.js");
     assert.equal(sw.headers["service-worker-allowed"], "/");
-    assert.match(sw.body, /peers-shell-v47/);
+    assert.match(sw.body, /peers-shell-v48/);
     assert.match(sw.body, /endsWith\("\.ts"\)/);
     assert.match(sw.body, /endsWith\("\.js"\)/);
     assert.doesNotMatch(sw.body, /"\/web\/boot-guard\.js"/);
@@ -1470,4 +1470,67 @@ test("U2 fix 1: POST /api/files/move returns 409 for single-file and folder clas
     assert.equal(existsSync(join(root, "MoveSrc/p0.md")), true);
     assert.equal(fx.app.history.list("MoveDst/p0.md").length, 1);
   });
+});
+
+test("serveRaw streams inline audio with HTTP Range (206/416/HEAD) and malformed static paths return 400", async () => {
+  await withServer(async (port, server, root, fx) => {
+    const cookie = await pair(port, server);
+    const clip = Buffer.concat([Buffer.from("ID3\x03\x00\x00\x00\x00\x00\x00"), Buffer.from("0123456789abcdefghij")]);
+    mkdirSync(join(root, "Notes"), { recursive: true });
+    writeFileSync(join(root, "Notes/sample.mp3"), clip);
+    fx.app.scan();
+
+    // Malformed percent-encoding in static path returns 400 instead of throwing 500.
+    const bad = await call(port, "/%ZZ");
+    assert.equal(bad.status, 400);
+
+    // HEAD returns audio/mpeg + Accept-Ranges + exact Content-Length without body.
+    const head = await call(port, `/api/raw?path=${encodeURIComponent("Notes/sample.mp3")}`, {
+      method: "HEAD",
+      headers: { cookie },
+    });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers["content-type"], "audio/mpeg");
+    assert.equal(head.headers["accept-ranges"], "bytes");
+    assert.equal(head.headers["content-length"], String(clip.length));
+    assert.equal(head.body, "");
+
+    // Byte range request returns 206 Partial Content with exact slice.
+    const partial = await call(port, `/api/raw?path=${encodeURIComponent("Notes/sample.mp3")}`, {
+      headers: { cookie, range: "bytes=10-19" },
+    });
+    assert.equal(partial.status, 206);
+    assert.equal(partial.headers["content-range"], `bytes 10-19/${clip.length}`);
+    assert.equal(partial.headers["content-length"], "10");
+    assert.equal(partial.body, "0123456789");
+
+    // Out-of-bounds range returns 416.
+    const oob = await call(port, `/api/raw?path=${encodeURIComponent("Notes/sample.mp3")}`, {
+      headers: { cookie, range: "bytes=999-1000" },
+    });
+    assert.equal(oob.status, 416);
+    assert.equal(oob.headers["content-range"], `bytes */${clip.length}`);
+
+    // readFile classifies .mp3 as audio.
+    const meta = fx.app.readFile("Notes/sample.mp3") as { kind: string };
+    assert.equal(meta.kind, "audio");
+  });
+});
+
+test("FsWatcher handles asynchronous handle errors without crashing the process", async () => {
+  const { FsWatcher } = await import("../src/vault/watch.ts");
+  const dir = mkdtempSync(join(tmpdir(), "peers-watch-err-"));
+  const seen: unknown[] = [];
+  const watcher = new FsWatcher(dir, (err) => seen.push(err));
+  try {
+    watcher.start(() => {});
+    const handle = Reflect.get(watcher, "handle") as import("node:fs").FSWatcher | undefined;
+    assert.ok(handle, "watcher created an fs handle");
+    assert.doesNotThrow(() => handle.emit("error", Object.assign(new Error("EACCES simulated"), { code: "EACCES" })));
+    assert.equal(seen.length, 1);
+    assert.equal(Reflect.get(watcher, "handle"), undefined, "failed handle is torn down cleanly");
+  } finally {
+    watcher.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

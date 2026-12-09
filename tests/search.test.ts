@@ -973,3 +973,22 @@ test("hyphenated queries match adjacent parts in order with prefix on the last, 
     await fx.close();
   }
 });
+
+test("punctuated technical queries (C++, C#, 50%, foo:bar) match literally on both FTS5 and scanSearch", async () => {
+  const fx = await makeVault({
+    files: {
+      "Notes/Languages.md": "# Languages\n\nEvaluating C++ and C# tooling with foo:bar config at 50% load.\n",
+      "Notes/Contract.md": "# Contract\n\nReview contract terms for 500 units and foo bar layout.\n",
+    },
+  });
+  try {
+    for (const q of ["C++", "C#", "50%", "foo:bar"]) {
+      const ftsPaths = fx.app.search(q).map((r) => r.path);
+      const scanPaths = scanSearch(fx.app.vault, q).map((r) => r.path);
+      assert.deepEqual(ftsPaths, ["Notes/Languages.md"], `FTS5 should match only literal ${q}`);
+      assert.deepEqual(scanPaths, ["Notes/Languages.md"], `scanSearch should match only literal ${q}`);
+    }
+  } finally {
+    await fx.close();
+  }
+});

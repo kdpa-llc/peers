@@ -78,7 +78,7 @@ export type TreeNode = {
   name: string;
   path: string;
   type: "dir" | "file";
-  kind?: "page" | "image" | "svg" | "pdf" | "text" | "app" | "other";
+  kind?: "page" | "image" | "svg" | "pdf" | "audio" | "video" | "text" | "app" | "other";
   size?: number;
   mtime?: number;
   root?: "inbox" | "projects" | "areas" | "resources" | "archive";

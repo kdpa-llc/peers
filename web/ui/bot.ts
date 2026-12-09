@@ -2321,7 +2321,7 @@ function chatView(bot: BotStatus): Node {
     grow();
     syncSendButton();
     if (phoneChat) updateContextChips();
-    const m = /@([\w -]{0,20})$/.exec(input.value.slice(0, input.selectionStart ?? input.value.length));
+    const m = MENTION_TRIGGER_RE.exec(input.value.slice(0, input.selectionStart ?? input.value.length));
     if (m) showMentions(mentions, input, m[1]!);
     else mentions.classList.add("hidden");
   });
@@ -2340,6 +2340,25 @@ function chatView(bot: BotStatus): Node {
     input.addEventListener("focus", () => updateContextChips());
   }
   input.addEventListener("keydown", (e) => {
+    const mentionsOpen = !mentions.classList.contains("hidden");
+    if (mentionsOpen && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End")) {
+      const opts = [...mentions.querySelectorAll<HTMLButtonElement>("button.mention-opt")];
+      if (opts.length > 0) {
+        e.preventDefault();
+        const cur = opts.findIndex((b) => b.classList.contains("active"));
+        const nextIdx = e.key === "Home" ? 0
+          : e.key === "End" ? opts.length - 1
+          : e.key === "ArrowDown" ? (cur < 0 ? 0 : (cur + 1) % opts.length)
+          : (cur <= 0 ? opts.length - 1 : cur - 1);
+        for (let i = 0; i < opts.length; i++) {
+          const on = i === nextIdx;
+          opts[i]!.classList.toggle("active", on);
+          opts[i]!.setAttribute("aria-selected", on ? "true" : "false");
+        }
+        opts[nextIdx]?.scrollIntoView({ block: "nearest" });
+        return;
+      }
+    }
     if (e.key === "Enter") {
       const action = chatComposerEnterAction({
         key: e.key,
@@ -2349,11 +2368,13 @@ function chatView(bot: BotStatus): Node {
         isComposing: e.isComposing,
         keyCode: e.keyCode,
         hasFinePointer: hasFinePointer(),
-        mentionsOpen: !mentions.classList.contains("hidden"),
+        mentionsOpen,
       });
       if (action === "pick-mention") {
         e.preventDefault();
-        (mentions.querySelector("button") as HTMLButtonElement | null)?.click();
+        const pick = mentions.querySelector<HTMLButtonElement>("button.mention-opt.active")
+          ?? mentions.querySelector<HTMLButtonElement>("button");
+        pick?.click();
         return;
       }
       if (action === "send") {
@@ -2362,7 +2383,7 @@ function chatView(bot: BotStatus): Node {
         return;
       }
     }
-    if (e.key === "Escape" && !mentions.classList.contains("hidden")) {
+    if (e.key === "Escape" && mentionsOpen) {
       e.stopPropagation();
       mentions.classList.add("hidden");
     }
@@ -2411,15 +2432,44 @@ function chatView(bot: BotStatus): Node {
   return root;
 }
 
+const MENTION_TRIGGER_RE = /(?:^|[\s([{"'])@([^\n@]{0,40})$/;
+
 function showMentions(list: HTMLElement, input: HTMLTextAreaElement, prefix: string): void {
-  const bots = store.get().bots.filter((b) => b.id !== store.get().botId && !b.archived && b.name.toLowerCase().startsWith(prefix.toLowerCase())).slice(0, 6);
-  if (!bots.length) { list.classList.add("hidden"); return; }
-  replace(list, bots.map((b) => h("button", {
+  const q = prefix.trim().toLowerCase();
+  const candidates = store.get().bots
+    .filter((b) => b.id !== store.get().botId && !b.archived)
+    .map((b, idx) => {
+      const low = b.name.toLowerCase();
+      let rank = 3;
+      if (!q) rank = 0;
+      else if (low.startsWith(q)) rank = 0;
+      else if (low.split(/[\s·/_-]+/).some((w) => w.startsWith(q))) rank = 1;
+      else if (low.includes(q)) rank = 2;
+      return { bot: b, rank, idx };
+    })
+    .filter((x) => x.rank < 3)
+    .sort((a, b) => a.rank - b.rank || a.idx - b.idx)
+    .map((x) => x.bot);
+  if (!candidates.length) { list.classList.add("hidden"); return; }
+  replace(list, candidates.map((b, i) => h("button", {
     type: "button",
     role: "option",
+    class: ["mention-opt", i === 0 && "active"],
+    "aria-selected": i === 0 ? "true" : "false",
+    onmouseenter: (e: MouseEvent) => {
+      const target = e.currentTarget as HTMLButtonElement;
+      for (const opt of list.querySelectorAll<HTMLButtonElement>("button.mention-opt")) {
+        const on = opt === target;
+        opt.classList.toggle("active", on);
+        opt.setAttribute("aria-selected", on ? "true" : "false");
+      }
+    },
     onclick: () => {
       const pos = input.selectionStart ?? input.value.length;
-      const before = input.value.slice(0, pos).replace(/@[\w -]{0,20}$/, `@${b.name} `);
+      const head = input.value.slice(0, pos);
+      const m = MENTION_TRIGGER_RE.exec(head);
+      const atOffset = m ? head.lastIndexOf("@") : -1;
+      const before = atOffset >= 0 ? `${head.slice(0, atOffset)}@${b.name} ` : `${head}@${b.name} `;
       input.value = before + input.value.slice(pos);
       list.classList.add("hidden");
       input.focus();
@@ -2429,7 +2479,10 @@ function showMentions(list: HTMLElement, input: HTMLTextAreaElement, prefix: str
       chatRefs?.syncSendButton?.();
       chatRefs?.updateChips?.();
     },
-  }, crew(b, 22), b.name, h("span", { class: "muted", style: { marginLeft: "auto", fontSize: "var(--fs-caption)" } }, "also gets this"))));
+  },
+    crew(b, 22),
+    h("span", { class: "mention-name", title: b.name }, b.name),
+    h("span", { class: "mention-hint muted" }, "also gets this"))));
   list.classList.remove("hidden");
 }
 
@@ -2808,7 +2861,7 @@ function describe(t: Trigger): string {
   return `${t.every === "weekday" ? "Every weekday" : "Every day"} at ${t.at ?? "09:00"}`;
 }
 
-export function triggersView(bot: BotStatus): Node {
+export function triggersView(bot: BotStatus, opts: { showIntro?: boolean } = {}): Node {
   const host = h("div", { class: "tab-scroll" }, skeletonLines(["55%", "88%", "70%"], { compact: true, label: "Loading triggers" }));
   void (async () => {
     try {
@@ -2818,16 +2871,16 @@ export function triggersView(bot: BotStatus): Node {
           const data = await api.patch<BotDetail>(`/api/bots/${bot.id}`, { triggers: next });
           detailCache = { id: bot.id, data };
           await loadState();
-          replace(host, ...triggersBody(bot, data, save).childNodes);
+          replace(host, ...triggersBody(bot, data, save, opts).childNodes);
         } catch (err) { fail(err); }
       };
-      replace(host, ...triggersBody(bot, d, save).childNodes);
+      replace(host, ...triggersBody(bot, d, save, opts).childNodes);
     } catch (err) { fail(err); }
   })();
   return host;
 }
 
-function triggersBody(bot: BotStatus, d: BotDetail, save: (t: Trigger[]) => Promise<void>): HTMLElement {
+function triggersBody(bot: BotStatus, d: BotDetail, save: (t: Trigger[]) => Promise<void>, opts: { showIntro?: boolean } = {}): HTMLElement {
   const liveBot = botById(bot.id) ?? bot;
   const triggers = d.def.triggers ?? [];
   const nextRun = d.next_run ?? liveBot.next_run;
@@ -2937,7 +2990,7 @@ function triggersBody(bot: BotStatus, d: BotDetail, save: (t: Trigger[]) => Prom
     prompt.focus();
   };
   return h("div", null,
-    h("p", { class: "tab-intro" }, "When this agent gets to work without you. A trigger keeps one conversation unless set to start a new one each run. New triggers start switched on; pause any trigger at any time."),
+    opts.showIntro === false ? null : h("p", { class: "tab-intro" }, "When this agent gets to work without you. A trigger keeps one conversation unless set to start a new one each run. New triggers start switched on; pause any trigger at any time."),
     triggers.length ? triggers.map((t, idx) => h("div", { class: ["trigger-row", !t.enabled && "off"] },
       icon(t.kind === "file_change" ? "folder" : "clock", 18),
       h("div", { class: "what" },

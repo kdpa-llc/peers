@@ -56,7 +56,7 @@ export function renderBotSettings(id: string): Node {
       : h("div", { class: "setup-scope" }, ...scopeContent),
     setupView(bot));
   const memoryEl = section("memory", "Memory", "What this agent carries from one conversation to the next: a page in its folder that it reads and adds to.", memoryView(bot));
-  const triggersEl = section("triggers", "Triggers", "When this agent works without you. New triggers start switched on; pause any trigger at any time.", triggersView(bot));
+  const triggersEl = section("triggers", "Triggers", "When this agent gets to work without you. A trigger keeps one conversation unless set to start a new one each run. New triggers start switched on; pause any trigger at any time.", triggersView(bot, { showIntro: false }));
   const useEl = section("use", "Use", "Runs, time and tokens recorded for this agent.", renderBotUsageCard(bot, () => disposed));
   const sectionEls = new Map<string, HTMLElement>([
     ["bot-setup", setupEl],

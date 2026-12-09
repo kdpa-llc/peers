@@ -25,7 +25,7 @@ import { finishAfterMotion } from "../lib/motion.ts";
 import { api, q } from "../lib/api.ts";
 import { ago } from "../lib/time.ts";
 import {
-  botById, currentPageHeader, go, goBack, isOrdinaryMode, loadSources, rawUrl, resolveRelative, resolveWiki, store, type State,
+  botById, currentPageHeader, go, goBack, isOrdinaryMode, loadSources, rawUrl, resolveRelative, resolveWiki, store, toast, type State,
 } from "../state.ts";
 import type { PageData } from "../types.ts";
 import { confirmDialog, draftNoteCount, skeletonLines, withButtonLoading } from "./common.ts";
@@ -105,6 +105,29 @@ export function scrollToLine(path: string, line: number): void {
     if (tries < 30) scrollTimer = window.setTimeout(attempt, 100);
   };
   scrollTimer = window.setTimeout(attempt, 100);
+}
+
+function headingSlug(heading: string): string {
+  return heading.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").trim().replace(/\s+/g, "-");
+}
+
+function scrollToHeading(path: string, heading: string): void {
+  const id = `h-${headingSlug(heading)}`;
+  clearTimeout(scrollTimer);
+  let tries = 0;
+  const attempt = (): void => {
+    tries++;
+    if (store.get().page?.path === path) {
+      const target = document.getElementById(id);
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+        flashPageTarget(target);
+        return;
+      }
+    }
+    if (tries < 30) scrollTimer = window.setTimeout(attempt, 100);
+  };
+  scrollTimer = window.setTimeout(attempt, 60);
 }
 
 export function mountPage(pane: HTMLElement): void {
@@ -1248,9 +1271,10 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
       resolveVault: (href) => resolveRelative(href, page.path),
       open: (path, heading) => {
         go({ view: "page", path });
-        if (heading) setTimeout(() => document.getElementById(`h-${heading.toLowerCase().replace(/\s+/g, "-")}`)?.scrollIntoView(), 300);
+        if (heading) scrollToHeading(path, heading);
       },
       rawUrl,
+      onMissing: (label) => toast(`No matching heading or page for “${label}”`),
     }));
     // A page new since you looked is all new: the chip says so, without marking every line.
     if (page.change && !page.change.created) markChanges(body, page);
@@ -1259,6 +1283,28 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
     body.append(h("img", { src: rawUrl(page.path), alt: title, draggable: "false", class: "image-target" }));
   } else if (page.kind === "pdf") {
     body.append(renderPdf(page.path));
+  } else if (page.kind === "audio") {
+    const fileLabel = page.path.split("/").pop() ?? page.path;
+    const url = rawUrl(page.path);
+    body.append(
+      h("div", { class: "media-card" },
+        h("div", { class: "media-head" },
+          icon("audio", 20),
+          h("span", { class: "media-name", title: page.path }, fileLabel),
+          h("a", { class: "media-dl", href: url, download: fileLabel }, "Download")),
+        h("audio", { class: "media-player audio", controls: true, preload: "metadata", src: url })),
+    );
+  } else if (page.kind === "video") {
+    const fileLabel = page.path.split("/").pop() ?? page.path;
+    const url = rawUrl(page.path);
+    body.append(
+      h("div", { class: "media-card" },
+        h("video", { class: "media-player video", controls: true, playsinline: true, preload: "metadata", src: url }),
+        h("div", { class: "media-head" },
+          icon("video", 20),
+          h("span", { class: "media-name", title: page.path }, fileLabel),
+          h("a", { class: "media-dl", href: url, download: fileLabel }, "Download"))),
+    );
   } else if (page.kind === "text" && page.content !== undefined) {
     body.append(h("pre", { class: "plain-text" }, page.content));
   } else {

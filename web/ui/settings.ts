@@ -1317,8 +1317,15 @@ function layoutView(isDisposed: () => boolean): HTMLElement {
       const areas = new Map<string, HTMLTextAreaElement>();
       const fields = LAYOUT_FIELDS.map((f) => {
         const vals = l[f.key] ?? [];
-        const area = h("textarea", { rows: Math.max(1, Math.min(2, vals.length)), placeholder: f.placeholder, "aria-label": f.label }) as HTMLTextAreaElement;
-        area.value = vals.join("\n");
+        const fitRows = (text: string): number => Math.max(2, Math.min(10, text.split("\n").length));
+        const text = vals.join("\n");
+        const area = h("textarea", {
+          rows: fitRows(text),
+          placeholder: f.placeholder,
+          "aria-label": f.label,
+          oninput: () => { area.rows = fitRows(area.value); },
+        }) as HTMLTextAreaElement;
+        area.value = text;
         areas.set(f.key, area);
         return h("div", { class: "field" },
           h("label", null, f.label),

@@ -21,7 +21,7 @@ export type MdInline =
   | { t: "text"; v: string }
   | { t: "code"; v: string }
   | { t: "em" | "strong" | "del" | "mark"; c: MdInline[] }
-  | { t: "link"; href: string; kind: LinkKind; c: MdInline[] }
+  | { t: "link"; href: string; kind: LinkKind; heading?: string; c: MdInline[] }
   | { t: "wikilink"; target: string; heading?: string; label: string }
   | { t: "img"; src: string; kind: LinkKind; alt: string }
   | { t: "embed"; target: string; label?: string }

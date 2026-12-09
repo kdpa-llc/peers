@@ -337,7 +337,7 @@ function node(n: TreeNode, current: string, depth: number): Node {
     },
       h("span", { class: "twisty" }),
       // A page with its own agent shows the agent.
-      bot ? crew(bot, 22) : h("span", { class: "file-icon" }, icon(n.kind === "pdf" ? "pdf" : n.kind === "image" || n.kind === "svg" ? "image" : n.kind === "app" ? "app" : "file", 15)),
+      bot ? crew(bot, 22) : h("span", { class: "file-icon" }, icon(n.kind === "pdf" ? "pdf" : n.kind === "image" || n.kind === "svg" ? "image" : n.kind === "audio" ? "audio" : n.kind === "video" ? "video" : n.kind === "app" ? "app" : "file", 15)),
       // A page agent is shown by its name ("Personal website"), not its file name.
       h("span", { class: "label", title: n.path }, bot ? bot.name : stripPageExt(n.name)),
       isSource(n.path)

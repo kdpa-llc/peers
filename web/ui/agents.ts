@@ -91,14 +91,27 @@ function subtreeHasActive(node: AgentTreeNode<BotStatus>, activeIds: ReadonlySet
   return node.children.some((child) => subtreeHasActive(child, activeIds));
 }
 
-function agentFiles(bot: BotStatus, current: string): HTMLElement | null {
+function collectDescendantIds(node: AgentTreeNode<BotStatus>, out = new Set<string>()): Set<string> {
+  for (const child of node.children) {
+    out.add(child.bot.id);
+    collectDescendantIds(child, out);
+  }
+  return out;
+}
+
+function agentFiles(bot: BotStatus, current: string, descendantIds?: ReadonlySet<string>): HTMLElement | null {
   if (bot.kind === "vault" || !bot.path) return null;
   if (bot.kind === "page") {
     return h("div", { class: "agent-files" },
       h("div", { class: "agent-path", title: "The page this agent looks after" }, bot.path));
   }
-  const dir = findTreeNode(store.get().tree, bot.path);
-  const children = dir?.children ?? [];
+  const s = store.get();
+  const dir = findTreeNode(s.tree, bot.path);
+  const children = (dir?.children ?? []).filter((c) => {
+    const owner = s.owners[c.path];
+    if (owner && owner !== bot.id && descendantIds?.has(owner)) return false;
+    return true;
+  });
   if (!children.length) return null;
   return h("div", { class: "agent-files" }, children.map((c) => {
     if (bot.space && c.path === bot.space.root) {
@@ -287,7 +300,7 @@ function appendAgentNode(
       dataset: { depth: String(Math.min(node.depth, 3)) },
     }, row);
     if (selected && !isMobile()) {
-      const files = agentFiles(bot, ctx.current);
+      const files = agentFiles(bot, ctx.current, hasChildren ? collectDescendantIds(node) : undefined);
       if (files) wrap.append(files);
     }
     if (expanded) {

@@ -285,8 +285,18 @@ export function fail(err: unknown, opts?: { action?: { label: string; run: () =>
 
 // ------------------------------------------------------------------ routing
 
+function decodeHashPath(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw.split("/").map((seg) => {
+      try { return decodeURIComponent(seg); } catch { return seg; }
+    }).join("/");
+  }
+}
+
 export function routeFromHash(): Route {
-  const h = decodeURIComponent(location.hash.replace(/^#\/?/, ""));
+  const h = decodeHashPath(location.hash.replace(/^#\/?/, ""));
   if (h.startsWith("p/")) return { view: "page", path: h.slice(2) };
   if (h.startsWith("sources/")) return { view: "sources", bot: h.slice(8) };
   if (h.startsWith("bot/")) return { view: "bot", id: h.slice(4) };
@@ -298,8 +308,12 @@ export function routeFromHash(): Route {
 
 const routeHistory: string[] = [];
 
+function encodeRoutePath(path: string): string {
+  return path.split("/").map((seg) => encodeURIComponent(seg)).join("/");
+}
+
 function routeHash(route: Route): string {
-  return route.view === "page" ? `#/p/${encodeURI(route.path)}`
+  return route.view === "page" ? `#/p/${encodeRoutePath(route.path)}`
     : route.view === "sources" ? `#/sources/${encodeURIComponent(route.bot)}`
     : route.view === "bot" ? `#/bot/${encodeURIComponent(route.id)}`
     : route.view === "settings" ? "#/settings"

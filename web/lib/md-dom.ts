@@ -3,7 +3,7 @@
  * HTML parsing anywhere on this path (CONTRACT_TESTS #3). Every block element carries
  * `data-line="start-end"` so marks map back to source lines.
  */
-import type { MdBlock, MdInline } from "../../src/vault/markdown.ts";
+import { plainText, type MdBlock, type MdInline } from "../../src/vault/markdown.ts";
 import { h } from "./dom.ts";
 import { icon } from "./icons.ts";
 
@@ -16,17 +16,34 @@ export type RenderHooks = {
   open(path: string, heading?: string): void;
   /** URL that serves raw bytes of a vault file. */
   rawUrl(path: string): string;
+  /** Optional notification when the user clicks an unresolved link or missing heading. */
+  onMissing?(label: string): void;
 };
+
+type RenderCtx = RenderHooks & { headingIds: Set<string> };
 
 const lineAttr = (line: [number, number]): string => `${line[0]}-${line[1]}`;
 
+function collectHeadingIds(blocks: readonly MdBlock[], out: Set<string>): void {
+  for (const b of blocks) {
+    if (b.t === "heading") out.add(b.id);
+    else if (b.t === "quote" || b.t === "callout") collectHeadingIds(b.c, out);
+    else if (b.t === "list") {
+      for (const it of b.items) collectHeadingIds(it.c, out);
+    }
+  }
+}
+
 export function renderBlocks(blocks: MdBlock[], hooks: RenderHooks): DocumentFragment {
+  const headingIds = new Set<string>();
+  collectHeadingIds(blocks, headingIds);
+  const ctx: RenderCtx = { ...hooks, headingIds };
   const f = document.createDocumentFragment();
-  for (const b of blocks) f.appendChild(renderBlock(b, hooks));
+  for (const b of blocks) f.append(renderBlock(b, ctx));
   return f;
 }
 
-function renderBlock(b: MdBlock, hooks: RenderHooks): HTMLElement {
+function renderBlock(b: MdBlock, hooks: RenderCtx): HTMLElement {
   const data = { line: lineAttr(b.line) };
   switch (b.t) {
     case "heading": {
@@ -113,11 +130,11 @@ function calloutIcon(kind: string): string {
   return tone === "warn" || tone === "danger" ? "alert" : tone === "good" ? "sparkle" : "comment";
 }
 
-function inline(nodes: MdInline[], hooks: RenderHooks): Node[] {
+function inline(nodes: MdInline[], hooks: RenderCtx): Node[] {
   return nodes.map((n) => inlineNode(n, hooks));
 }
 
-function inlineNode(n: MdInline, hooks: RenderHooks): Node {
+function inlineNode(n: MdInline, hooks: RenderCtx): Node {
   switch (n.t) {
     case "text": return document.createTextNode(n.v);
     case "br": return h("br");
@@ -133,29 +150,55 @@ function inlineNode(n: MdInline, hooks: RenderHooks): Node {
       }
       if (n.kind === "anchor") {
         const id = n.href.slice(1);
+        if (hooks.headingIds.has(id)) {
+          return h("a", {
+            href: "#", class: "int",
+            onclick: (e: Event) => { e.preventDefault(); document.getElementById(`h-${id}`)?.scrollIntoView({ behavior: "smooth" }); },
+          }, inline(n.c, hooks));
+        }
+        const labelText = plainText(n.c).trim() || id;
+        const wikiPath = hooks.resolveWiki(labelText);
+        if (wikiPath) {
+          return h("a", {
+            href: "#", class: ["int", "wiki"], title: wikiPath,
+            onclick: (e: Event) => { e.preventDefault(); hooks.open(wikiPath); },
+          }, inline(n.c, hooks));
+        }
         return h("a", {
-          href: "#", class: "int",
-          onclick: (e: Event) => { e.preventDefault(); document.getElementById(`h-${id}`)?.scrollIntoView({ behavior: "smooth" }); },
+          href: "#", class: ["int", "missing"], title: `${labelText} (no matching heading or page)`,
+          onclick: (e: Event) => { e.preventDefault(); hooks.onMissing?.(labelText); },
         }, inline(n.c, hooks));
       }
       const target = hooks.resolveVault(decodeSafe(n.href));
       return h("a", {
         href: "#", class: "int",
-        onclick: (e: Event) => { e.preventDefault(); hooks.open(target); },
+        onclick: (e: Event) => { e.preventDefault(); hooks.open(target, n.heading); },
       }, inline(n.c, hooks));
     }
     case "wikilink": {
       const path = n.target ? hooks.resolveWiki(n.target) : undefined;
       if (!n.target && n.heading) {
-        return h("a", { href: "#", class: "int", onclick: (e: Event) => {
-          e.preventDefault();
-          document.getElementById(`h-${slug(n.heading!)}`)?.scrollIntoView({ behavior: "smooth" });
-        } }, n.label);
+        const hid = slug(n.heading);
+        const exists = hooks.headingIds.has(hid);
+        return h("a", {
+          href: "#", class: ["int", !exists && "missing"],
+          title: exists ? n.heading : `${n.heading} (no matching heading)`,
+          onclick: (e: Event) => {
+            e.preventDefault();
+            const el = document.getElementById(`h-${hid}`);
+            if (el) el.scrollIntoView({ behavior: "smooth" });
+            else hooks.onMissing?.(n.heading!);
+          },
+        }, n.label);
       }
       return h("a", {
         href: "#", class: ["int", "wiki", !path && "missing"],
         title: path ? path : `${n.target} (no such page yet)`,
-        onclick: (e: Event) => { e.preventDefault(); if (path) hooks.open(path, n.heading); },
+        onclick: (e: Event) => {
+          e.preventDefault();
+          if (path) hooks.open(path, n.heading);
+          else hooks.onMissing?.(n.target);
+        },
       }, n.label);
     }
     case "img":
@@ -167,13 +210,17 @@ function inlineNode(n: MdInline, hooks: RenderHooks): Node {
       }
       return h("a", {
         href: "#", class: ["int", "wiki", "embed", !path && "missing"],
-        onclick: (e: Event) => { e.preventDefault(); if (path) hooks.open(path); },
+        onclick: (e: Event) => {
+          e.preventDefault();
+          if (path) hooks.open(path);
+          else hooks.onMissing?.(n.target);
+        },
       }, icon(path?.endsWith(".pdf") ? "pdf" : "file", 14), n.label ?? n.target);
     }
   }
 }
 
-function image(src: string, remote: boolean, alt: string, hooks: RenderHooks): Node {
+function image(src: string, remote: boolean, alt: string, hooks: RenderCtx): Node {
   if (!remote) {
     return h("img", { class: "md-img", src: hooks.rawUrl(hooks.resolveVault(decodeSafe(src))), alt, loading: "lazy" });
   }

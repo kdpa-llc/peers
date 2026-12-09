@@ -136,6 +136,12 @@ html[data-duo-mode] .app-rail .agent-row .row-more {
   width: var(--tap);
   height: var(--tap);
 }
+html[data-duo-mode] .app-rail .agent-files {
+  margin-left: calc(var(--ar-face-center, var(--app-rail-w) / 2) - 8px);
+}
+html[data-duo-mode] .app-rail .agent-row.nested + .agent-files {
+  margin-left: 18px;
+}
 html[data-duo-mode] .app-rail .agent-tree-children {
   margin-left: calc(var(--ar-face-center, var(--app-rail-w) / 2) - 8px);
 }
@@ -153,13 +159,20 @@ html[data-duo-mode] .app-rail .agent-row.nested .agent-main > .crew {
   height: 28px;
 }
 @media (min-width: 820px) and (pointer: fine) {
+  html[data-duo-mode="none"] .app-rail .agent-row.nested .agent-main {
+    padding-inline-end: 2px;
+  }
   html[data-duo-mode="none"] .app-rail .agent-row.nested .agent-main > .crew {
     width: 26px;
     height: 26px;
   }
+  html[data-duo-mode="none"] .app-rail .agent-row.has-children .agent-tree-toggle {
+    min-width: 26px;
+    padding: 0;
+  }
   html[data-duo-mode="none"] .app-rail .agent-row.has-children .row-more {
-    width: 28px;
-    height: 28px;
+    width: 24px;
+    height: 24px;
   }
 }
 

@@ -336,14 +336,20 @@ const PRE = /[\s('"{\-]/;
 const POST = /[\s\-.,;:!?'")}\]]/;
 
 /** A link target as the page view understands it. */
-export function orgLinkTarget(raw: string): { href: string; kind: "url" | "vault" | "anchor" } | undefined {
+export function orgLinkTarget(raw: string): { href: string; kind: "url" | "vault" | "anchor"; heading?: string } | undefined {
   const t = raw.trim();
   if (/^(https?|mailto):/i.test(t)) return { href: t, kind: "url" };
   if (/^file:/i.test(t)) {
-    const path = t.slice(5).replace(/::.*$/, "");
+    const body = t.slice(5);
+    const sep = body.indexOf("::");
+    const path = sep >= 0 ? body.slice(0, sep) : body;
+    const spec = sep >= 0 ? body.slice(sep + 2).trim() : "";
+    const heading = spec ? spec.replace(/^[*#]\s*/, "").trim() || undefined : undefined;
     // Absolute and home paths point outside the vault.
     if (/^[/~]/.test(path)) return undefined;
-    return classifyHref(path) === "vault" ? { href: path, kind: "vault" } : undefined;
+    return classifyHref(path) === "vault"
+      ? { href: path, kind: "vault", ...(heading ? { heading } : {}) }
+      : undefined;
   }
   if (t.startsWith("*") || t.startsWith("#")) return { href: `#${slugify(t.replace(/^[*#]\s*/, ""))}`, kind: "anchor" };
   if (/^[a-z][\w+.-]*:/i.test(t)) return undefined; // id:, elisp:, shell: and other schemes are not followed
@@ -373,8 +379,14 @@ export function parseOrgInline(src: string): MdInline[] {
         if (link && !label && link.kind !== "anchor" && IMAGE_EXT.test(link.href)) {
           out.push({ t: "img", src: link.href, kind: link.kind, alt: link.href.split("/").pop()! });
         } else if (link) {
-          const shown = label || target.replace(/^file:/i, "").replace(/^[*#]\s*/, "");
-          out.push({ t: "link", href: link.href, kind: link.kind, c: label ? parseOrgInline(label) : [{ t: "text", v: shown }] });
+          const shown = label || target.replace(/^file:/i, "").replace(/::.*$/, "").replace(/^[*#]\s*/, "");
+          out.push({
+            t: "link",
+            href: link.href,
+            kind: link.kind,
+            ...(link.heading ? { heading: link.heading } : {}),
+            c: label ? parseOrgInline(label) : [{ t: "text", v: shown }],
+          });
         } else {
           out.push({ t: "text", v: label || target });
         }

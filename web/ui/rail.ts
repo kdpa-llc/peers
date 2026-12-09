@@ -294,7 +294,7 @@ export function mountRail(rail: HTMLElement): RailSlots {
     const { totalSpace, moreSize } = measureCrewBudget();
     const visible = railVisibleCount(totalSpace, ordered.length, 44, 4, moreSize);
     const activeId = currentBotId(s);
-    const shown = railVisibleFaces(ordered, visible, duoOpen);
+    const shown = railVisibleFaces(ordered, visible, duoOpen, activeId);
     const form = sidebarForm(s);
     const asks = shown.map((bot) => sidebarRequestFor(form, bot, s.today));
     const sig = railCrewSignature(ordered, visible, activeId, agentGroups(), duoOpen)

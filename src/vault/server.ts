@@ -9,7 +9,7 @@
  */
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as nodeModule from "node:module";
@@ -81,6 +81,11 @@ const STATIC_TYPES: Record<string, string> = {
   ".json": "application/json",
 };
 
+const isIsoBmff = (b: Buffer): boolean => b.length >= 8 && b.subarray(4, 8).toString() === "ftyp";
+const isMp3 = (b: Buffer): boolean =>
+  (b.length >= 3 && b.subarray(0, 3).toString() === "ID3")
+  || (b.length >= 2 && b[0] === 0xff && ((b[1]! & 0xe0) === 0xe0));
+
 /** Raw file types we serve inline, each confirmed by its magic bytes. */
 const RAW_TYPES: Record<string, { type: string; magic?: (b: Buffer) => boolean }> = {
   ".png": { type: "image/png", magic: (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 },
@@ -90,6 +95,16 @@ const RAW_TYPES: Record<string, { type: string; magic?: (b: Buffer) => boolean }
   ".webp": { type: "image/webp", magic: (b) => b.subarray(0, 4).toString() === "RIFF" && b.subarray(8, 12).toString() === "WEBP" },
   ".pdf": { type: "application/pdf", magic: (b) => b.subarray(0, 5).toString() === "%PDF-" },
   ".svg": { type: "image/svg+xml", magic: (b) => /<svg[\s>]/i.test(b.subarray(0, 2048).toString("utf8")) },
+  ".mp3": { type: "audio/mpeg", magic: isMp3 },
+  ".m4a": { type: "audio/mp4", magic: isIsoBmff },
+  ".wav": { type: "audio/wav", magic: (b) => b.subarray(0, 4).toString() === "RIFF" && b.subarray(8, 12).toString() === "WAVE" },
+  ".ogg": { type: "audio/ogg", magic: (b) => b.subarray(0, 4).toString() === "OggS" },
+  ".opus": { type: "audio/ogg", magic: (b) => b.subarray(0, 4).toString() === "OggS" },
+  ".flac": { type: "audio/flac", magic: (b) => b.subarray(0, 4).toString() === "fLaC" },
+  ".aac": { type: "audio/aac", magic: isMp3 },
+  ".mp4": { type: "video/mp4", magic: isIsoBmff },
+  ".webm": { type: "video/webm", magic: (b) => b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3 },
+  ".mov": { type: "video/quicktime", magic: (b) => b.length >= 8 && ["ftyp", "moov", "mdat", "wide", "free"].includes(b.subarray(4, 8).toString()) },
 };
 
 type Req = IncomingMessage & { url: string };
@@ -383,7 +398,7 @@ export class VaultServer {
       const b = await this.json(ctx.req);
       return this.send(res, 200, app.forgetDeletedFile(String(b.path ?? "")));
     }
-    if (method === "GET" && p === "/api/raw") return this.serveRaw(ctx, q("path"));
+    if ((method === "GET" || method === "HEAD") && p === "/api/raw") return this.serveRaw(ctx, q("path"));
     if (method === "POST" && p === "/api/seen") {
       const b = await this.json(ctx.req);
       return this.send(res, 200, { ok: app.markSeen(String(b.path ?? ""), typeof b.hash === "string" ? b.hash : undefined, user.id) });
@@ -1110,29 +1125,95 @@ export class VaultServer {
   private serveRaw(ctx: Ctx, input: string): void {
     const rel = checkRead(this.app.root, input);
     const abs = join(this.app.root, rel);
-    if (!existsSync(abs) || !statSync(abs).isFile()) return this.send(ctx.res, 404, { error: "not found" });
-    const data = readFileSync(abs);
+    let st;
+    try { st = statSync(abs); } catch { st = undefined; }
+    if (!st || !st.isFile()) return this.send(ctx.res, 404, { error: "not found" });
+    const size = st.size;
     const allowed = RAW_TYPES[extname(rel).toLowerCase()];
-    const inline = !!allowed && (!allowed.magic || allowed.magic(data));
+    let head = Buffer.alloc(0);
+    if (allowed?.magic && size > 0) {
+      const len = Math.min(2048, size);
+      const buf = Buffer.alloc(len);
+      const fd = openSync(abs, "r");
+      try {
+        const read = readSync(fd, buf, 0, len, 0);
+        head = buf.subarray(0, read);
+      } finally {
+        closeSync(fd);
+      }
+    }
+    const inline = !!allowed && (!allowed.magic || allowed.magic(head));
     // Whatever a bot or a download put in the vault, it never runs as a page on this origin.
     const headers: Record<string, string> = {
-      "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
+      "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'",
       "Cache-Control": "private, max-age=0, must-revalidate",
-      "Content-Length": String(data.length),
     };
+    const isHead = ctx.req.method === "HEAD";
+    let status = 200;
+    let start = 0;
+    let end = size - 1;
     if (inline) {
       headers["Content-Type"] = allowed!.type;
+      headers["Accept-Ranges"] = "bytes";
+      const rangeHeader = typeof ctx.req.headers.range === "string" ? ctx.req.headers.range.trim() : "";
+      if (rangeHeader) {
+        const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader);
+        if (m && (m[1] || m[2])) {
+          if (size === 0) {
+            ctx.res.writeHead(416, { ...headers, "Content-Range": "bytes */0", "Content-Length": "0" });
+            ctx.res.end();
+            return;
+          }
+          if (m[1]) {
+            start = Number(m[1]);
+            end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+          } else {
+            const suffix = Number(m[2]);
+            if (!Number.isFinite(suffix) || suffix <= 0) {
+              ctx.res.writeHead(416, { ...headers, "Content-Range": `bytes */${size}`, "Content-Length": "0" });
+              ctx.res.end();
+              return;
+            }
+            start = Math.max(0, size - suffix);
+            end = size - 1;
+          }
+          if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= size) {
+            ctx.res.writeHead(416, { ...headers, "Content-Range": `bytes */${size}`, "Content-Length": "0" });
+            ctx.res.end();
+            return;
+          }
+          status = 206;
+          headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
+        }
+      }
     } else {
       headers["Content-Type"] = "application/octet-stream";
       headers["Content-Disposition"] = `attachment; filename="${rel.split("/").pop()!.replace(/["\\\r\n]/g, "_")}"`;
     }
-    ctx.res.writeHead(200, headers);
-    ctx.res.end(data);
+    const contentLength = size === 0 ? 0 : (end - start + 1);
+    headers["Content-Length"] = String(contentLength);
+    ctx.res.writeHead(status, headers);
+    if (isHead || contentLength === 0) {
+      ctx.res.end();
+      return;
+    }
+    const stream = createReadStream(abs, { start, end });
+    stream.on("error", () => {
+      if (!ctx.res.headersSent) ctx.res.writeHead(500);
+      ctx.res.destroy();
+    });
+    ctx.res.on("close", () => stream.destroy());
+    stream.pipe(ctx.res);
   }
 
   private serveStatic(ctx: Ctx): void {
     const { url, res, req } = ctx;
-    let pathname = decodeURIComponent(url.pathname);
+    let pathname: string;
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch {
+      return this.send(res, 400, { error: "bad path" });
+    }
     // One-time local pairing link printed at start: exchange it, then drop it from the URL.
     const pair = url.searchParams.get("pair");
     if (pathname === "/" && pair) {

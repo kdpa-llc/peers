@@ -101,10 +101,15 @@ html[data-duo-mode] #app.app.panel-peek::after {
     max-width: var(--canvas-max);
     margin: 0 auto;
   }
+  html[data-duo-mode="none"] #app.app.has-dock .page-scroll {
+    scroll-padding-bottom: 96px;
+  }
   html[data-duo-mode="none"] #app.app.has-dock .page-frame,
-  html[data-duo-mode="none"] #app.app.has-dock .sources,
-  html[data-duo-mode="none"] #app.app.has-dock .bot-settings {
+  html[data-duo-mode="none"] #app.app.has-dock .sources {
     padding-bottom: calc(var(--sp-8) + 56px);
+  }
+  html[data-duo-mode="none"] #app.app.has-dock .bot-settings {
+    padding-bottom: calc(var(--sp-8) + 84px);
   }
 }
 

@@ -697,14 +697,26 @@ export function railVisibleFaces(
   ordered: BotStatus[],
   visible: number,
   keepVault = false,
+  activeId?: string | null,
 ): BotStatus[] {
   if (visible <= 0 || ordered.length === 0) return [];
   const shown = ordered.slice(0, visible);
-  if (!keepVault || visible >= ordered.length) return shown;
-  if (shown.some((b) => b.kind === "vault")) return shown;
-  const vault = ordered.find((b) => b.kind === "vault");
-  if (!vault) return shown;
-  shown[shown.length - 1] = vault;
+  if (visible >= ordered.length) return shown;
+  let vaultPinnedAt = -1;
+  if (keepVault && !shown.some((b) => b.kind === "vault")) {
+    const vault = ordered.find((b) => b.kind === "vault");
+    if (vault) {
+      vaultPinnedAt = shown.length - 1;
+      shown[vaultPinnedAt] = vault;
+    }
+  }
+  if (activeId && !shown.some((b) => b.id === activeId)) {
+    const activeBot = ordered.find((b) => b.id === activeId);
+    if (activeBot) {
+      const slot = vaultPinnedAt > 0 ? vaultPinnedAt - 1 : shown.length - 1;
+      shown[slot] = activeBot;
+    }
+  }
   return shown;
 }
 
@@ -719,7 +731,7 @@ export function railCrewSignature(
   groups: string[],
   keepVault = false,
 ): string {
-  const shown = railVisibleFaces(ordered, visible, keepVault);
+  const shown = railVisibleFaces(ordered, visible, keepVault, activeId);
   const parts = shown.map((b) =>
     `${b.id}\x1f${b.name}\x1f${b.color}\x1f${crewShape(b, groups)}\x1f${crewPose(b)}\x1f${b.paused ? 1 : 0}`,
   );

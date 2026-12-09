@@ -209,6 +209,19 @@ function queryTerms(terms: string[]): string[][] {
   return out;
 }
 
+const LITERAL_SYMBOL_TERM_RE = /[\p{L}\p{N}][+#%:@/]/u;
+
+function queryLiteralTokens(terms: string[]): string[] {
+  const out: string[] = [];
+  for (const raw of terms) {
+    const stripped = raw.replace(/^["']+|["']+$/g, "");
+    if (!stripped || !LITERAL_SYMBOL_TERM_RE.test(stripped)) continue;
+    const folded = fold(stripped);
+    if (folded && !out.includes(folded)) out.push(folded);
+  }
+  return out;
+}
+
 function queryNeedles(terms: string[]): string[] {
   const needles: string[] = [];
   for (const term of terms) {
@@ -274,8 +287,13 @@ export function excerptAround(rawLine: string, matchStart: number, matchLen: num
   return slice.length <= maxLen ? slice : slice.slice(0, maxLen);
 }
 
-function findBodyHits(rel: string, body: string, needles: string[]): { hits: SearchHit[]; total: number } {
-  if (!body || needles.length === 0) return { hits: [], total: 0 };
+function findBodyHits(
+  rel: string,
+  body: string,
+  needles: string[],
+  literalTokens: readonly string[] = [],
+): { hits: SearchHit[]; total: number } {
+  if (!body || (needles.length === 0 && literalTokens.length === 0)) return { hits: [], total: 0 };
   const { titleLineIndex, bodyStartIndex } = extractPageHeading(rel, body);
   const lines = body.replace(/\r\n?/g, "\n").split("\n");
   const top: { line: number; excerpt: string; score: number }[] = [];
@@ -285,33 +303,49 @@ function findBodyHits(rel: string, body: string, needles: string[]): { hits: Sea
     if (i === titleLineIndex) continue;
     const rawLine = lines[i]!;
     if (!rawLine.trim()) continue;
-    TOKEN_RE.lastIndex = 0;
     let firstIdx = -1;
     let firstLen = 0;
-    let matchedCount = 0;
-    const seenNeedles = needles.length > 1 ? new Set<string>() : undefined;
-    let m: RegExpExecArray | null;
-    while ((m = TOKEN_RE.exec(rawLine)) !== null) {
-      const tok = fold(m[0]);
-      for (const needle of needles) {
-        if (tok.startsWith(needle)) {
-          if (firstIdx < 0) {
-            firstIdx = m.index;
-            firstLen = m[0].length;
-          }
-          if (seenNeedles) {
-            seenNeedles.add(needle);
-          } else {
-            matchedCount = 1;
-            break;
+    let score = 0;
+    if (literalTokens.length > 0) {
+      const foldedLine = fold(rawLine);
+      for (const lit of literalTokens) {
+        const at = foldedLine.indexOf(lit);
+        if (at >= 0) {
+          score++;
+          if (firstIdx < 0 || at < firstIdx) {
+            firstIdx = at;
+            firstLen = lit.length;
           }
         }
       }
-      if (!seenNeedles && matchedCount > 0) break;
-      if (seenNeedles && seenNeedles.size === needles.length) break;
+      if (score === 0) continue;
+    } else {
+      TOKEN_RE.lastIndex = 0;
+      let matchedCount = 0;
+      const seenNeedles = needles.length > 1 ? new Set<string>() : undefined;
+      let m: RegExpExecArray | null;
+      while ((m = TOKEN_RE.exec(rawLine)) !== null) {
+        const tok = fold(m[0]);
+        for (const needle of needles) {
+          if (tok.startsWith(needle)) {
+            if (firstIdx < 0) {
+              firstIdx = m.index;
+              firstLen = m[0].length;
+            }
+            if (seenNeedles) {
+              seenNeedles.add(needle);
+            } else {
+              matchedCount = 1;
+              break;
+            }
+          }
+        }
+        if (!seenNeedles && matchedCount > 0) break;
+        if (seenNeedles && seenNeedles.size === needles.length) break;
+      }
+      score = seenNeedles ? seenNeedles.size : matchedCount;
+      if (score === 0) continue;
     }
-    const score = seenNeedles ? seenNeedles.size : matchedCount;
-    if (score === 0) continue;
 
     total++;
     const lineNum = i + 1;
@@ -427,6 +461,7 @@ export function scanSearch(
   const terms = queryTerms(built.terms);
   if (terms.length === 0) return [];
   const needles = queryNeedles(built.terms);
+  const literalTokens = queryLiteralTokens(built.terms);
   const cap = Math.max(1, Math.min(limit, SEARCH_MAX_RESULTS));
   const nameResults: SearchResult[] = [];
   const textResults: SearchResult[] = [];
@@ -482,7 +517,12 @@ export function scanSearch(
     if (!matched) continue;
 
     const text = loadBody();
-    const { hits, total } = findBodyHits(f.path, text, needles);
+    if (literalTokens.length > 0) {
+      foldedBody ??= fold(text);
+      const combined = `${foldedPath}\n${foldedTitle ?? ""}\n${foldedBody}`;
+      if (!literalTokens.every((lit) => combined.includes(lit))) continue;
+    }
+    const { hits, total } = findBodyHits(f.path, text, needles, literalTokens);
     const result: SearchResult = hits.length > 0
       ? {
           path: f.path,
@@ -774,19 +814,26 @@ export class SearchIndex {
     const built = buildFtsQuery(q);
     if (!built) return [];
     const cap = Math.max(1, Math.min(limit, SEARCH_MAX_RESULTS));
+    const literalTokens = queryLiteralTokens(built.terms);
+    const fetchLimit = literalTokens.length > 0 ? Math.min(cap * 6, 300) : cap;
     const rows = this.db.prepare(
-      `SELECT path, body, bm25(vault_search, 10.0, 20.0, 1.0) AS score
+      `SELECT path, title, body, bm25(vault_search, 10.0, 20.0, 1.0) AS score
        FROM vault_search
        WHERE vault_search MATCH ?
        ORDER BY score, path
        LIMIT ?`,
-    ).all(built.fts, cap) as { path: string; body: string; score: number }[];
+    ).all(built.fts, fetchLimit) as { path: string; title: string; body: string; score: number }[];
 
     const needles = queryNeedles(built.terms);
     const out: SearchResult[] = [];
     for (const r of rows) {
+      if (out.length >= cap) break;
+      if (literalTokens.length > 0) {
+        const combined = fold(`${r.path}\n${r.title}\n${r.body}`);
+        if (!literalTokens.every((lit) => combined.includes(lit))) continue;
+      }
       const kind = kindOf(r.path);
-      const { hits, total } = findBodyHits(r.path, r.body, needles);
+      const { hits, total } = findBodyHits(r.path, r.body, needles, literalTokens);
       if (hits.length > 0) {
         out.push({
           path: r.path,

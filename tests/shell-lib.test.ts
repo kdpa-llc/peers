@@ -796,6 +796,15 @@ test("railVisibleFaces keeps the vault agent visible in Duo open positions witho
     railCrewSignature([a, b, c, v], 2, null, groups, false),
     railCrewSignature([a, b, c, { ...v, paused: true }], 2, null, groups, false),
   );
+
+  // Active agent beyond visible slots is swapped in so the active face stays visible.
+  assert.deepEqual(railVisibleFaces(ordered, 2, false, "c").map((x) => x.id), ["a", "c"]);
+  assert.deepEqual(railVisibleFaces(ordered, 3, true, "c").map((x) => x.id), ["a", "c", "vault"]);
+  assert.deepEqual(railVisibleFaces(ordered, 2, true, "c").map((x) => x.id), ["c", "vault"]);
+  assert.notEqual(
+    railCrewSignature([a, b, c, v], 2, "c", groups, false),
+    railCrewSignature([a, b, { ...c, state: "working" }, v], 2, "c", groups, false),
+  );
 });
 
 function readCoverCapsuleMetricsFromCss(): CoverCapsuleMetrics {
