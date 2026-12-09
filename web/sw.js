@@ -1,7 +1,7 @@
 // Service worker: cache the app shell so the installed app opens instantly, and handle
 // Web Push notifications and icon badge updates (TECHNICAL.md §12, ADR 0020). Data and
 // script modules are never cached: /api, .ts, and .js stay network-only.
-const VERSION = "peers-shell-v49";
+const VERSION = "peers-shell-v50";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(VERSION).then((c) => c.addAll([
@@ -21,6 +21,7 @@ self.addEventListener("install", (event) => {
     "/web/styles/duo.css",
     "/web/styles/deleted.css",
     "/web/styles/needs.css",
+    "/web/styles/openui.css",
     "/web/crew/cube-needs.png",
     "/web/crew/cube-working.png",
     "/web/crew/cube-replied.png",

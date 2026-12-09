@@ -17,6 +17,7 @@ import { diffLines, touches } from "./diff.ts";
 import type { EngineThread } from "./engine.ts";
 import { sha256 } from "./files.ts";
 import { notesMessage, type NoteLine, type Speaker } from "./messages.ts";
+import { compileOpenUiSpaceHtml, isOpenUiPath } from "./openui.ts";
 import { isOrgPath, orgHidden } from "./org.ts";
 import { checkRead, dirname } from "./paths.ts";
 import { extractSpaceCards } from "./space-card-text.ts";
@@ -400,7 +401,9 @@ export class Notes {
       if (raw && hash === docBlob) {
         const source = raw.toString("utf8");
         const format = isOrgPath(path) ? "org" : "markdown";
-        const cards = isApp ? extractSpaceCards(source) : undefined;
+        const cards = isApp
+          ? extractSpaceCards(isOpenUiPath(path) ? compileOpenUiSpaceHtml(source) : source)
+          : undefined;
         const classify = (target: Target): { kind: QuoteOrigin; count: number } => {
           const plain = cards ? cards.get(target.card ?? "") ?? ""
             : (format === "org" ? projectOrg(source) : project(source)).plain;
@@ -511,8 +514,9 @@ export class Notes {
     let raw: Buffer | undefined;
     try { raw = readFileSync(join(this.root, path)); } catch { raw = undefined; }
     const source = raw && (kind === "page" || kind === "text") ? raw.toString("utf8") : "";
+    const appText = raw?.toString("utf8") ?? "";
     const cards = kind === "app" && notes.some((n) => n.anchor?.card || n.anchor?.to?.card)
-      ? extractSpaceCards(raw?.toString("utf8") ?? "") : undefined;
+      ? extractSpaceCards(isOpenUiPath(path) ? compileOpenUiSpaceHtml(appText) : appText) : undefined;
     const currentBlob = raw ? sha256(raw) : null;
     const sent: Note[] = [];
     const unresolved: Note[] = [];

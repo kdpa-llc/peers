@@ -35,7 +35,7 @@ const WEB_ROOT = join(PACKAGE_ROOT, "web");
  * The pure modules the browser shares: the TypeScript source in a checkout,
  * compiled JS when installed. Compiled modules import each other as `.js`, so both names map.
  */
-const SHARED_MODULES = new Set(["annotation-place", "markdown", "org"]);
+const SHARED_MODULES = new Set(["annotation-place", "markdown", "openui", "org"]);
 function sharedModule(pathname: string): string | undefined {
   const m = /^\/src\/vault\/([a-z-]+)\.(ts|js)$/.exec(pathname);
   if (!m || !SHARED_MODULES.has(m[1]!)) return undefined;

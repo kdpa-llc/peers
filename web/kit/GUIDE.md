@@ -204,3 +204,45 @@ keep real fallback HTML in the file so the space reads immediately and passes Pe
 </body>
 </html>
 ```
+
+## Authoring a space in OpenUI Lang (`index.openui`)
+
+Instead of hand-writing HTML, a space (or any app) may use `index.openui` (with `"entry": "index.openui"` in `peers.app.json`, or as the default when no `index.html` exists). Peers compiles `.openui` on the server into static Space Kit HTML with `_peers/kit.css`, `_peers/openui.css`, `_peers/peers.js`, and `_peers/kit.js` — so card comments, trail links, staleness checks, and `data-ask` buttons all work identically.
+
+```openui
+root = Space({
+  title: "Launch overview",
+  eyebrow: "Space",
+  status: "Three tasks due before the March 15 launch; mobile QA is the only blocker.",
+  lead: "Everything needed to ship on time.",
+  sources: ["Launch plan", "Decisions"],
+  children: [metrics, Grid([tasks, timeline], 2), actions]
+})
+
+metrics = Stats([
+  Stat("Days to launch", "14", "Mar 15"),
+  Stat("Open tasks", "3", "1 blocker", "warn"),
+  Stat("Done this week", "7", "+4", "good")
+])
+
+tasks = Card("Next up", [
+  List([
+    ListItem("Finish mobile QA", "Maya", "Mar 11", false),
+    ListItem("Trim contact form to 3 fields", "Maya", "Nov 23", true)
+  ])
+], { id: "next-up", from: "Projects/Launch/README.md" })
+
+timeline = Card("Milestones", [
+  Timeline([
+    Milestone("Design lock", "Feb 28", "Approved", "done"),
+    Milestone("Mobile QA", "Mar 11", "In progress", "now"),
+    Milestone("Public launch", "Mar 15", "Planned", "next")
+  ])
+], { id: "milestones", from: "Projects/Launch/README.md" })
+
+actions = Buttons([
+  Button("Review blockers", @ToAssistant("Walk through the launch blockers"), "primary"),
+  Button("Open launch plan", @OpenPage("Projects/Launch/README.md"))
+])
+```
+

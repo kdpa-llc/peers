@@ -25,7 +25,7 @@ import { finishAfterMotion } from "../lib/motion.ts";
 import { ApiError, api, q } from "../lib/api.ts";
 import { ago } from "../lib/time.ts";
 import {
-  botById, currentPageHeader, fail, go, goBack, isOrdinaryMode, loadSources, loadTasks, loadTree, rawUrl, resolveRelative, resolveWiki, store, toast, type State,
+  botById, currentPageHeader, fail, go, goBack, isOrdinaryMode, loadSources, loadTasks, loadTree, rawUrl, resolveRelative, resolveWiki, selectBot, sendMessage, showChat, store, toast, type State,
 } from "../state.ts";
 import type { PageData } from "../types.ts";
 import { confirmDialog, draftNoteCount, skeletonLines, withButtonLoading } from "./common.ts";
@@ -1109,7 +1109,7 @@ function unifiedHeader(spec: PageHeaderSpec): Node {
   if (s.route.view === "page") {
     const owner = s.page?.owner && s.page.path === s.route.path ? botById(s.page.owner) : undefined;
     const routeParts = s.route.path.split("/");
-    if (s.page?.kind === "app" && routeParts.length > 1 && /^index\.html?$/i.test(routeParts[routeParts.length - 1]!)) {
+    if (s.page?.kind === "app" && routeParts.length > 1 && /^index\.(html?|openui)$/i.test(routeParts[routeParts.length - 1]!)) {
       routeParts.pop();
     }
     let folderParts: string[];
@@ -1429,6 +1429,17 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
       },
       rawUrl,
       onMissing: (label) => toast(`No matching heading or page for “${label}”`),
+      onAssistantAction: async (text) => {
+        const target = ownerBot ?? store.get().bots.find((b) => b.kind === "vault") ?? store.get().bots[0];
+        if (!target) { toast("No agent available for this page"); return; }
+        const clean = text.trim().slice(0, 2000);
+        if (!clean) return;
+        const yes = await confirmDialog(`Send this to ${target.name}?`, clean, "Send");
+        if (!yes) return;
+        selectBot(target.id);
+        showChat();
+        await sendMessage(target.id, clean, { path: page.path });
+      },
     }));
     // A page new since you looked is all new: the chip says so, without marking every line.
     if (page.change && !page.change.created) markChanges(body, page);

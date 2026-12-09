@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { KIT_ROOT, MANIFEST, readManifest, type AppManifest } from "./apps.ts";
 import { sha256 } from "./files.ts";
 import { frontPage, PAGE_EXT } from "./layout.ts";
+import { compileOpenUiSpaceHtml, isOpenUiPath } from "./openui.ts";
 import { assertNoSymlink, checkRead, normalize, visibleName } from "./paths.ts";
 import { writeJsonAtomic } from "./state.ts";
 
@@ -180,7 +181,10 @@ export function findSpace(root: string, bot: { kind: string; path: string }): { 
       if (!st.isFile()) continue;
       const manifest = readManifest(root, childRoot);
       if (manifest.space === true) {
-        return { root: childRoot, entry: `${childRoot}/${manifest.entry ?? "index.html"}` };
+        const defaultName = !manifest.entry && !existsSync(join(root, childRoot, "index.html")) && existsSync(join(root, childRoot, "index.openui"))
+          ? "index.openui"
+          : (manifest.entry ?? "index.html");
+        return { root: childRoot, entry: `${childRoot}/${defaultName}` };
       }
     } catch {
       continue;
@@ -383,7 +387,8 @@ export function checkSpace(
 
   const built_at = deps.updatedAt(safeEntry) ?? new Date(st.mtimeMs).toISOString();
   const builtMs = Date.parse(built_at);
-  const rawHtml = readFileSync(abs, "utf8");
+  const rawSource = readFileSync(abs, "utf8");
+  const rawHtml = isOpenUiPath(safeEntry) ? compileOpenUiSpaceHtml(rawSource) : rawSource;
   // Ignore HTML comments so commented-out tags never trigger or satisfy checks.
   const html = stripHtmlComments(rawHtml);
 

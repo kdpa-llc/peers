@@ -66,7 +66,7 @@ function withMatch(text: string, query: string): Node {
 
 function pageItem(group: string, f: TreeNode): Item {
   const parts = f.path.split("/");
-  const isAppIndex = f.kind === "app" && parts.length > 1 && /^index\.html?$/i.test(parts[parts.length - 1]!);
+  const isAppIndex = f.kind === "app" && parts.length > 1 && /^index\.(html?|openui)$/i.test(parts[parts.length - 1]!);
   const label = isAppIndex ? parts[parts.length - 2]! : stripPageExt(f.name);
   const folder = (isAppIndex ? parts.slice(0, -2) : parts.slice(0, -1)).join("/") || "Vault";
   return {

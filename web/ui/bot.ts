@@ -154,7 +154,7 @@ function renderLiveWorkTurn(
         h("span", { class: "live-elapsed", dataset: { liveStartedAt: startedAt } }, elapsed)),
       steps.length > 0 ? h("ol", { class: "live-steps" }, steps.map(renderLiveStepRow)) : null,
       thinkingEl,
-      streamText ? h("div", { class: "live-reply" }, md(streamText, contextPath)) : null,
+      streamText ? h("div", { class: "live-reply" }, md(streamText, contextPath, { botId: bot.id, streaming: true })) : null,
       !hasDetails
         ? h("div", { class: "skeleton compact", "aria-hidden": "true" },
             h("div", { class: "bar", style: { width: "78%" } }),
@@ -2846,13 +2846,21 @@ async function openFrom(threadId: string): Promise<void> {
   } catch (err) { fail(err); }
 }
 
-function md(text: string, fromPath = ""): Node {
+function md(text: string, fromPath = "", opts?: { botId?: string; streaming?: boolean }): Node {
   const el = h("div", { class: "md" });
   el.append(renderBlocks(parseMarkdown(text).blocks, {
     resolveWiki: (t) => resolveWiki(t, fromPath),
     resolveVault: (href) => resolveRelative(href, fromPath),
     open: (path) => go({ view: "page", path }),
     rawUrl,
+    streaming: opts?.streaming,
+    onAssistantAction: async (msg) => {
+      const targetBotId = opts?.botId ?? store.get().botId;
+      const clean = msg.trim().slice(0, 2000);
+      if (!targetBotId || !clean) return;
+      if (store.get().botId !== targetBotId) selectBot(targetBotId);
+      await sendMessage(targetBotId, clean, fromPath ? { path: fromPath } : undefined);
+    },
   }));
   return el;
 }
@@ -2941,7 +2949,7 @@ export function renderMessage(m: Message, bot: BotStatus | undefined, prev?: Mes
   return h("div", { class: "msg" },
     showAvatar ? crew(bot, 28) : h("span", { class: "crew-gap" }),
     h("div", { class: "bot-text" },
-      m.plain ? h("p", { class: "brief-reply" }, m.text) : md(m.text, contextPath),
+      m.plain ? h("p", { class: "brief-reply" }, m.text) : md(m.text, contextPath, { botId: bot?.id, streaming: m.streaming }),
       handoffs,
       m.streaming ? h("div", { class: "meta" }, h("span", { class: "shimmer-text" }, "Writing…")) : null,
       !m.streaming && m.run ? renderRunTrail(m.run) : null));

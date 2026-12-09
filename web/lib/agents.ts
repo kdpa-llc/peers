@@ -1354,7 +1354,7 @@ export function pageSubline(input: PageSublineInput): PageSubline {
     return { text: withVer(base), tone: "fresh" };
   }
   const parts = input.path.split("/").filter(Boolean);
-  if (input.pageKind === "app" && parts.length > 1 && /^index\.html?$/i.test(parts[parts.length - 1]!)) {
+  if (input.pageKind === "app" && parts.length > 1 && /^index\.(html?|openui)$/i.test(parts[parts.length - 1]!)) {
     parts.pop();
   }
   if (!input.owner || input.owner.kind === "page") {

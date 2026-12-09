@@ -6,6 +6,7 @@
 import { plainText, type MdBlock, type MdInline } from "../../src/vault/markdown.ts";
 import { h } from "./dom.ts";
 import { icon } from "./icons.ts";
+import { renderOpenUiBlock } from "./openui-dom.ts";
 
 export type RenderHooks = {
   /** Resolve a wikilink target to a vault path, or undefined when it does not exist. */
@@ -18,6 +19,10 @@ export type RenderHooks = {
   rawUrl(path: string): string;
   /** Optional notification when the user clicks an unresolved link or missing heading. */
   onMissing?(label: string): void;
+  /** Optional handler for interactive OpenUI @ToAssistant / form submit actions. */
+  onAssistantAction?(text: string): void | Promise<void>;
+  /** True when rendering a live streaming assistant reply. */
+  streaming?: boolean;
 };
 
 type RenderCtx = RenderHooks & { headingIds: Set<string> };
@@ -67,6 +72,15 @@ function renderBlock(b: MdBlock, hooks: RenderCtx): HTMLElement {
     case "para":
       return h("p", { class: "md-block", dataset: data }, inline(b.c, hooks));
     case "code":
+      if (b.lang && /^(openui|openui-lang)$/i.test(b.lang.trim())) {
+        return h("div", { class: "md-block md-openui", dataset: data },
+          renderOpenUiBlock(b.v, {
+            openPage: hooks.open,
+            resolveVault: hooks.resolveVault,
+            onAssistantAction: hooks.onAssistantAction,
+            streaming: hooks.streaming,
+          }));
+      }
       return h("div", { class: "md-block md-code", dataset: data },
         b.lang ? h("div", { class: "md-code-lang" }, b.lang) : null,
         h("pre", null, h("code", null, b.v)));

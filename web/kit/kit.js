@@ -665,6 +665,35 @@
       if (text && window.peers && typeof window.peers.ask === "function") {
         e.preventDefault();
         window.peers.ask(text);
+        return;
+      }
+    }
+    var openEl = el.closest("[data-open-page]");
+    if (openEl) {
+      var pagePath = openEl.getAttribute("data-open-page");
+      if (pagePath && window.peers && typeof window.peers.open === "function") {
+        e.preventDefault();
+        window.peers.open(pagePath);
+        return;
+      }
+    }
+    var tabEl = el.closest("[data-oui-tab]");
+    if (tabEl) {
+      var tabsWrap = tabEl.closest(".oui-tabs");
+      if (tabsWrap) {
+        e.preventDefault();
+        var idx = tabEl.getAttribute("data-oui-tab");
+        var tabBtns = tabsWrap.querySelectorAll(":scope > .oui-tab-list > [data-oui-tab]");
+        for (var ti = 0; ti < tabBtns.length; ti++) {
+          var active = tabBtns[ti].getAttribute("data-oui-tab") === idx;
+          tabBtns[ti].classList.toggle("is-active", active);
+          tabBtns[ti].setAttribute("aria-selected", active ? "true" : "false");
+        }
+        var tabPanels = tabsWrap.querySelectorAll(":scope > [data-oui-panel]");
+        for (var pi = 0; pi < tabPanels.length; pi++) {
+          var show = tabPanels[pi].getAttribute("data-oui-panel") === idx;
+          tabPanels[pi].classList.toggle("hidden", !show);
+        }
       }
     }
   });

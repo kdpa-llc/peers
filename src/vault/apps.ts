@@ -15,15 +15,21 @@ import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import { matches, within } from "./layout.ts";
 import { parseMarkdown, plainText, type MdBlock } from "./markdown.ts";
+import { compileOpenUiSpaceHtml, isOpenUiPath } from "./openui.ts";
 import { isOrgPath, parseOrg } from "./org.ts";
 import { basename, checkRead, dirname, extname, PolicyError, visibleName } from "./paths.ts";
 
 const HERE = pathDirname(fileURLToPath(import.meta.url));
 /** The space kit files (`web/kit`), resolved from src/vault/ or dist/vault/. */
 export const KIT_ROOT = join(resolve(HERE, "..", ".."), "web", "kit");
+const STYLES_ROOT = join(resolve(HERE, "..", ".."), "web", "styles");
 let kitCssCache: string | undefined;
 function kitCss(): string {
   return (kitCssCache ??= readFileSync(join(KIT_ROOT, "kit.css"), "utf8"));
+}
+let openuiCssCache: string | undefined;
+function openuiCss(): string {
+  return (openuiCssCache ??= readFileSync(join(STYLES_ROOT, "openui.css"), "utf8"));
 }
 let kitJsCache: string | undefined;
 function kitJs(): string {
@@ -31,7 +37,7 @@ function kitJs(): string {
 }
 
 export const MANIFEST = "peers.app.json";
-export const APP_PAGE = /\.html?$/i;
+export const APP_PAGE = /\.(html?|openui)$/i;
 /** Tokens live this long without being reopened. */
 export const APP_TOKEN_HOURS = 12;
 const MAX_SESSIONS = 500;
@@ -101,7 +107,7 @@ export function validateManifest(raw: unknown): AppManifest {
     const e = m.entry;
     if (typeof e !== "string" || !e || e.length > 200 || e.startsWith("/") || e.includes("\\") ||
       /(^|\/)\./.test(e) || /[\u0000-\u001f]/.test(e) || !APP_PAGE.test(e)) {
-      throw new AppError("entry must be an .html page inside the app folder");
+      throw new AppError("entry must be an .html or .openui page inside the app folder");
     }
     out.entry = e;
   }
@@ -201,9 +207,18 @@ export function appFolderOf(root: string, folder: string): string | undefined {
   return undefined;
 }
 
+function defaultEntry(root: string, folder: string, explicit?: string): string {
+  if (explicit) return explicit;
+  const dir = folder ? join(root, folder) : root;
+  if (!existsSync(join(dir, "index.html")) && existsSync(join(dir, "index.openui"))) {
+    return "index.openui";
+  }
+  return "index.html";
+}
+
 /**
  * Which app a vault path opens: a folder app (a folder with peers.app.json, or a page inside
- * one), or a single .html page. Undefined for anything else.
+ * one), or a single .html / .openui page. Undefined for anything else.
  */
 export function findApp(root: string, input: string): AppInfo | undefined {
   const path = checkRead(root, input);
@@ -212,7 +227,7 @@ export function findApp(root: string, input: string): AppInfo | undefined {
   const appFolder = appFolderOf(root, folder);
   if (appFolder !== undefined) {
     const m = readManifest(root, appFolder);
-    const entry = !isDir(abs) && APP_PAGE.test(path) ? path.slice(appFolder.length + 1) : m.entry ?? "index.html";
+    const entry = !isDir(abs) && APP_PAGE.test(path) ? path.slice(appFolder.length + 1) : defaultEntry(root, appFolder, m.entry);
     if (!existsSync(join(root, appFolder, entry))) throw new AppError(`${appFolder}/${entry} does not exist`);
     if (m.server && !existsSync(join(root, appFolder, m.server))) throw new AppError(`${appFolder}/${m.server} does not exist`);
     return {
@@ -231,7 +246,7 @@ export function findApp(root: string, input: string): AppInfo | undefined {
 export function appEntry(root: string, folder: string): string | undefined {
   if (!folder || !existsSync(join(root, folder, MANIFEST))) return undefined;
   try {
-    const entry = readManifest(root, folder).entry ?? "index.html";
+    const entry = defaultEntry(root, folder, readManifest(root, folder).entry);
     return existsSync(join(root, folder, entry)) ? `${folder}/${entry}` : undefined;
   } catch {
     return undefined;
@@ -461,18 +476,24 @@ function readLimited(abs: string): Buffer {
   return readRegularFile(abs, MAX_FILE_BYTES);
 }
 
-/** One of the app's own files: `sub` is relative to the app folder; a folder serves its index.html. */
+/** One of the app's own files: `sub` is relative to the app folder; a folder serves its index.html or index.openui. */
 export function appFile(root: string, session: AppSession, sub: string): AppReply {
   const app = session.app;
   let rel = checkRead(root, app.root ? `${app.root}/${sub}` : sub, { allowRoot: true });
   if (app.root && rel !== app.root && !rel.startsWith(`${app.root}/`)) return json(404, { error: "not found" });
   if (isDir(join(root, rel))) {
-    rel = checkRead(root, rel ? `${rel}/index.html` : "index.html");
+    const idx = rel === app.root ? app.entry : defaultEntry(root, rel);
+    rel = checkRead(root, rel ? `${rel}/${idx}` : idx);
     if (app.root && rel !== app.root && !rel.startsWith(`${app.root}/`)) return json(404, { error: "not found" });
   }
   const abs = join(root, rel);
   try {
-    return { status: 200, type: contentType(rel), body: readRegularFile(abs, MAX_FILE_BYTES) };
+    const raw = readRegularFile(abs, MAX_FILE_BYTES);
+    if (isOpenUiPath(rel)) {
+      const html = compileOpenUiSpaceHtml(raw.toString("utf8"), { title: app.name });
+      return { status: 200, type: "text/html; charset=utf-8", body: html };
+    }
+    return { status: 200, type: contentType(rel), body: raw };
   } catch (err) {
     if (err instanceof AppError) return json(413, { error: err.message });
     if (isNotFoundFileError(err)) return json(404, { error: "not found" });
@@ -648,6 +669,7 @@ export function appData(root: string, session: AppSession, name: string, params:
     }
     if (name === "peers.js") return { status: 200, type: "text/javascript; charset=utf-8", body: HELPER };
     if (name === "kit.css") return { status: 200, type: "text/css; charset=utf-8", body: kitCss() };
+    if (name === "openui.css") return { status: 200, type: "text/css; charset=utf-8", body: openuiCss() };
     if (name === "kit.js") return { status: 200, type: "text/javascript; charset=utf-8", body: kitJs() };
     return json(404, { error: "not found" });
   } catch (err) {

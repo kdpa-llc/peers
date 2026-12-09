@@ -20,8 +20,8 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 200,
-      "pattern": "^(?!/)(?!.*(^|/)\\.)(?!.*\\\\)[^\\u0000-\\u001f]*\\.html?$",
-      "description": "The page that opens first, relative to the app folder. Defaults to index.html."
+      "pattern": "^(?!/)(?!.*(^|/)\\.)(?!.*\\\\)[^\\u0000-\\u001f]*\\.(html?|openui)$",
+      "description": "The page that opens first, relative to the app folder. Defaults to index.html; may also be an .openui file."
     },
     "reads": {
       "type": "array",

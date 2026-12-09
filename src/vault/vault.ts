@@ -54,7 +54,7 @@ export function kindOf(rel: string): FileKind {
   if (ext === ".pdf") return "pdf";
   if ([".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac"].includes(ext)) return "audio";
   if ([".mp4", ".webm", ".mov"].includes(ext)) return "video";
-  if (ext === ".html" || ext === ".htm") return "app";
+  if (ext === ".html" || ext === ".htm" || ext === ".openui") return "app";
   if ([".txt", ".csv", ".json"].includes(ext)) return "text";
   return "other";
 }

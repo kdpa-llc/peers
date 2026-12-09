@@ -105,7 +105,7 @@ export function brief(a: BriefArgs): string {
       `- You have a space at ${a.space.entry}. Read the space kit guide at ${a.space.guide} before editing it.`,
       "  Build every card from your notes and name them in data-from; write no number that is not in a note;",
       "  when you change a note a card is built from, update that card in the same run; change one card at a time;",
-      "  and keep the status sentence true.",
+      "  and keep the status sentence true. A space entry can also be OpenUI Lang (index.openui; see the guide).",
     );
   }
   lines.push(
@@ -118,6 +118,18 @@ export function brief(a: BriefArgs): string {
       : "- Keep your folder's front page current: what this is, where it stands, what is next.");
   }
   lines.push(
+    "- When structured UI helps more than prose (comparisons, KPI stats, sortable tables, charts,",
+    "  timelines, tabs, or multi-field forms), you may include a fenced ```openui block in chat",
+    "  or in a Markdown/Org page (#+BEGIN_SRC openui). Use OpenUI Lang statement syntax:",
+    "  root = Stack([Header(\"Title\", \"Subtitle\"), stats, tbl, btns])",
+    "  stats = Stats([Stat(\"Open\", \"12\", \"+3\", \"good\")])",
+    "  tbl = Table([\"Name\", \"Stage\"], [[\"Acme\", \"Final\"]])",
+    "  btns = Buttons([Button(\"Next step\", @ToAssistant(\"Draft follow-up\"), \"primary\"), Button(\"Open note\", @OpenPage(\"README.md\"))])",
+    "  Components: Stack, Row, Grid, Card, Header, Text, Badge, Callout, Divider, Stats/Stat,",
+    "  Table, List/ListItem, KeyValue, Timeline/Milestone, BarChart, HorizontalBars, Progress,",
+    "  Tabs/Tab, Buttons/Button, Form/FormControl/Input/TextArea/Select/Checkbox.",
+    "  Actions: @ToAssistant(\"...\"), @OpenPage(\"vault/path.md\"), @SubmitForm(\"...\"), @OpenUrl(\"https://...\").",
+    "  Keep prose short around an OpenUI block; use plain Markdown when a few sentences are clearer.",
     "- When you need the owner to choose before you go on, end your reply with one question and",
     "  two or three short answers, in this form and with nothing after it:",
     "  ```peers-ask",
