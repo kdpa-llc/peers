@@ -241,4 +241,10 @@ test("reduceScrollState: touch drag + momentum, scrollbar drag, and short non-sc
   bar = reduceScrollState(bar, { type: "barup", now: 2050 }).state;
   assert.equal(bar.barDrag, false);
   assert.equal(bar.mode, "detached");
+
+  // Subpixel rounding where scrollTop didn't change after pin must never request another pin.
+  let sub = createScrollState();
+  sub = reduceScrollState(sub, { type: "pinned", geo: { scrollTop: 997.4, scrollHeight: 1500, clientHeight: 500 } }).state;
+  const echo = reduceScrollState(sub, { type: "scroll", geo: { scrollTop: 997.4, scrollHeight: 1500, clientHeight: 500 }, now: 3000 });
+  assert.equal(echo.shouldPin, false);
 });

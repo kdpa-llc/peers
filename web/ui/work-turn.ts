@@ -117,7 +117,7 @@ export function createWorkTurn(
   let lastAnnouncedLabel = "";
   let lastAnnounceAt = 0;
   let selectionHoldTimer: number | undefined;
-  let selectionClearCallbacks: (() => void)[] = [];
+  let selectionClearCallback: (() => void) | null = null;
   let destroyed = false;
 
   const avatarSlot = initial.showAvatar ? crew(initial.bot, 28) : h("span", { class: "crew-gap" });
@@ -395,10 +395,10 @@ export function createWorkTurn(
   };
 
   const flushSelectionCallbacks = (): void => {
-    if (selectionClearCallbacks.length === 0) return;
-    const fns = selectionClearCallbacks;
-    selectionClearCallbacks = [];
-    for (const fn of fns) fn();
+    const fn = selectionClearCallback;
+    if (!fn) return;
+    selectionClearCallback = null;
+    fn();
   };
 
   const onSelectionChange = (): void => {
@@ -505,7 +505,7 @@ export function createWorkTurn(
     tick,
     hasActiveSelection: hasSelectionInside,
     onSelectionClear(fn: () => void): void {
-      selectionClearCallbacks.push(fn);
+      selectionClearCallback = fn;
     },
     destroy(): void {
       if (destroyed) return;
@@ -516,7 +516,7 @@ export function createWorkTurn(
       if (typeof document !== "undefined") {
         document.removeEventListener("selectionchange", onSelectionChange);
       }
-      selectionClearCallbacks = [];
+      selectionClearCallback = null;
       stepRows.clear();
     },
   };

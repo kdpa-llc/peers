@@ -165,7 +165,9 @@ export function reduceScrollState(prev: ScrollState, ev: ScrollEvent): ScrollRed
       const user = prev.touching || prev.barDrag || ev.now < prev.intentUntil;
       if (!user) {
         // Layout-driven scroll (shrink/clamp) or echo of our own pin().
-        const shouldPin = prev.mode === "follow" && dist > 1;
+        // Guard against subpixel rounding loops when scrollTop did not actually move.
+        const unchanged = Math.abs(top - prev.lastTop) < 0.5 && ev.geo.scrollHeight === prev.lastScrollHeight;
+        const shouldPin = prev.mode === "follow" && dist > 2 && !unchanged;
         return {
           state: {
             ...prev,
@@ -326,6 +328,7 @@ export function attachThreadScroll(
   const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
   let state = createScrollState({ coarse });
   let touchStartY = 0;
+  let pinning = false;
 
   const readGeo = (): ScrollGeometry => ({
     scrollTop: thread.scrollTop,
@@ -344,8 +347,14 @@ export function attachThreadScroll(
   };
 
   const pin = (): void => {
-    thread.scrollTop = thread.scrollHeight;
-    state = reduceScrollState(state, { type: "pinned", geo: readGeo() }).state;
+    if (pinning) return;
+    pinning = true;
+    try {
+      thread.scrollTop = thread.scrollHeight;
+      state = reduceScrollState(state, { type: "pinned", geo: readGeo() }).state;
+    } finally {
+      pinning = false;
+    }
     syncPill();
   };
 

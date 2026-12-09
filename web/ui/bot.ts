@@ -2823,13 +2823,17 @@ function buildWorkTurnData(
   };
 }
 
-/** Fast path: patch ONLY the live-work turn in place on stream/activity updates. */
-function patchWorkTurnOnly(): void {
-  if (!chatRefs || !chatRefs.thread.isConnected) return;
+/**
+ * Fast path: patch ONLY the live-work turn in place on stream/activity updates.
+ * Returns true if the update was handled entirely in place; returns false when a
+ * structural reconcile is required (mounting or unmounting the turn).
+ */
+function patchWorkTurnOnly(allowSchedule = true): boolean {
+  if (!chatRefs || !chatRefs.thread.isConnected) return true;
   const s = store.get();
-  if (chatRefs.botId !== s.botId) return;
+  if (chatRefs.botId !== s.botId) return true;
   const bot = botById(s.botId);
-  if (!bot) return;
+  if (!bot) return true;
   const conv = s.conversation?.thread.id === s.threadId ? s.conversation : null;
   const items = conv?.messages ?? [];
   const working = conv?.thread.state === "working";
@@ -2849,16 +2853,23 @@ function patchWorkTurnOnly(): void {
   });
 
   if (phase === "none") {
-    if (chatRefs.turn) scheduleUpdateChat();
-    return;
+    if (chatRefs.turn) {
+      if (allowSchedule) scheduleUpdateChat();
+      return false;
+    }
+    return true;
   }
-  if (!chatRefs.turn) {
-    // Structural change needed to mount the work turn into .thread-body.
-    scheduleUpdateChat();
-    return;
+  if (!chatRefs.turn || chatRefs.wasWorking !== working) {
+    // Structural change needed to mount the work turn or transition settling/working state.
+    if (allowSchedule) scheduleUpdateChat();
+    return false;
   }
   const contextPath = s.page?.path ?? "";
   const data = buildWorkTurnData(bot, conv, items, renderCount, mergeLastStreaming, lastItem, phase, contextPath);
+  if (chatRefs.turn.threadId !== data.threadId) {
+    if (allowSchedule) scheduleUpdateChat();
+    return false;
+  }
   if (data.text) chatRefs.lastStreamText = data.text;
   chatRefs.turn.update({
     threadId: data.threadId,
@@ -2873,6 +2884,7 @@ function patchWorkTurnOnly(): void {
     renderHooks: chatMdHooks(contextPath, bot.id, true),
   });
   ensureLiveClock();
+  return true;
 }
 
 /** Keyed in-place reconciler for the open chat thread. */
@@ -2907,7 +2919,8 @@ function updateChat(): void {
   if (input.placeholder !== `Message ${bot.name}`) input.placeholder = `Message ${bot.name}`;
   refs.syncDraft?.();
 
-  // Fast path: live stream/activity event where messages, notes, and thread metadata are untouched.
+  // Fast path: live stream/activity event where messages, notes, and thread metadata are untouched,
+  // AND the work turn does not need to mount/unmount structurally.
   if (
     sameThread
     && conv
@@ -2917,8 +2930,8 @@ function updateChat(): void {
     && botVisualSig === refs.lastBotVisualSig
     && contextPath === refs.lastContextPath
     && peopleSig === refs.lastPeopleSig
+    && patchWorkTurnOnly(false)
   ) {
-    patchWorkTurnOnly();
     refs.syncSendButton?.();
     return;
   }
@@ -2970,6 +2983,9 @@ function updateChat(): void {
   }
 
   const now = Date.now();
+  if (working || newBotMessageArrived || lastItem?.role === "bot") {
+    refs.lastSendAt = 0;
+  }
   const phase = loadingThread
     ? "none"
     : workPhase({
