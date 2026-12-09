@@ -129,10 +129,11 @@ async function checkDockAndChat(page, url, app, bot, title, touch, shots) {
   const row = page.locator(".conv-row", { hasText: chatTitle });
   await stepVisible(row.locator(".conv-meta .shimmer-text.working"));
   await row.locator(".conv-open").click();
-  const live = page.locator(".chat-live-row .shimmer-text.working");
+  const live = page.locator(".work-line .work-label.shimmer-text.working");
   await stepVisible(live);
+  assert.equal(await page.locator(".chat-live, .live-steps, .live-thinking-body").count(), 0, "legacy stacked live boxes must not exist");
   await page.waitForFunction(() => {
-    const line = document.querySelector(".chat-live-row .shimmer-text.working");
+    const line = document.querySelector(".work-line .work-label.shimmer-text.working");
     return line && getComputedStyle(line).animationName === "none";
   });
   if (shots && !touch) await page.screenshot({ path: join(shots, "r2-chat.png") });
@@ -146,11 +147,23 @@ async function checkDockAndChat(page, url, app, bot, title, touch, shots) {
   if (touch) assert.equal(await page.locator(".page-pane").evaluate((pane) => pane.inert), true);
   const chatNote = await snapshotNote(page, !touch);
   const checkChatReads = watchReads(page);
+  // Tag settled .msg nodes so we prove live activity ticks do not tear down the thread DOM.
+  await page.evaluate(() => {
+    let idx = 0;
+    for (const el of document.querySelectorAll(".thread-body .msg:not(.work-turn)")) {
+      el.__peersStableMsg = ++idx;
+    }
+  });
   const chatStep = liveStepSummary({ kind: "web_search", query: "M".repeat(160) });
   app.engine.live.set(id, chatStep);
   const chatLine = await stepVisible(live, chatStep);
-  await assertEllipsis(chatLine, ".chat-live-row");
+  await assertEllipsis(chatLine, ".work-line");
   await page.waitForTimeout(500);
+  const preserved = await page.evaluate(() => {
+    const msgs = [...document.querySelectorAll(".thread-body .msg:not(.work-turn)")];
+    return msgs.length > 0 && msgs.every((el, i) => el.__peersStableMsg === i + 1);
+  });
+  assert.equal(preserved, true, "settled chat message DOM nodes must stay identical across live activity updates");
   await assertNoteHeld(page, chatNote, "The open chat");
   checkChatReads("The chat");
 

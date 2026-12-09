@@ -10,6 +10,7 @@ import {
   formatTokenBreakdown, formatTokens, stepDuration, stepIconName, stepIsLinkable,
 } from "../lib/runs.ts";
 import { ago } from "../lib/time.ts";
+import { preserveInActiveThread, requestThreadDetach } from "../lib/thread-scroll.ts";
 import { botById, fail, go, openThread, showChat, store } from "../state.ts";
 import type {
   BotStatus, BotUsageReport, RunDetailResponse, RunMessageSummary, RunRecord, RunStep,
@@ -26,6 +27,11 @@ let pendingFocusRunId: string | null = null;
 /** Mark a run to scroll into view once its conversation renders (used by "Latest runs" rows). */
 export function focusRunInChat(runId: string): void {
   pendingFocusRunId = runId;
+}
+
+/** Expand a run trail proactively (used when carrying open live-work disclosure into completion). */
+export function openRunTrail(runId: string): void {
+  expandedRuns.add(runId);
 }
 
 /** Clear cached details when a run finishes or state resyncs. */
@@ -130,7 +136,10 @@ export function renderRunTrail(run: RunMessageSummary): HTMLElement {
       const detail = await api.get<RunDetailResponse>(`/api/runs/${encodeURIComponent(runId)}`);
       detailCache.set(runId, detail);
       if (block.isConnected && expandedRuns.has(runId)) {
-        paintSteps(detail);
+        const msg = block.closest(".msg");
+        const isLastMsg = Boolean(msg && msg.parentElement && msg === msg.parentElement.lastElementChild);
+        if (isLastMsg) paintSteps(detail);
+        else preserveInActiveThread(btn, () => paintSteps(detail));
       }
     } catch {
       if (block.isConnected && expandedRuns.has(runId)) {
@@ -142,12 +151,21 @@ export function renderRunTrail(run: RunMessageSummary): HTMLElement {
   };
 
   btn.addEventListener("click", () => {
-    if (expandedRuns.has(runId)) {
-      expandedRuns.delete(runId);
-      paintSteps(detailCache.get(runId));
+    const toggle = (): void => {
+      if (expandedRuns.has(runId)) {
+        expandedRuns.delete(runId);
+        paintSteps(detailCache.get(runId));
+      } else {
+        expandedRuns.add(runId);
+        void loadSteps();
+      }
+    };
+    const msg = block.closest(".msg");
+    const isLastMsg = Boolean(msg && msg.parentElement && msg === msg.parentElement.lastElementChild);
+    if (isLastMsg) {
+      toggle();
     } else {
-      expandedRuns.add(runId);
-      void loadSteps();
+      preserveInActiveThread(btn, toggle);
     }
   });
 
@@ -162,6 +180,7 @@ export function renderRunTrail(run: RunMessageSummary): HTMLElement {
     pendingFocusRunId = null;
     queueMicrotask(() => {
       if (!block.isConnected) return;
+      requestThreadDetach();
       const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
       block.closest(".msg")?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
       btn.focus();

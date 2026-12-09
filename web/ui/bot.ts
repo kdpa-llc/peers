@@ -12,15 +12,16 @@ import { icon } from "../lib/icons.ts";
 import { renderBlocks } from "../lib/md-dom.ts";
 import { api, q } from "../lib/api.ts";
 import { agentGroup, cleanOneLine, crewShape, HEADER_GIVE_RIGHT_STEPS, levelFor, selectGiveStepFrom, stripPageExt } from "../lib/agents.ts";
-import { chatComposerEnterAction, isLocalChatThread, phoneBotAlert, shouldShowComposerChips } from "../lib/chat.ts";
+import { chatComposerEnterAction, isLocalChatThread, phoneBotAlert, SETTLING_MAX_MS, shouldShowComposerChips, workLabel, workPhase, type WorkPhase } from "../lib/chat.ts";
 import { CHOICE_REST_MS, didChoiceButtonsMove, RedrawHold, type ChoiceButtonBox } from "../lib/redraw-hold.ts";
+import { attachThreadScroll, type ThreadScroll } from "../lib/thread-scroll.ts";
 import { ago, clock, stamp } from "../lib/time.ts";
 import { chatSheetHeight, readKeyboardViewport } from "../lib/viewport.ts";
 import {
   agentGroups, botById, chatDrafts, closeCompanion, COLOR_VAR, fail, go, goBack, isCompanionOpen, isMobile, isOrdinaryMode, isPhoneTabMode, loadConversation, loadState, loadThreads, loadToday, localChatThreads, newConversation, openThread, persist, rawUrl,
   resolveRelative, resolveWiki, selectBot, sendMessage, setThreadModel, showChat, store, toast, toggleCompanion, toggleCompanionPin,
 } from "../state.ts";
-import type { BotDetail, BotStatus, ChatAttachment, Conversation, LiveStep, LiveWork, Message, ModelChoice, Note, ThreadView, Trigger } from "../types.ts";
+import type { BotDetail, BotStatus, ChatAttachment, Conversation, LiveWork, Message, ModelChoice, Note, ThreadView, Trigger } from "../types.ts";
 import { appHeaderSlot, editSpaceComment, showSpaceCommentPlace } from "./apppage.ts";
 import { agentStateMark, canMarkCurrentPage, formatEffort, markToolsFor, openMenu, placeOverlayInDuo, skeletonLines, stateText, withButtonLoading } from "./common.ts";
 import { crew } from "./crew.ts";
@@ -32,29 +33,19 @@ import { openCommentCount, pageComments } from "./comment-places.ts";
 import { onCommentDraftsChanged } from "./comment-drafts.ts";
 import { editNoteComment, showNoteCommentPlace } from "./notes.ts";
 import { openPalette } from "./palette.ts";
-import { renderRunTrail } from "./runs.ts";
+import { openRunTrail, renderRunTrail } from "./runs.ts";
 import { finishAfterSheetExit } from "./sheet-motion.ts";
 import { askAnswerButtons, onAskFlightExpire } from "./today.ts";
 import { trailView } from "./trail.ts";
 import { toggleTreePane } from "./tree.ts";
+import { clearWorkDisclosure, consumeWorkDisclosureOpen, createWorkTurn, formatLiveElapsed, type WorkTurnController } from "./work-turn.ts";
 
 let detailCache: { id: string; data: BotDetail } | undefined;
 let closeSheetFn: (() => void) | undefined;
 let nextSheetOpener: (() => HTMLElement | null) | undefined;
 let focusCommentRow: ((note: Note) => void) | undefined;
-const expandedLiveThinking = new Set<string>();
 let liveClockTimer: number | undefined;
-
-function formatLiveElapsed(startedAt: string): string {
-  const startMs = Date.parse(startedAt);
-  if (!Number.isFinite(startMs)) return "";
-  const secs = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
-  if (secs < 1) return "";
-  if (secs < 60) return `${secs}s`;
-  const mins = Math.floor(secs / 60);
-  const rem = secs % 60;
-  return `${mins}m ${String(rem).padStart(2, "0")}s`;
-}
+let reconcileScheduled = false;
 
 function syncLiveClock(): void {
   const root = chatRefs?.thread;
@@ -65,6 +56,7 @@ function syncLiveClock(): void {
     }
     return;
   }
+  chatRefs?.turn?.tick();
   const nodes = root.querySelectorAll<HTMLElement>("[data-live-started-at]");
   if (nodes.length === 0) {
     if (liveClockTimer !== undefined) {
@@ -75,7 +67,14 @@ function syncLiveClock(): void {
   }
   for (const el of nodes) {
     const started = el.dataset.liveStartedAt;
-    if (started) el.textContent = formatLiveElapsed(started);
+    if (started && el.closest(".work-turn")?.classList.contains("sending")) {
+      if (el.textContent !== "") el.textContent = "";
+      continue;
+    }
+    if (started) {
+      const next = formatLiveElapsed(started);
+      if (el.textContent !== next) el.textContent = next;
+    }
   }
 }
 
@@ -84,82 +83,26 @@ function ensureLiveClock(): void {
   liveClockTimer = window.setInterval(syncLiveClock, 1000);
 }
 
-function renderLiveStepRow(step: LiveStep): HTMLElement {
-  const mark = step.status === "done"
-    ? h("span", { class: "live-step-mark done", "aria-hidden": "true" }, icon("check", 12))
-    : step.status === "failed"
-      ? h("span", { class: "live-step-mark failed", "aria-hidden": "true" }, icon("alert", 12))
-      : h("span", { class: "live-step-mark running", "aria-hidden": "true" }, h("span", { class: "live-step-dot" }));
-  return h("li", { class: ["live-step", step.status] },
-    mark,
-    h("span", { class: "live-step-text" }, step.summary));
+function scheduleUpdateChat(): void {
+  if (reconcileScheduled) return;
+  reconcileScheduled = true;
+  queueMicrotask(() => {
+    reconcileScheduled = false;
+    updateChat();
+  });
 }
 
-function renderLiveWorkTurn(
-  bot: BotStatus,
-  conv: Conversation,
-  liveWork: LiveWork | null,
-  streamText: string | undefined,
-  contextPath: string,
-): HTMLElement {
-  const threadId = conv.thread.id;
-  const startedAt = liveWork?.startedAt || conv.thread.updated_at || new Date().toISOString();
-  const runningStep = liveWork?.steps.findLast((st) => st.status === "running");
-  const headLabel = streamText
-    ? "Writing…"
-    : runningStep?.summary
-      || (liveWork?.thinking ? "Thinking…" : "")
-      || cleanOneLine(conv.thread.activity)
-      || (conv.thread.bot_id === bot.id ? cleanOneLine(bot.activity) : "")
-      || "Thinking…";
-  const elapsed = formatLiveElapsed(startedAt);
-  const steps = liveWork?.steps ?? [];
-  const thinking = liveWork?.thinking?.trim() || "";
-  const hasDetails = steps.length > 0 || Boolean(thinking) || Boolean(streamText);
-
-  let thinkingEl: HTMLElement | null = null;
-  if (thinking) {
-    const isOpen = expandedLiveThinking.has(threadId);
-    const bodySlot = h("div", { class: ["live-thinking-body", !isOpen && "hidden"] }, thinking);
-    const toggleBtn = h("button", {
-      type: "button",
-      class: "live-thinking-toggle",
-      dataset: { tap: "extended" },
-      "aria-expanded": isOpen ? "true" : "false",
-      onclick: () => {
-        const nextOpen = !expandedLiveThinking.has(threadId);
-        if (nextOpen) expandedLiveThinking.add(threadId);
-        else expandedLiveThinking.delete(threadId);
-        toggleBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
-        bodySlot.classList.toggle("hidden", !nextOpen);
-        if (nextOpen) bodySlot.scrollTop = bodySlot.scrollHeight;
-      },
-    },
-      icon("sparkle", 12),
-      h("span", null, "Thinking"),
-      h("span", { class: "live-thinking-caret", "aria-hidden": "true" }, icon("chevronDown", 12))) as HTMLButtonElement;
-    if (isOpen) {
-      queueMicrotask(() => {
-        if (bodySlot.isConnected) bodySlot.scrollTop = bodySlot.scrollHeight;
-      });
-    }
-    thinkingEl = h("div", { class: "live-thinking" }, toggleBtn, bodySlot);
+function disposeChatRefs(): void {
+  if (!chatRefs) return;
+  if (chatRefs.settlingTimer !== undefined) {
+    clearTimeout(chatRefs.settlingTimer);
+    chatRefs.settlingTimer = undefined;
   }
-
-  return h("div", { class: "msg thinking", role: "status", "aria-label": `${bot.name} is working` },
-    crew(bot, 28),
-    h("div", { class: "thinking-body live-work" },
-      h("div", { class: "live-work-head" },
-        h("span", { class: "shimmer-text working thinking-label" }, headLabel),
-        h("span", { class: "live-elapsed", dataset: { liveStartedAt: startedAt } }, elapsed)),
-      steps.length > 0 ? h("ol", { class: "live-steps" }, steps.map(renderLiveStepRow)) : null,
-      thinkingEl,
-      streamText ? h("div", { class: "live-reply" }, md(streamText, contextPath, { botId: bot.id, streaming: true })) : null,
-      !hasDetails
-        ? h("div", { class: "skeleton compact", "aria-hidden": "true" },
-            h("div", { class: "bar", style: { width: "78%" } }),
-            h("div", { class: "bar", style: { width: "52%" } }))
-        : null));
+  chatRefs.turn?.destroy();
+  chatRefs.turn = null;
+  chatRefs.scroll.destroy();
+  chatRefs.itemsCache.clear();
+  chatRefs = undefined;
 }
 
 export function openPageCommentsAt(note: Note, opener: () => HTMLElement | null): void {
@@ -280,18 +223,16 @@ function updateThreadChoiceRest(before: readonly ChoiceButtonBox[] | null, threa
 function ensureThreadPointerListeners(): void {
   if (threadPointerListenersAttached || typeof window === "undefined") return;
   threadPointerListenersAttached = true;
+  // Touch-only hold for phone ask/quick-replies, header, viewport, and chips.
+  // Desktop mouse clicks, text selection, and scrollbar drags never freeze live chat updates.
   window.addEventListener("pointerdown", (e: PointerEvent) => {
-    if (e.pointerType !== "mouse") {
-      if (!e.isPrimary) return;
-    } else if (e.button !== 0) {
-      return;
-    }
+    if (e.pointerType === "mouse" || !e.isPrimary) return;
     if (isInChatPressArea(e.target)) {
       threadRedrawHold.hold();
     }
   }, true);
   window.addEventListener("pointerup", (e: PointerEvent) => {
-    if (e.pointerType !== "mouse" && !e.isPrimary) return;
+    if (e.pointerType === "mouse" || !e.isPrimary) return;
     const wasScrolled = threadTouchScrolled;
     threadTouchActive = false;
     threadTouchScrolled = false;
@@ -332,7 +273,7 @@ function ensureThreadPointerListeners(): void {
     threadRedrawHold.releaseNow();
   }, true);
   window.addEventListener("scroll", (e: Event) => {
-    if (!isInActiveThread(e.target)) return;
+    if (e.target !== chatRefs?.thread) return;
     if (threadTouchActive) {
       threadTouchScrolled = true;
       threadRedrawHold.holdScroll();
@@ -342,7 +283,7 @@ function ensureThreadPointerListeners(): void {
     }
   }, { capture: true, passive: true });
   window.addEventListener("scrollend", (e: Event) => {
-    if (!isInActiveThread(e.target)) return;
+    if (e.target !== chatRefs?.thread) return;
     threadRedrawHold.onScrollEnd();
   }, { capture: true, passive: true });
   window.addEventListener("contextmenu", () => {
@@ -707,8 +648,6 @@ export function mountBot(pane: HTMLElement): void {
     if (isPhoneChat(s) && threadRedrawHold.defer(syncVisualViewport, "viewport", () => pane.isConnected)) return;
     const { room, kb, kbOpen } = readKeyboardViewport();
     const wasKbOpen = pane.classList.contains("kb-open");
-    const thread = chatRefs?.thread.isConnected ? chatRefs.thread : null;
-    const wasAtBottom = thread ? thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80 : false;
     if (kbOpen) {
       const isSideSheet = s.duo.mode === "closed-landscape";
       const sheetH = sheetOpen
@@ -719,8 +658,8 @@ export function mountBot(pane: HTMLElement): void {
       pane.style.setProperty("--sheet-bottom", `${kb}px`);
       pane.style.setProperty("--sheet-h", `${sheetH}px`);
       if (chatRefs?.phoneForm) chatRefs.syncHeight?.();
-      if (thread && (!wasKbOpen || wasAtBottom)) {
-        thread.scrollTop = thread.scrollHeight;
+      if (chatRefs?.thread.isConnected && (!wasKbOpen || chatRefs.scroll.mode === "follow")) {
+        chatRefs.scroll.pin();
       }
     } else {
       pane.classList.remove("kb-open", "kb-tight");
@@ -1325,7 +1264,12 @@ export function mountBot(pane: HTMLElement): void {
       : null;
     if (!bot) { replace(head, backBtn, pinPaneBtn, hidePaneBtn, closeBtn); return; }
     const running = bot.state === "working";
-    const stateMark = agentStateMark(bot, undefined, { includeReplied: true, useDockReply: phoneChat && s.chatFrom === "page" });
+    const convDotOnly = running && !s.showThreads;
+    const stateMark = agentStateMark(bot, undefined, {
+      includeReplied: true,
+      useDockReply: phoneChat && s.chatFrom === "page",
+      dotOnly: convDotOnly,
+    });
     const statusLabel = stateText(bot);
     const current = s.threads.find((t) => t.id === s.threadId);
     const others = s.threads.filter((t) => t.id !== s.threadId && t.unread).length;
@@ -1350,7 +1294,11 @@ export function mountBot(pane: HTMLElement): void {
     const convTitle = !current
       ? h("span", { class: "conv-title placeholder" }, s.threads.length ? "New conversation" : "No conversations yet")
       : h("span", { class: "conv-title" }, current.title);
-    const convContent = stateMark ? [stateMark, h("span", { class: "conv-sep", "aria-hidden": "true" }, "·"), convTitle] : [convTitle];
+    const convContent = stateMark
+      ? stateMark.classList.contains("dot-only")
+        ? [stateMark, convTitle]
+        : [stateMark, h("span", { class: "conv-sep", "aria-hidden": "true" }, "·"), convTitle]
+      : [convTitle];
     replace(head,
       h("div", { class: "bot-id" },
         backBtn,
@@ -1370,14 +1318,6 @@ export function mountBot(pane: HTMLElement): void {
             ...convContent,
             others ? h("span", { class: "count", title: `${others} other conversation${others === 1 ? "" : "s"} with new replies` }, String(others)) : null,
             h("span", { class: "conv-caret" }, icon("chevronDown", 13)))),
-        !phone && running
-          ? h("button", {
-              class: "icon-btn",
-              title: "Stop",
-              "aria-label": "Stop",
-              onclick: (e: Event) => void withButtonLoading(e.currentTarget as HTMLButtonElement, () => stopBot(bot), ""),
-            }, icon("pause", 16))
-          : null,
         !phoneChat && !(hasCoverRail && s.duo.mode === "closed-portrait")
           ? h("button", {
               class: "icon-btn",
@@ -1441,7 +1381,7 @@ export function mountBot(pane: HTMLElement): void {
         return;
       }
       closeModelMenu?.(false);
-      chatRefs = undefined;
+      disposeChatRefs();
       if (existingRight) {
         const keepTop = existingRight.scrollTop;
         renderBookHomeRight(existingRight);
@@ -1453,7 +1393,7 @@ export function mountBot(pane: HTMLElement): void {
     }
     if (isSpaceOpen() && s.trail) {
       closeModelMenu?.(false);
-      chatRefs = undefined;
+      disposeChatRefs();
       replace(body, trailView(isSheetOpen() ? () => closeSheet() : undefined, { phoneForm: isPhoneChat(s) }));
       return;
     }
@@ -1464,19 +1404,30 @@ export function mountBot(pane: HTMLElement): void {
       if (signature === commentsSignature && body.firstElementChild?.matches(".comments-view")) return;
       commentsSignature = signature;
       closeModelMenu?.(false);
-      chatRefs = undefined;
+      disposeChatRefs();
       replace(body, renderComments());
       return;
     }
     const bot = botById(s.botId);
-    if (!bot) { closeModelMenu?.(false); chatRefs = undefined; replace(body, h("div", { class: "thread" }, h("div", { class: "thread-empty" }, "Open a page to talk to its agent."))); return; }
-    if (s.showThreads) { closeModelMenu?.(false); chatRefs = undefined; replace(body, threadList(bot)); return; }
+    if (!bot) { closeModelMenu?.(false); disposeChatRefs(); replace(body, h("div", { class: "thread" }, h("div", { class: "thread-empty" }, "Open a page to talk to its agent."))); return; }
+    if (s.showThreads) { closeModelMenu?.(false); disposeChatRefs(); replace(body, threadList(bot)); return; }
     if (!chatRefs || chatRefs.botId !== bot.id || !chatRefs.thread.isConnected) {
       closeModelMenu?.(false);
+      disposeChatRefs();
       replace(body, chatView(bot));
       updateChat();
       updateModelChip();
-    } else updateChat();
+    } else {
+      chatRefs.syncSendButton?.();
+      chatRefs.updateChips?.();
+      const nextBotSig = botVisualSigOf(bot);
+      const nextCtxPath = s.page?.path ?? "";
+      if (nextBotSig !== chatRefs.lastBotVisualSig || nextCtxPath !== chatRefs.lastContextPath) {
+        scheduleUpdateChat();
+      } else {
+        patchWorkTurnOnly();
+      }
+    }
   };
 
   let phoneChatForm = isPhoneChat();
@@ -1497,7 +1448,7 @@ export function mountBot(pane: HTMLElement): void {
     const wasFocused = Boolean(chatRefs && document.activeElement === chatRefs.input);
     const prevCaret = chatRefs ? readCaret(chatRefs.input) : undefined;
     closeModelMenu?.(false);
-    chatRefs = undefined;
+    disposeChatRefs();
     renderTabs();
     renderHead();
     renderBody();
@@ -1600,9 +1551,35 @@ export function mountBot(pane: HTMLElement): void {
       renderHead();
     }
   });
-  store.on(["botId", "showThreads"], () => { closeModelMenu?.(false); detailCache = undefined; chatRefs = undefined; renderBody(); });
+  store.on(["botId", "showThreads"], () => { closeModelMenu?.(false); detailCache = undefined; disposeChatRefs(); renderBody(); });
   store.on(["threads", "threadId", "chatDraftRevision"], () => { if (store.get().showThreads) renderBody(); });
-  store.on(["conversation", "threadId", "page", "selection", "bots", "user", "users", "chatDraftRevision"], () => updateChat());
+  store.on(["conversation", "threadId"], () => scheduleUpdateChat());
+  store.on(["bots"], () => {
+    if (!chatRefs || !chatRefs.thread.isConnected) return;
+    chatRefs.syncSendButton?.();
+    updateModelChip();
+    const bot = botById(store.get().botId);
+    const nextSig = botVisualSigOf(bot);
+    if (nextSig !== chatRefs.lastBotVisualSig) scheduleUpdateChat();
+    else patchWorkTurnOnly();
+  });
+  store.on(["page"], () => {
+    if (!chatRefs || !chatRefs.thread.isConnected) return;
+    chatRefs.updateChips?.();
+    const nextPath = store.get().page?.path ?? "";
+    if (nextPath !== chatRefs.lastContextPath) scheduleUpdateChat();
+  });
+  store.on(["user", "users"], () => {
+    if (!chatRefs || !chatRefs.thread.isConnected) return;
+    const s = store.get();
+    const nextSig = peopleSigOf(s.user, s.users);
+    if (nextSig !== chatRefs.lastPeopleSig) scheduleUpdateChat();
+  });
+  store.on(["selection", "chatDraftRevision"], () => {
+    if (!chatRefs || !chatRefs.thread.isConnected) return;
+    chatRefs.syncDraft?.();
+    chatRefs.updateChips?.();
+  });
   store.on(["botId", "threads", "threadId", "draftModel"], updateModelChip);
   store.on(["screen", "chatFrom", "pageChatOpenRevision", "botId", "bots", "layoutTick", "duo"], syncSheet);
   renderTabs();
@@ -1720,22 +1697,60 @@ function readCaret(input: HTMLTextAreaElement): DraftCaret {
   };
 }
 
+type CachedChatItem = {
+  sig: string;
+  trailSig?: string;
+  pendingOwnerText?: string;
+  node: HTMLElement;
+};
+
+function botVisualSigOf(bot: BotStatus | undefined): string {
+  return bot ? `${bot.id}|${bot.name}|${bot.color}|${bot.kind}|${bot.path}` : "";
+}
+
+function peopleSigOf(user: { id: string; name: string } | null, users: readonly { id: string; name: string }[]): string {
+  return `${user?.id ?? ""}|${user?.name ?? ""}|${users.map((u) => `${u.id}:${u.name}`).join(",")}`;
+}
+
 let chatRefs: {
   thread: HTMLElement;
+  threadBody: HTMLElement;
+  srStatus: HTMLElement;
+  scroll: ThreadScroll;
   ctxChips: HTMLElement;
   input: HTMLTextAreaElement;
-  live: HTMLElement;
   composer: HTMLElement;
   modelChip: HTMLButtonElement;
   modelChipText: HTMLElement;
   botId: string;
   phoneForm: boolean;
+  itemsCache: Map<string, CachedChatItem>;
+  turn: WorkTurnController | null;
+  lastBotVisualSig: string;
+  lastContextPath: string;
+  lastPeopleSig: string;
+  lastMessagesRef: Message[] | null;
+  lastNotesRef: Note[] | null;
+  lastThreadMetaSig: string;
+  lastSendAt: number;
+  wasWorking: boolean;
+  settlingSince: number | undefined;
+  settlingTimer: number | undefined;
+  lastStreamText: string;
+  knownBotMsgIds: Set<string>;
+  lastAskSig: string;
   syncHeight?: () => void;
   syncSendButton?: () => void;
   updateChips?: () => void;
   saveDraft?: () => void;
   syncDraft?: (adopting?: boolean) => void;
 } | undefined;
+
+function markUserSent(): void {
+  if (!chatRefs) return;
+  chatRefs.lastSendAt = Date.now();
+  chatRefs.scroll.follow({ snap: true });
+}
 let dropPage = false;
 let dropSelection = false;
 let modelsCache: ModelChoice[] | null = null;
@@ -2075,14 +2090,36 @@ function chatView(bot: BotStatus): Node {
   lastRenderedThreadId = null;
   clearThreadChoiceRest();
   const phoneChat = isPhoneChat();
-  const thread = h("div", { class: "thread", role: "log", "aria-live": "polite" });
-  const live = h("div", { class: "live-line chat-live hidden" });
+  const threadBody = h("div", { class: "thread-body" });
+  const thread = h("div", { class: "thread" }, threadBody);
+  const srStatus = h("div", { class: "sr-only", "aria-live": "polite" });
+  const jumpBtn = h("button", {
+    type: "button",
+    class: "jump-latest is-hidden",
+    "aria-label": "Jump to latest message",
+    "aria-hidden": "true",
+    dataset: { tap: "extended" },
+  }, icon("chevronDown", 14), h("span", null, "Jump to latest")) as HTMLButtonElement;
+  jumpBtn.inert = true;
   const ctxChips = h("div", { class: "ctx-chips" });
   const attChips = h("div", { class: "att-chips hidden" });
   let pendingAttachments: ChatAttachment[] = [];
   let uploadingAttachments = 0;
   const input = h("textarea", { rows: 1, placeholder: `Message ${bot.name}`, "aria-label": `Message ${bot.name}` }) as HTMLTextAreaElement;
   let sendBtnMode: "send" | "stop" = "send";
+  const stopBtn = phoneChat
+    ? null
+    : h("button", {
+        class: "composer-stop hidden",
+        type: "button",
+        title: "Stop",
+        "aria-label": "Stop",
+        dataset: { tap: "extended" },
+        onclick: () => {
+          const curBot = botById(bot.id) ?? bot;
+          void withButtonLoading(stopBtn!, () => stopBot(curBot), "");
+        },
+      }, icon("stop", 12), h("span", null, "Stop")) as HTMLButtonElement;
   const sendBtn = h("button", {
     class: "send-btn",
     type: "button",
@@ -2224,7 +2261,6 @@ function chatView(bot: BotStatus): Node {
       }, icon("at", 16));
   const mentions = h("div", { class: "menu mention-list hidden", role: "listbox" });
   const grow = (): void => {
-    const wasAtBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
     if (!phoneChat) {
       input.style.height = "auto";
       input.style.height = `${Math.min(180, input.scrollHeight)}px`;
@@ -2243,7 +2279,6 @@ function chatView(bot: BotStatus): Node {
       const headEl = paneEl.querySelector<HTMLElement>(".bot-head:not(.hidden)");
       const handleEl = paneEl.querySelector<HTMLElement>(".sheet-handle");
       const alertBanner = paneEl.querySelector<HTMLElement>(".bot-alert");
-      const liveH = live.classList.contains("hidden") ? 0 : live.offsetHeight;
       const compCs = getComputedStyle(composer);
       const compPadY = (parseFloat(compCs.paddingTop) || 0) + (parseFloat(compCs.paddingBottom) || 0);
       const chipsH = ctxChips.classList.contains("hidden")
@@ -2253,7 +2288,7 @@ function chatView(bot: BotStatus): Node {
       const handleH = handleEl && getComputedStyle(handleEl).display !== "none" ? handleEl.offsetHeight : 0;
       const headH = headEl ? headEl.offsetHeight : 0;
       const alertH = alertBanner ? alertBanner.offsetHeight : 0;
-      const chromeH = handleH + headH + alertH + liveH + compPadY + chipsH + modelH;
+      const chromeH = handleH + headH + alertH + compPadY + chipsH + modelH;
       const minThreadH = paneH >= 220 ? 56 : 0;
       const roomCap = Math.max(oneLineH, Math.floor(paneH - chromeH - minThreadH));
       maxH = Math.min(fiveLineH, roomCap);
@@ -2265,7 +2300,6 @@ function chatView(bot: BotStatus): Node {
     const targetH = Math.max(oneLineH, Math.min(maxH, contentH));
     input.style.height = `${targetH}px`;
     input.style.overflowY = contentH > maxH ? "auto" : "hidden";
-    if (wasAtBottom && thread.isConnected) thread.scrollTop = thread.scrollHeight;
     if (paneEl?.classList.contains("kb-tight") && paneEl.scrollHeight > paneEl.clientHeight) {
       paneEl.scrollTop = paneEl.scrollHeight;
     }
@@ -2278,6 +2312,7 @@ function chatView(bot: BotStatus): Node {
       : null;
     const working = curBot.state === "working" || conv?.thread.state === "working";
     const hasText = Boolean(input.value.trim()) || pendingAttachments.length > 0;
+    if (stopBtn) stopBtn.classList.toggle("hidden", !working);
     const nextMode: "send" | "stop" = phoneChat && working && !hasText ? "stop" : "send";
     if (nextMode !== sendBtnMode) {
       sendBtnMode = nextMode;
@@ -2300,7 +2335,6 @@ function chatView(bot: BotStatus): Node {
     if (phoneChat && threadRedrawHold.defer(updateContextChips, "chips",
       () => chatRefs?.input === input && composer.isConnected)) return;
     const s = store.get();
-    const wasAtBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
     const decision = shouldShowComposerChips({
       phoneForm: phoneChat,
       hasPage: Boolean(s.page),
@@ -2345,10 +2379,7 @@ function chatView(bot: BotStatus): Node {
     }
     replace(ctxChips, chips);
     ctxChips.classList.toggle("hidden", !decision.showBar || chips.length === 0);
-    if (phoneChat) {
-      grow();
-      if (wasAtBottom && thread.isConnected) thread.scrollTop = thread.scrollHeight;
-    }
+    if (phoneChat) grow();
   };
   let draftThread = store.get().threadId;
   const initialDraft = chatDrafts.read(bot.id, draftThread);
@@ -2404,6 +2435,7 @@ function chatView(bot: BotStatus): Node {
     dropSelection = false;
     syncSendButton();
     updateContextChips();
+    markUserSent();
     try {
       await sendMessage(
         bot.id,
@@ -2515,18 +2547,18 @@ function chatView(bot: BotStatus): Node {
     void send();
   });
   const composer = phoneChat
-    ? h("div", { class: "composer" }, mentions,
+    ? h("div", { class: "composer" }, jumpBtn, mentions,
         h("div", { class: "composer-box" },
           attChips,
           ctxChips,
           h("div", { class: "composer-row" }, composerAdd, input, sendBtn)),
         modelChip)
-    : h("div", { class: "composer" }, mentions,
+    : h("div", { class: "composer" }, jumpBtn, mentions,
         h("div", { class: "composer-box" },
           attChips,
           ctxChips,
           h("div", { class: "composer-row" }, input),
-          h("div", { class: "composer-tools" }, modelChip, h("span", { class: "grow" }), attachBtn, mentionBtn, sendBtn)),
+          h("div", { class: "composer-tools" }, modelChip, h("span", { class: "grow" }), attachBtn, mentionBtn, stopBtn, sendBtn)),
         h("div", { class: "composer-hint" }, "Enter sends · Shift+Enter adds a line · Paste or drop files · @ brings in another agent"));
   let compDropDepth = 0;
   const hasDropFiles = (e: DragEvent): boolean => Boolean(e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files"));
@@ -2554,23 +2586,44 @@ function chatView(bot: BotStatus): Node {
     composer.classList.remove("drop-target");
     if (e.dataTransfer?.files?.length) void attachChatFiles(e.dataTransfer.files);
   });
+  const scroll = attachThreadScroll(thread, threadBody, jumpBtn, {
+    onJump: () => { if (!phoneChat) input.focus(); },
+  });
+  const initState = store.get();
   chatRefs = {
     thread,
+    threadBody,
+    srStatus,
+    scroll,
     ctxChips,
     input,
-    live,
     composer,
     modelChip,
     modelChipText,
     botId: bot.id,
     phoneForm: phoneChat,
+    itemsCache: new Map(),
+    turn: null,
+    lastBotVisualSig: botVisualSigOf(bot),
+    lastContextPath: initState.page?.path ?? "",
+    lastPeopleSig: peopleSigOf(initState.user, initState.users),
+    lastMessagesRef: null,
+    lastNotesRef: null,
+    lastThreadMetaSig: "",
+    lastSendAt: 0,
+    wasWorking: false,
+    settlingSince: undefined,
+    settlingTimer: undefined,
+    lastStreamText: "",
+    knownBotMsgIds: new Set(),
+    lastAskSig: "",
     syncHeight: grow,
     syncSendButton,
     updateChips: updateContextChips,
     saveDraft: () => saveDraft(true),
     syncDraft,
   };
-  const root = h("div", { class: "bot-body" }, thread, live, composer);
+  const root = h("div", { class: "bot-body" }, srStatus, thread, composer);
   updateChat();
   updateModelChip();
   if (input.value) requestAnimationFrame(() => grow());
@@ -2651,133 +2704,591 @@ function chatSkeleton(): HTMLElement {
         h("div", { class: "bar", style: { width: "48%" } }))));
 }
 
-/** Patch the open chat in place: the composer keeps its text while messages update. */
+function chatMdHooks(fromPath: string, botId?: string, streaming?: boolean) {
+  return {
+    resolveWiki: (t: string) => resolveWiki(t, fromPath),
+    resolveVault: (href: string) => resolveRelative(href, fromPath),
+    open: (path: string) => go({ view: "page", path }),
+    rawUrl,
+    streaming,
+    onAssistantAction: async (msg: string) => {
+      const targetBotId = botId ?? store.get().botId;
+      const clean = msg.trim().slice(0, 2000);
+      if (!targetBotId || !clean) return;
+      if (store.get().botId !== targetBotId) selectBot(targetBotId);
+      markUserSent();
+      await sendMessage(targetBotId, clean, fromPath ? { path: fromPath } : undefined);
+    },
+  };
+}
+
+function messageBodySig(
+  m: Message,
+  prev: Message | undefined,
+  notes: Note[],
+  meId: string,
+  contextPath: string,
+  botVisualSig: string,
+): string {
+  const prevIsBot = prev?.role === "bot";
+  const sameOwnerAuthor = Boolean(prev?.role === "owner" && !prev.notes && prev.author_id && prev.author_id === m.author_id);
+  const attSig = m.attachments?.map((a) => `${a.id}:${a.name}`).join(",") ?? "";
+  const hoSig = m.handoffs?.map((h) => `${h.bot_id}:${h.thread_id}:${h.bot}`).join(",") ?? "";
+  const noteSig = m.notes
+    ? `${m.notes.path}:${m.notes.count}:${notes.map((n) => `${n.client_key}:${n.anchor?.card ?? ""}:${n.anchor?.label ?? ""}:${n.instruction ?? ""}`).join("|")}`
+    : "";
+  return JSON.stringify([
+    m.role, m.text, m.streaming, Boolean(m.pending), Boolean(m.plain),
+    m.context ?? "", m.author_id ?? "", m.author_name ?? "",
+    attSig, hoSig, noteSig, prevIsBot, sameOwnerAuthor, meId,
+    m.role === "bot" ? contextPath : "", m.role === "bot" ? botVisualSig : "",
+  ]);
+}
+
+function messageTrailSig(m: Message): string {
+  if (m.role !== "bot" || m.streaming || !m.run) return "";
+  const r = m.run;
+  return `${r.run_id}|${r.status}|${r.steps}|${r.duration_ms ?? ""}|${r.tokens ?? ""}|${r.usage_status ?? ""}|${r.error_message ?? ""}`;
+}
+
+function threadMetaSigOf(conv: Conversation | null): string {
+  if (!conv) return "";
+  const t = conv.thread;
+  const ask = t.ask ? `${t.ask.message_id ?? ""}:${t.ask.answers.join("\0")}` : "";
+  return `${t.id}|${t.state}|${t.error ?? ""}|${t.from_thread ?? ""}|${t.origin ?? ""}|${ask}`;
+}
+
+function isDuplicateTurnText(
+  streamText: string,
+  items: readonly Message[],
+  renderCount: number,
+  startedAtMs: number,
+): boolean {
+  const clean = streamText.trim();
+  if (!clean) return false;
+  for (let i = renderCount - 1; i >= 0; i--) {
+    const m = items[i]!;
+    if (m.role !== "bot" || m.streaming) continue;
+    const msgAt = Date.parse(m.at);
+    if (Number.isFinite(msgAt) && Number.isFinite(startedAtMs) && msgAt < startedAtMs - 2000) break;
+    const mText = m.text.trim();
+    if (mText && (mText === clean || mText.startsWith(clean))) return true;
+  }
+  return false;
+}
+
+function buildWorkTurnData(
+  bot: BotStatus,
+  conv: Conversation | null,
+  items: readonly Message[],
+  renderCount: number,
+  mergeLastStreaming: boolean,
+  lastItem: Message | undefined,
+  phase: Exclude<WorkPhase, "none">,
+  contextPath: string,
+): {
+  threadId: string;
+  label: string;
+  startedAt?: string;
+  steps: LiveWork["steps"];
+  thinking: string;
+  text: string;
+  showAvatar: boolean;
+} {
+  const threadId = conv?.thread.id ?? store.get().threadId ?? `draft-${bot.id}`;
+  const liveWork = conv?.live ?? null;
+  const msgStreamText = mergeLastStreaming && lastItem?.text ? lastItem.text : "";
+  const liveText = liveWork?.text ?? "";
+  let rawText = liveText && (!msgStreamText || liveText.length >= msgStreamText.length) ? liveText : msgStreamText;
+  if (!rawText && phase === "settling" && chatRefs?.lastStreamText) {
+    rawText = chatRefs.lastStreamText;
+  }
+  const startedAt = liveWork?.startedAt;
+  const startMs = Date.parse(startedAt || chatRefs?.turn?.mountedAt || "");
+  if (rawText && isDuplicateTurnText(rawText, items, renderCount, startMs)) {
+    rawText = "";
+  }
+  const botAct = conv && conv.thread.bot_id === bot.id ? bot.activity : undefined;
+  const label = workLabel(phase, liveWork, conv?.thread.activity, botAct);
+  const prevSettled = renderCount > 0 ? items[renderCount - 1] : undefined;
+  const showAvatar = !prevSettled || prevSettled.role !== "bot";
+  return {
+    threadId,
+    label,
+    startedAt,
+    steps: liveWork?.steps ?? [],
+    thinking: liveWork?.thinking?.trim() || "",
+    text: phase === "sending" ? "" : rawText,
+    showAvatar,
+  };
+}
+
+/** Fast path: patch ONLY the live-work turn in place on stream/activity updates. */
+function patchWorkTurnOnly(): void {
+  if (!chatRefs || !chatRefs.thread.isConnected) return;
+  const s = store.get();
+  if (chatRefs.botId !== s.botId) return;
+  const bot = botById(s.botId);
+  if (!bot) return;
+  const conv = s.conversation?.thread.id === s.threadId ? s.conversation : null;
+  const items = conv?.messages ?? [];
+  const working = conv?.thread.state === "working";
+  const lastItem = items[items.length - 1];
+  const mergeLastStreaming = Boolean(working && lastItem?.role === "bot" && lastItem.streaming);
+  const renderCount = mergeLastStreaming ? items.length - 1 : items.length;
+  const phase = workPhase({
+    working,
+    lastMessageRole: lastItem?.role,
+    lastMessagePending: lastItem?.pending,
+    lastSendAt: chatRefs.lastSendAt || undefined,
+    now: Date.now(),
+    wasWorking: chatRefs.wasWorking,
+    hasStreamedText: Boolean(chatRefs.lastStreamText),
+    newBotMessageArrived: false,
+    settlingSince: chatRefs.settlingSince,
+  });
+
+  if (phase === "none") {
+    if (chatRefs.turn) scheduleUpdateChat();
+    return;
+  }
+  if (!chatRefs.turn) {
+    // Structural change needed to mount the work turn into .thread-body.
+    scheduleUpdateChat();
+    return;
+  }
+  const contextPath = s.page?.path ?? "";
+  const data = buildWorkTurnData(bot, conv, items, renderCount, mergeLastStreaming, lastItem, phase, contextPath);
+  if (data.text) chatRefs.lastStreamText = data.text;
+  chatRefs.turn.update({
+    threadId: data.threadId,
+    bot,
+    phase,
+    label: data.label,
+    startedAt: data.startedAt,
+    steps: data.steps,
+    thinking: data.thinking,
+    text: data.text,
+    showAvatar: data.showAvatar,
+    renderHooks: chatMdHooks(contextPath, bot.id, true),
+  });
+  ensureLiveClock();
+}
+
+/** Keyed in-place reconciler for the open chat thread. */
 function updateChat(): void {
   const s = store.get();
   if (!chatRefs || chatRefs.botId !== s.botId || !chatRefs.thread.isConnected) return;
-  const { thread, live, input } = chatRefs;
+  const refs = chatRefs;
+  const { thread, threadBody, srStatus, scroll, input } = refs;
   const bot = botById(s.botId);
   if (!bot) return;
+
   const renderKey = `${bot.id}\0${s.threadId ?? ""}`;
   const adoption = s.chatThreadAdoption;
   if (adoption?.saved === s.threadId && lastRenderedThreadId === `${bot.id}\0${adoption.local}`) {
-    // The optimistic messages are already on screen. Keep their DOM and the live caret.
-    chatRefs.syncDraft?.(true);
+    // Local thread was adopted as a saved server thread: keep existing DOM and live caret.
+    refs.syncDraft?.(true);
     lastRenderedThreadId = renderKey;
-    return;
+    if (refs.turn && s.threadId) {
+      refs.turn.destroy();
+      refs.turn = null;
+    }
   }
+
   const conv = s.conversation?.thread.id === s.threadId ? s.conversation : null;
   const loadingThread = Boolean(s.threadId && !isLocalChatThread(s.threadId) && !conv);
-  const sameThread = !loadingThread && lastRenderedThreadId !== null && lastRenderedThreadId === renderKey && thread.children.length > 0;
-  if (sameThread && threadRedrawHold.defer(updateChat, "thread",
-    () => chatRefs?.thread === thread && thread.isConnected)) return;
-  if (!sameThread) threadRedrawHold.releaseNow();
-  chatRefs.syncDraft?.();
-  const beforeChoiceBoxes = sameThread ? measureHomeChoiceButtons(thread) : null;
-  const prevScrollTop = thread.scrollTop;
-  const atBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
-  const working = conv?.thread.state === "working";
-  const items = conv?.messages ?? [];
+  const sameThread = !loadingThread && lastRenderedThreadId !== null && lastRenderedThreadId === renderKey && threadBody.children.length > 0;
+  const botVisualSig = botVisualSigOf(bot);
+  const contextPath = s.page?.path ?? "";
+  const peopleSig = peopleSigOf(s.user, s.users);
+  const threadMetaSig = threadMetaSigOf(conv);
+
   if (input.placeholder !== `Message ${bot.name}`) input.placeholder = `Message ${bot.name}`;
-  const intro: Node[] = [];
-  if (conv?.thread.from_thread) {
-    const from = conv.thread.from_thread;
-    const isHandoff = conv.thread.origin === "handoff";
-    intro.push(h("div", { class: "card peer" },
-      h("div", { class: "card-head" },
-        icon(isHandoff ? "send" : "at", 14),
-        h("span", null, isHandoff ? "Handed off from another agent" : "You mentioned this agent in another conversation")),
-      h("button", { class: "action-chip", style: { marginTop: "6px" }, onclick: () => void openFrom(from) }, icon("comment", 12), "Open that conversation")));
+  refs.syncDraft?.();
+
+  // Fast path: live stream/activity event where messages, notes, and thread metadata are untouched.
+  if (
+    sameThread
+    && conv
+    && conv.messages === refs.lastMessagesRef
+    && conv.notes === refs.lastNotesRef
+    && threadMetaSig === refs.lastThreadMetaSig
+    && botVisualSig === refs.lastBotVisualSig
+    && contextPath === refs.lastContextPath
+    && peopleSig === refs.lastPeopleSig
+  ) {
+    patchWorkTurnOnly();
+    refs.syncSendButton?.();
+    return;
   }
+
+  if (!sameThread) {
+    threadRedrawHold.releaseNow();
+    refs.itemsCache.clear();
+    refs.turn?.destroy();
+    refs.turn = null;
+    refs.wasWorking = false;
+    refs.settlingSince = undefined;
+    if (refs.settlingTimer !== undefined) {
+      clearTimeout(refs.settlingTimer);
+      refs.settlingTimer = undefined;
+    }
+    refs.lastStreamText = "";
+    refs.knownBotMsgIds = new Set(
+      (conv?.messages ?? []).filter((m) => m.role === "bot" && !m.streaming).map((m) => m.id),
+    );
+    refs.lastAskSig = "";
+    scroll.follow({ snap: false });
+  }
+
+  const items = conv?.messages ?? [];
+  const convNotes = conv?.notes ?? [];
+  const working = conv?.thread.state === "working";
+  const lastItem = items[items.length - 1];
+  const mergeLastStreaming = Boolean(working && lastItem?.role === "bot" && lastItem.streaming);
+  const renderCount = mergeLastStreaming ? items.length - 1 : items.length;
+
+  // Detect whether a new final bot message arrived since the previous pass.
+  const currentBotMsgIds = new Set<string>();
+  let newlySettledBotMsg: Message | null = null;
+  for (let i = 0; i < renderCount; i++) {
+    const m = items[i]!;
+    if (m.role === "bot" && !m.streaming) {
+      currentBotMsgIds.add(m.id);
+      if (sameThread && !refs.knownBotMsgIds.has(m.id)) {
+        newlySettledBotMsg = m;
+      }
+    }
+  }
+  const newBotMessageArrived = Boolean(newlySettledBotMsg);
+
+  // Selection guard: hold completion swap while the user has an active selection inside the live turn.
+  if (!working && newBotMessageArrived && refs.turn?.hasActiveSelection()) {
+    refs.turn.onSelectionClear(() => scheduleUpdateChat());
+    return;
+  }
+
+  const now = Date.now();
+  const phase = loadingThread
+    ? "none"
+    : workPhase({
+        working,
+        lastMessageRole: lastItem?.role,
+        lastMessagePending: lastItem?.pending,
+        lastSendAt: refs.lastSendAt || undefined,
+        now,
+        wasWorking: refs.wasWorking,
+        hasStreamedText: Boolean(refs.lastStreamText),
+        newBotMessageArrived,
+        settlingSince: refs.settlingSince,
+      });
+
+  // Track settling window (at most 4s) and fetch final message immediately when entering settling.
+  if (phase === "settling") {
+    if (refs.settlingSince === undefined) {
+      refs.settlingSince = now;
+      if (conv) void loadConversation(conv.thread.id).catch(() => {});
+      if (refs.settlingTimer !== undefined) clearTimeout(refs.settlingTimer);
+      refs.settlingTimer = window.setTimeout(() => {
+        if (!chatRefs || chatRefs !== refs) return;
+        refs.settlingTimer = undefined;
+        refs.settlingSince = undefined;
+        refs.lastStreamText = "";
+        scheduleUpdateChat();
+      }, SETTLING_MAX_MS);
+    }
+  } else {
+    refs.settlingSince = undefined;
+    if (refs.settlingTimer !== undefined) {
+      clearTimeout(refs.settlingTimer);
+      refs.settlingTimer = undefined;
+    }
+    if (phase === "none") {
+      refs.lastStreamText = "";
+      if (conv && !newBotMessageArrived) clearWorkDisclosure(conv.thread.id);
+    }
+  }
+  refs.wasWorking = working;
+
+  // Carry open live-work disclosure into the newly settled message's run trail.
+  let settledMsgId: string | null = null;
+  if (newBotMessageArrived && newlySettledBotMsg && (refs.turn || refs.wasWorking || phase === "none")) {
+    settledMsgId = newlySettledBotMsg.id;
+    const tid = conv?.thread.id;
+    if (tid && consumeWorkDisclosureOpen(tid) && newlySettledBotMsg.run?.run_id) {
+      openRunTrail(newlySettledBotMsg.run.run_id);
+    }
+    const status = newlySettledBotMsg.run?.status;
+    srStatus.textContent = status === "failed" ? "Run failed" : status === "stopped" ? "Stopped" : "Reply ready";
+  } else if (!working && conv?.thread.state === "failed" && refs.turn) {
+    srStatus.textContent = "Run failed";
+  }
+
+  // Ask-choice touch deferral (keep existing phone touch safety ONLY when ask choices change).
+  const showAsk = Boolean(
+    !loadingThread
+    && conv?.thread.ask
+    && conv.thread.state !== "working"
+    && lastItem?.role === "bot"
+    && !lastItem.pending
+    && !items.some((i) => i.pending),
+  );
+  const nextAskSig = showAsk && conv?.thread.ask
+    ? `${conv.thread.ask.message_id ?? ""}:${conv.thread.ask.answers.join("\0")}`
+    : "";
+  const askChanged = nextAskSig !== refs.lastAskSig;
+  if (sameThread && askChanged && threadRedrawHold.defer(updateChat, "ask",
+    () => chatRefs?.thread === thread && thread.isConnected)) {
+    return;
+  }
+
+  const beforeChoiceBoxes = sameThread && askChanged ? measureHomeChoiceButtons(thread) : null;
+  const prevMsgCount = [...refs.itemsCache.keys()].filter((k) => k.startsWith("msg:")).length;
+
+  type DesiredItem = {
+    key: string;
+    sig: string;
+    trailSig?: string;
+    pendingOwnerText?: string;
+    message?: Message;
+    render: () => HTMLElement;
+  };
+  const desired: DesiredItem[] = [];
+
   const suggest = (text: string): void => {
     input.value = text;
     input.dispatchEvent(new Event("input"));
     input.focus();
     input.setSelectionRange(text.length, text.length);
   };
-  const TEN_MIN = 10 * 60 * 1000;
-  const convNotes = conv?.notes ?? [];
-  const lastItem = items[items.length - 1];
-  const mergeLastStreaming = Boolean(working && lastItem?.role === "bot" && lastItem.streaming);
-  const renderCount = mergeLastStreaming ? items.length - 1 : items.length;
-  const messageNodes: Node[] = [];
-  for (let idx = 0; idx < renderCount; idx++) {
-    const m = items[idx]!;
-    const prev = items[idx - 1];
-    const currT = Date.parse(m.at);
-    const prevT = prev ? Date.parse(prev.at) : NaN;
-    const needStamp = !prev || (Number.isFinite(currT) && Number.isFinite(prevT) && currT - prevT >= TEN_MIN);
-    if (needStamp) {
-      const label = stamp(m.at);
-      if (label) messageNodes.push(h("div", { class: "day-line" }, label));
-    }
-    messageNodes.push(renderMessage(m, bot, prev, convNotes));
-  }
-  replace(thread, loadingThread
-    ? chatSkeleton()
-    : items.length || working
-      ? [...intro, ...messageNodes]
-      : h("div", { class: "thread-empty" }, crew(bot, 96, { grounded: true }),
+
+  if (loadingThread) {
+    desired.push({ key: "skeleton", sig: "skeleton", render: () => chatSkeleton() });
+  } else if (renderCount === 0 && phase === "none" && !conv?.thread.from_thread) {
+    const emptySig = `${botVisualSig}|${s.threads.length > 0 ? 1 : 0}`;
+    desired.push({
+      key: "empty",
+      sig: emptySig,
+      render: () => h("div", { class: "thread-empty" },
+        crew(bot, 96, { grounded: true }),
         h("p", { class: "lead" }, s.threads.length ? `New conversation with ${bot.name}` : `${bot.name} hasn't said anything yet`),
         h("p", null, bot.kind === "vault" ? "It looks after the whole vault. Ask about anything in it." : `It looks after ${bot.path}. Ask it to write or change a page, or comment on one.`),
-        // Starting points: they fill the box, they do not send.
         h("div", { class: "suggestions" }, suggestionsFor(bot).map((text) =>
-          h("button", { class: "suggestion", onclick: () => suggest(text) }, icon("sparkle", 13), h("span", null, text))))));
-  if (working && conv) {
-    const liveWork = conv.live ?? null;
-    const msgStreamText = mergeLastStreaming && lastItem?.text ? lastItem.text : undefined;
-    const liveText = liveWork?.text;
-    const streamText = liveText && (!msgStreamText || liveText.length >= msgStreamText.length)
-      ? liveText
-      : msgStreamText;
-    thread.append(renderLiveWorkTurn(bot, conv, liveWork, streamText, s.page?.path ?? ""));
-    ensureLiveClock();
+          h("button", { class: "suggestion", onclick: () => suggest(text) }, icon("sparkle", 13), h("span", null, text))))),
+    });
   } else {
-    if (conv) expandedLiveThinking.delete(conv.thread.id);
-    syncLiveClock();
+    if (conv?.thread.from_thread) {
+      const from = conv.thread.from_thread;
+      const isHandoff = conv.thread.origin === "handoff";
+      desired.push({
+        key: `intro:${from}`,
+        sig: `${from}|${isHandoff ? "handoff" : "mention"}`,
+        render: () => h("div", { class: "card peer" },
+          h("div", { class: "card-head" },
+            icon(isHandoff ? "send" : "at", 14),
+            h("span", null, isHandoff ? "Handed off from another agent" : "You mentioned this agent in another conversation")),
+          h("button", { class: "action-chip", style: { marginTop: "6px" }, onclick: () => void openFrom(from) }, icon("comment", 12), "Open that conversation")),
+      });
+    }
+
+    const TEN_MIN = 10 * 60 * 1000;
+    const meId = s.user?.id ?? "";
+    for (let idx = 0; idx < renderCount; idx++) {
+      const m = items[idx]!;
+      const prev = items[idx - 1];
+      const currT = Date.parse(m.at);
+      const prevT = prev ? Date.parse(prev.at) : NaN;
+      const needStamp = !prev || (Number.isFinite(currT) && Number.isFinite(prevT) && currT - prevT >= TEN_MIN);
+      if (needStamp) {
+        const label = stamp(m.at);
+        if (label) {
+          desired.push({
+            key: `day:${m.id}`,
+            sig: label,
+            render: () => h("div", { class: "day-line" }, label),
+          });
+        }
+      }
+      const bSig = messageBodySig(m, prev, convNotes, meId, contextPath, botVisualSig);
+      const tSig = messageTrailSig(m);
+      desired.push({
+        key: `msg:${m.id}`,
+        sig: bSig,
+        trailSig: tSig,
+        pendingOwnerText: m.role === "owner" && !m.notes && m.pending ? m.text : undefined,
+        message: m,
+        render: () => {
+          const el = renderMessage(m, bot, prev, convNotes, contextPath);
+          if (settledMsgId && m.id === settledMsgId) {
+            el.querySelector(".run-block")?.classList.add("just-settled");
+          }
+          return el;
+        },
+      });
+    }
+
+    // Active live-work turn (singleton controller patched in place).
+    if (phase !== "none") {
+      const data = buildWorkTurnData(bot, conv, items, renderCount, mergeLastStreaming, lastItem, phase, contextPath);
+      if (data.text) refs.lastStreamText = data.text;
+      const turnModel = {
+        threadId: data.threadId,
+        bot,
+        phase,
+        label: data.label,
+        startedAt: data.startedAt,
+        steps: data.steps,
+        thinking: data.thinking,
+        text: data.text,
+        showAvatar: data.showAvatar,
+        renderHooks: chatMdHooks(contextPath, bot.id, true),
+      };
+      if (!refs.turn || refs.turn.threadId !== data.threadId) {
+        refs.turn?.destroy();
+        refs.turn = createWorkTurn(turnModel, {
+          onAnnounce: (txt) => { srStatus.textContent = txt; },
+        });
+      } else {
+        refs.turn.update(turnModel);
+      }
+      desired.push({
+        key: "turn",
+        sig: "turn",
+        render: () => refs.turn!.root,
+      });
+      ensureLiveClock();
+    } else if (refs.turn) {
+      refs.turn.destroy();
+      refs.turn = null;
+      syncLiveClock();
+    }
+
+    if (showAsk && conv?.thread.ask) {
+      desired.push({
+        key: `ask-wait:${conv.thread.ask.message_id ?? "current"}`,
+        sig: nextAskSig,
+        render: () => h("div", { class: "ask-wait" }, h("span", { class: "state needs" }, "Waiting for your answer")),
+      });
+      if (conv.thread.ask.answers.length > 0) {
+        desired.push({
+          key: `ask:${conv.thread.ask.message_id ?? "current"}`,
+          sig: nextAskSig,
+          render: () => quickReplies(bot, conv),
+        });
+      }
+    }
+
+    if (conv?.thread.state === "failed" && conv.thread.error) {
+      const errText = conv.thread.error;
+      desired.push({
+        key: "fail",
+        sig: errText,
+        render: () => h("div", { class: "request-flag" }, icon("alert", 12), `The run failed: ${errText}`),
+      });
+    }
   }
-  if (
-    conv?.thread.ask &&
-    conv.thread.state !== "working" &&
-    lastItem?.role === "bot" &&
-    !lastItem.pending &&
-    !items.some((i) => i.pending)
-  ) {
-    thread.append(h("div", { class: "ask-wait" }, h("span", { class: "state needs" }, "Waiting for your answer")));
-    if (conv.thread.ask.answers.length > 0) thread.append(quickReplies(bot, conv));
+
+  // Pending -> sent owner bubble reuse: preserve exact node when local optimistic key becomes server id.
+  const desiredKeySet = new Set(desired.map((d) => d.key));
+  const orphanedPending = new Map<string, { oldKey: string; entry: CachedChatItem }>();
+  for (const [k, entry] of refs.itemsCache) {
+    if (!desiredKeySet.has(k) && entry.pendingOwnerText !== undefined) {
+      orphanedPending.set(entry.pendingOwnerText, { oldKey: k, entry });
+    }
   }
-  if (conv?.thread.state === "failed" && conv.thread.error) {
-    thread.append(h("div", { class: "request-flag" }, icon("alert", 12), `The run failed: ${conv.thread.error}`));
+  for (const item of desired) {
+    if (item.message?.role === "owner" && !item.message.notes && !item.message.pending && !refs.itemsCache.has(item.key)) {
+      const match = orphanedPending.get(item.message.text);
+      if (match) {
+        orphanedPending.delete(item.message.text);
+        refs.itemsCache.delete(match.oldKey);
+        match.entry.node.classList.remove("pending");
+        refs.itemsCache.set(item.key, { sig: item.sig, trailSig: item.trailSig, node: match.entry.node });
+      }
+    }
   }
-  if (atBottom || items.some((i) => i.pending)) thread.scrollTop = thread.scrollHeight;
-  else if (sameThread) thread.scrollTop = prevScrollTop;
+
+  // Structural keyed reconciliation inside .thread-body, wrapped by ThreadScroll anchor preservation.
+  const anchor = scroll.beforePatch();
+
+  let cursor: ChildNode | null = threadBody.firstChild;
+  for (const item of desired) {
+    let node: HTMLElement;
+    if (item.key === "turn") {
+      node = refs.turn!.root;
+      refs.itemsCache.set("turn", { sig: "turn", node });
+    } else {
+      const hit = refs.itemsCache.get(item.key);
+      if (hit && hit.sig === item.sig) {
+        node = hit.node;
+        if (item.message && hit.trailSig !== item.trailSig) {
+          const botText = node.querySelector<HTMLElement>(".bot-text");
+          if (botText) {
+            botText.querySelector(".run-block")?.remove();
+            if (!item.message.streaming && item.message.run) {
+              const trail = renderRunTrail(item.message.run);
+              if (settledMsgId && item.message.id === settledMsgId) trail.classList.add("just-settled");
+              botText.append(trail);
+            }
+          }
+          hit.trailSig = item.trailSig;
+        }
+      } else {
+        node = item.render();
+        refs.itemsCache.set(item.key, {
+          sig: item.sig,
+          trailSig: item.trailSig,
+          pendingOwnerText: item.pendingOwnerText,
+          node,
+        });
+      }
+    }
+    if (node !== cursor) {
+      threadBody.insertBefore(node, cursor);
+    } else {
+      cursor = cursor.nextSibling;
+    }
+  }
+
+  // Remove leftover children and stale cache entries.
+  const liveNodes = new Set(desired.map((d) => refs.itemsCache.get(d.key)?.node).filter(Boolean));
+  while (cursor) {
+    const next = cursor.nextSibling;
+    if (!liveNodes.has(cursor as HTMLElement)) cursor.remove();
+    cursor = next;
+  }
+  for (const key of [...refs.itemsCache.keys()]) {
+    if (!desiredKeySet.has(key)) refs.itemsCache.delete(key);
+  }
+
+  // Notify scroll controller about new messages while detached, then restore anchor or pin.
+  const nextMsgCount = [...refs.itemsCache.keys()].filter((k) => k.startsWith("msg:")).length;
+  if (sameThread && nextMsgCount > prevMsgCount) {
+    scroll.markNew();
+  }
+  scroll.afterPatch(anchor);
+
+  // Update memoized references for next pass.
+  refs.lastBotVisualSig = botVisualSig;
+  refs.lastContextPath = contextPath;
+  refs.lastPeopleSig = peopleSig;
+  refs.lastMessagesRef = conv?.messages ?? null;
+  refs.lastNotesRef = conv?.notes ?? null;
+  refs.lastThreadMetaSig = threadMetaSig;
+  refs.knownBotMsgIds = currentBotMsgIds;
+  refs.lastAskSig = nextAskSig;
+
   if (!loadingThread) {
     lastRenderedThreadId = renderKey;
-    updateThreadChoiceRest(beforeChoiceBoxes, thread);
+    if (askChanged) updateThreadChoiceRest(beforeChoiceBoxes, thread);
   } else {
     lastRenderedThreadId = null;
     clearThreadChoiceRest(thread);
   }
-  live.classList.toggle("hidden", !working);
-  if (working) {
-    const activity = conv.live?.text
-      ? "Writing…"
-      : cleanOneLine(conv.thread.activity)
-        || (conv.thread.bot_id === bot.id ? cleanOneLine(bot.activity) : "")
-        || (conv.live?.thinking ? "Thinking…" : "Working…");
-    replace(
-      live,
-      h("div", { class: "progress-bar working", "aria-hidden": "true" }),
-      h("div", { class: "chat-live-row" },
-        h("span", { class: "state working" },
-          h("span", { class: "shimmer-text working" }, activity))),
-    );
-  } else {
-    replace(live);
-  }
-  // Context chips and Send/Stop button update without disturbing thread DOM.
-  chatRefs.updateChips?.();
-  chatRefs.syncSendButton?.();
+
+  refs.updateChips?.();
+  refs.syncSendButton?.();
   updateModelChip();
 }
 
@@ -2800,6 +3311,7 @@ function quickReplies(bot: BotStatus, conv: Conversation): HTMLElement {
       canSendClick: (e, btn) => canSendScopedChoiceClick(e, btn, threadChoiceRestUntil),
       send: async (answer, onPostAnswered) => {
         try {
+          markUserSent();
           const sending = sendMessage(
             bot.id,
             answer,
@@ -2846,26 +3358,13 @@ async function openFrom(threadId: string): Promise<void> {
   } catch (err) { fail(err); }
 }
 
-function md(text: string, fromPath = "", opts?: { botId?: string; streaming?: boolean }): Node {
+function md(text: string, fromPath = "", opts?: { botId?: string; streaming?: boolean }): HTMLElement {
   const el = h("div", { class: "md" });
-  el.append(renderBlocks(parseMarkdown(text).blocks, {
-    resolveWiki: (t) => resolveWiki(t, fromPath),
-    resolveVault: (href) => resolveRelative(href, fromPath),
-    open: (path) => go({ view: "page", path }),
-    rawUrl,
-    streaming: opts?.streaming,
-    onAssistantAction: async (msg) => {
-      const targetBotId = opts?.botId ?? store.get().botId;
-      const clean = msg.trim().slice(0, 2000);
-      if (!targetBotId || !clean) return;
-      if (store.get().botId !== targetBotId) selectBot(targetBotId);
-      await sendMessage(targetBotId, clean, fromPath ? { path: fromPath } : undefined);
-    },
-  }));
+  el.append(renderBlocks(parseMarkdown(text).blocks, chatMdHooks(fromPath, opts?.botId, opts?.streaming)));
   return el;
 }
 
-export function renderMessage(m: Message, bot: BotStatus | undefined, prev?: Message, notes: Note[] = [], contextPath = store.get().page?.path ?? ""): Node {
+export function renderMessage(m: Message, bot: BotStatus | undefined, prev?: Message, notes: Note[] = [], contextPath = store.get().page?.path ?? ""): HTMLElement {
   if (m.role === "trigger") {
     return h("div", { class: "card" },
       h("div", { class: "card-head" }, icon("clock", 14), h("span", null, "Trigger")),
@@ -2884,22 +3383,20 @@ export function renderMessage(m: Message, bot: BotStatus | undefined, prev?: Mes
         const cardLabel = single?.anchor?.label?.trim() || single?.anchor?.card || cardNotes[0]?.anchor?.label?.trim() || cardNotes[0]?.anchor?.card || "card";
         const instr = single?.instruction?.trim() ?? "";
         const heading = m.notes.count === 1 ? `Comment on ${cardLabel}` : `${m.notes.count} comments on cards`;
-        return h("div", { class: "card note-card" },
+        return h("div", { class: ["card note-card", m.pending && "pending"] },
           h("div", { class: "card-head" }, icon("comment", 14), h("span", null, `${authorPrefix}${heading}`)),
           instr ? h("div", { class: "card-body" }, instr) : null,
-          h("button", { class: "btn small", dataset: { tap: "extended" }, style: { marginTop: "8px" }, onclick: () => go({ view: "page", path }) }, "Open space"),
-          m.pending ? h("div", { class: "meta" }, h("span", { class: "shimmer-text" }, "Sending…")) : null);
+          h("button", { class: "btn small", dataset: { tap: "extended" }, style: { marginTop: "8px" }, onclick: () => go({ view: "page", path }) }, "Open space"));
       }
       const rawQuote = single?.anchor?.quote?.exact?.trim() ?? "";
       const quote = rawQuote ? `"${rawQuote.length > 60 ? `${rawQuote.slice(0, 60)}…` : rawQuote}"` : "";
       const instr = single?.instruction?.trim() ?? "";
       const detailLine = [quote, instr].filter(Boolean).join(" · ");
       const heading = `${m.notes.count} comment${m.notes.count === 1 ? "" : "s"} on ${stripPageExt(path.split("/").pop()!)}`;
-      return h("div", { class: "card note-card" },
+      return h("div", { class: ["card note-card", m.pending && "pending"] },
         h("div", { class: "card-head" }, icon("pen", 14), h("span", null, `${authorPrefix}${heading}`)),
         detailLine ? h("div", { class: "card-body" }, detailLine) : null,
-        h("button", { class: "btn small", dataset: { tap: "extended" }, style: { marginTop: "8px" }, onclick: () => go({ view: "page", path }) }, "Open page"),
-        m.pending ? h("div", { class: "meta" }, h("span", { class: "shimmer-text" }, "Sending…")) : null);
+        h("button", { class: "btn small", dataset: { tap: "extended" }, style: { marginTop: "8px" }, onclick: () => go({ view: "page", path }) }, "Open page"));
     }
     const attNodes = m.attachments?.length
       ? h("div", { class: "msg-atts" }, m.attachments.map((att) => {
@@ -2926,8 +3423,7 @@ export function renderMessage(m: Message, bot: BotStatus | undefined, prev?: Mes
       attNodes,
       h("div", { class: "bubble" }, m.text),
       m.context ? h("div", { class: "mine-meta" },
-        h("span", { class: "ctx", title: m.context }, icon("file", 11), contextLabel(m.context))) : null,
-      m.pending ? h("div", { class: "meta" }, h("span", { class: "shimmer-text" }, "Sending…")) : null));
+        h("span", { class: "ctx", title: m.context }, icon("file", 11), contextLabel(m.context))) : null));
   }
   const showAvatar = !prev || prev.role !== "bot";
   const handoffs = m.handoffs?.length

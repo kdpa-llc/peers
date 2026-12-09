@@ -1,7 +1,8 @@
 /**
  * Pure rules for the phone chat form and shared chat composer (LAYOUT.md C15.3).
  */
-import type { BotStatus, ThreadView } from "../types.ts";
+import type { BotStatus, LiveWork, ThreadView } from "../types.ts";
+import { cleanOneLine } from "./agents.ts";
 
 export type PhoneAlertInput = {
   bot: Pick<BotStatus, "state" | "needs_review" | "open_asks" | "last_error" | "paused">;
@@ -262,4 +263,78 @@ export function mergeFailedChatDraft(
     selectionStart: clampedStart + prefix.length,
     selectionEnd: clampedEnd + prefix.length,
   };
+}
+
+// ------------------------------------------------------------------ live work turn helpers
+
+export type WorkPhase = "sending" | "working" | "settling" | "none";
+
+export type WorkPhaseInput = {
+  working: boolean;
+  lastMessageRole?: string;
+  lastMessagePending?: boolean;
+  lastSendAt?: number;
+  now: number;
+  wasWorking: boolean;
+  hasStreamedText: boolean;
+  newBotMessageArrived: boolean;
+  settlingSince?: number;
+};
+
+export const SENDING_GRACE_MS = 8000;
+export const SETTLING_MAX_MS = 4000;
+
+/**
+ * Determine which live-work phase the active chat turn is in:
+ * - `working`: thread state is actively working.
+ * - `settling`: thread just left `working` with streamed text before the final bot message arrives (<= 4s).
+ * - `sending`: owner just sent a message (pending or within 8s grace) before `working` arrives.
+ * - `none`: no live-work turn needed.
+ */
+export function workPhase(input: WorkPhaseInput): WorkPhase {
+  if (input.working) return "working";
+  if (
+    !input.newBotMessageArrived
+    && input.hasStreamedText
+    && (input.wasWorking || (input.settlingSince !== undefined && input.now - input.settlingSince < SETTLING_MAX_MS))
+  ) {
+    return "settling";
+  }
+  const pendingSend = input.lastMessageRole === "owner" && Boolean(input.lastMessagePending);
+  const recentSend = input.lastMessageRole === "owner"
+    && input.lastSendAt !== undefined
+    && input.now - input.lastSendAt < SENDING_GRACE_MS;
+  if (pendingSend || recentSend) return "sending";
+  return "none";
+}
+
+/**
+ * Pick the single concise live status label shown on the work line.
+ * Activity wins when present so live engine steps (and e2e overrides) always surface;
+ * falls back to the active tool step, "Writing…", "Thinking…", or "Starting…".
+ */
+export function workLabel(
+  phase: WorkPhase,
+  live: LiveWork | null | undefined,
+  threadActivity?: string | null,
+  botActivity?: string | null,
+): string {
+  if (phase === "sending") return "Sending…";
+  const activity = cleanOneLine(threadActivity ?? undefined) || cleanOneLine(botActivity ?? undefined);
+  const running = live?.steps.findLast((s) => s.status === "running");
+  if (running) return activity || running.summary;
+  if (live?.text && !activity) return "Writing…";
+  return activity || (live?.text ? "Writing…" : live?.thinking ? "Thinking…" : "Starting…");
+}
+
+/** Trim live thinking text to its last ~maxChars on a clean word boundary for inline preview. */
+export function trimThinkingTail(text: string, maxChars = 320): { preview: string; truncated: boolean } {
+  const clean = text.trim();
+  if (clean.length <= maxChars) return { preview: clean, truncated: false };
+  const rawTail = clean.slice(clean.length - maxChars);
+  const cutAt = rawTail.indexOf(" ");
+  const trimmed = cutAt > 0 && cutAt < Math.floor(maxChars * 0.4)
+    ? rawTail.slice(cutAt + 1).trimStart()
+    : rawTail.trimStart();
+  return { preview: `…${trimmed}`, truncated: true };
 }

@@ -48,6 +48,58 @@ export function renderBlocks(blocks: MdBlock[], hooks: RenderHooks): DocumentFra
   return f;
 }
 
+export type BlockRenderer = {
+  readonly container: HTMLElement;
+  render(blocks: readonly MdBlock[]): void;
+  reset(): void;
+};
+
+/**
+ * Incremental block-by-block Markdown/OpenUI renderer for streaming replies.
+ * Reuses untouched leading DOM blocks so finished paragraphs and OpenUI widgets
+ * above the growing tail keep their exact DOM nodes, selection, and interactive state.
+ */
+export function createBlockRenderer(hooks: RenderHooks, container = h("div", { class: "md" })): BlockRenderer {
+  let prev: { sig: string; node: HTMLElement }[] = [];
+  let prevHeadingKey = "";
+
+  return {
+    container,
+    render(blocks: readonly MdBlock[]): void {
+      const headingIds = new Set<string>();
+      collectHeadingIds(blocks, headingIds);
+      const headingKey = [...headingIds].sort().join("\0");
+      const ctx: RenderCtx = { ...hooks, headingIds };
+      const sigs = blocks.map((b) => JSON.stringify(b));
+
+      let diffAt = 0;
+      if (headingKey === prevHeadingKey) {
+        const minLen = Math.min(prev.length, sigs.length);
+        while (diffAt < minLen && prev[diffAt]!.sig === sigs[diffAt]) diffAt++;
+      }
+
+      if (diffAt === prev.length && diffAt === sigs.length) return;
+
+      for (let i = prev.length - 1; i >= diffAt; i--) {
+        prev[i]!.node.remove();
+      }
+      prev.length = diffAt;
+
+      for (let i = diffAt; i < blocks.length; i++) {
+        const node = renderBlock(blocks[i]!, ctx);
+        container.append(node);
+        prev.push({ sig: sigs[i]!, node });
+      }
+      prevHeadingKey = headingKey;
+    },
+    reset(): void {
+      container.replaceChildren();
+      prev = [];
+      prevHeadingKey = "";
+    },
+  };
+}
+
 function renderBlock(b: MdBlock, hooks: RenderCtx): HTMLElement {
   const data = { line: lineAttr(b.line) };
   switch (b.t) {

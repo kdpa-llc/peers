@@ -141,7 +141,7 @@ export function openAgentPlace(bot: BotStatus): void {
 export function agentStateMark(
   bot: BotStatus | undefined,
   activity?: string,
-  opts?: { wrapWord?: boolean; includeReplied?: boolean; useDockReply?: boolean },
+  opts?: { wrapWord?: boolean; includeReplied?: boolean; useDockReply?: boolean; dotOnly?: boolean },
 ): HTMLElement | null {
   if (!bot) return null;
   const label = (text: string): Child => (opts?.wrapWord ? h("span", { class: "word" }, text) : text);
@@ -151,6 +151,9 @@ export function agentStateMark(
       return h("span", { class: "state replied" }, "Replied");
     }
     if (!state) return null;
+    if (opts.dotOnly && state === "working") {
+      return h("span", { class: "state working dot-only", role: "img", "aria-label": stateLabel, title: stateLabel });
+    }
     if (state === "replied") return h("span", { class: "state replied" }, stateLabel);
     return h("span", { class: `state ${state}`, ...(opts.wrapWord ? { "aria-label": stateLabel } : {}) }, label(stateLabel));
   }
@@ -159,6 +162,9 @@ export function agentStateMark(
     return h("span", { class: "state needs", ...(opts?.wrapWord ? { "aria-label": "Needs you" } : {}) }, label("Needs you"));
   }
   if (tone === "working") {
+    if (opts?.dotOnly) {
+      return h("span", { class: "state working dot-only", role: "img", "aria-label": "Working", title: "Working" });
+    }
     return h("span", { class: "state working", ...(opts?.wrapWord ? { "aria-label": "Working" } : {}) }, label("Working"));
   }
   if (tone === "unread") {
