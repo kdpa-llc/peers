@@ -127,6 +127,9 @@ body:has(.request-card) iframe { pointer-events: none; }
   padding: 0 var(--sp-4) var(--sp-3);
   border-bottom: 1px solid var(--line);
 }
+.palette.command-bar .cb-hidden-toggle {
+  margin-left: auto;
+}
 .palette.command-bar .results {
   max-height: min(56vh, 520px);
   padding: var(--sp-2) var(--sp-3) var(--sp-3);

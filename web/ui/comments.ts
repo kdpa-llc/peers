@@ -489,9 +489,9 @@ export function openComment(args: CommentSheet): void {
   if (phone && (block || args.fromSelection)) revealFrame = requestAnimationFrame(revealTarget);
 }
 
-store.on(["route", "tool", "showSource"], (s, changed) => {
-  if (open && (open.path !== activeCommentPath() || s.showSource || (changed.has("tool") && !isCommenting(s)))) closeComment();
-  if (redo && (redo.note.path !== activeCommentPath() || s.showSource || !isCommenting(s))) endRedo();
+store.on(["route", "tool", "showSource", "editingPage"], (s, changed) => {
+  if (open && (open.path !== activeCommentPath() || s.showSource || s.editingPage || (changed.has("tool") && !isCommenting(s)))) closeComment();
+  if (redo && (redo.note.path !== activeCommentPath() || s.showSource || s.editingPage || !isCommenting(s))) endRedo();
 });
 
 /** Run the page shortcut from either keyboard event source. */

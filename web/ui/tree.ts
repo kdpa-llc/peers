@@ -14,7 +14,7 @@ import { agentStateMark } from "./common.ts";
 import { renderAgents } from "./agents.ts";
 import { crew } from "./crew.ts";
 import { renderRecentlyDeletedRow } from "./deleted.ts";
-import { newFolder, openFileMenu, openFolderMenu, openVaultMenu } from "./menus.ts";
+import { attachFolderDrop, newFolder, openFileMenu, openFolderMenu, openVaultMenu } from "./menus.ts";
 import { openPalette } from "./palette.ts";
 import type { RailSlots } from "./rail.ts";
 
@@ -287,14 +287,16 @@ function renderTree(): Node {
       const isArchive = c.path === s.archive;
       const open = !isArchive || s.expanded[c.path];
       const front = s.fronts[c.path];
-      card.append(h("div", { class: "section-head", oncontextmenu: (e: MouseEvent) => { e.preventDefault(); openFolderMenu(c, undefined, { x: e.clientX, y: e.clientY }, { inFilesTree: true }); } },
+      const sectionHead = h("div", { class: "section-head", oncontextmenu: (e: MouseEvent) => { e.preventDefault(); openFolderMenu(c, undefined, { x: e.clientX, y: e.clientY }, { inFilesTree: true }); } },
         // A section with a front page (projects.org, README.md) opens it.
         front
           ? h("a", { href: "#", class: "section-link", title: `Open ${front}`, onclick: (e: Event) => { e.preventDefault(); go({ view: "page", path: front }); } }, c.name)
           : h("span", { title: c.path }, c.name),
         isArchive
           ? h("button", { "aria-label": open ? `Collapse ${c.name}` : `Expand ${c.name}`, onclick: () => toggleFolder(c.path) }, icon(open ? "chevronDown" : "chevronRight", 14))
-          : h("button", { title: `New folder in ${c.name}`, "aria-label": `New folder in ${c.name}`, onclick: () => newFolder(c.path) }, icon("plus", 14))));
+          : h("button", { title: `New folder in ${c.name}`, "aria-label": `New folder in ${c.name}`, onclick: () => newFolder(c.path) }, icon("plus", 14)));
+      attachFolderDrop(sectionHead, c.path);
+      card.append(sectionHead);
       if (open) for (const child of c.children ?? []) card.append(node(child, current, 0));
     } else {
       loose.push(c);
@@ -376,6 +378,7 @@ function node(n: TreeNode, current: string, depth: number): Node {
         : null,
     botMark);
   attachLongPress(row, (pt) => openFolderMenu(n, botId, pt, { inFilesTree: true }));
+  attachFolderDrop(row, n.path);
   return h("div", null, h("div", { class: "tree-item" }, row, moreButton(n, (at) => openFolderMenu(n, botId, at, { inFilesTree: true }))),
     open ? h("div", { class: "tree-children" }, (n.children ?? []).map((c) => node(c, current, depth + 1))) : null);
 }

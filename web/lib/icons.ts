@@ -68,6 +68,8 @@ const P: Record<string, string[]> = {
   code: ["M9 8l-4 4 4 4", "M15 8l4 4-4 4"],
   terminal: ["M4.5 6.5h15v11h-15z", "M8 10l2.5 2L8 14", "M12.5 14h3.5"],
   globe: ["M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16z", "M4.5 12h15", "M12 4a12 12 0 0 1 0 16", "M12 4a12 12 0 0 0 0 16"],
+  upload: ["M12 16V5", "M7.5 9.5L12 5l4.5 4.5", "M4.5 16.5v2a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-2"],
+  copy: ["M9 9h10v10H9z", "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"],
 };
 
 const DOTS: Record<string, { r: number; pts: readonly [number, number][] }> = {

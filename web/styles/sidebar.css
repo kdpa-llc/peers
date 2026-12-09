@@ -320,3 +320,11 @@ html[data-duo-mode]:not([data-duo-mode="none"]) .agent-row.nested .crew { width:
   }
 }
 
+.tree-row.drop-target,
+.section-head.drop-target,
+.agent-row.drop-target {
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
+  background: var(--accent-soft);
+}
+

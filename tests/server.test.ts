@@ -16,7 +16,7 @@ import { BASE_FILES, fixedClock, makeVault, writeFiles, type Fixture } from "./h
 
 type Res = { status: number; headers: Record<string, string | string[] | undefined>; body: string };
 
-function call(port: number, path: string, opts: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<Res> {
+function call(port: number, path: string, opts: { method?: string; headers?: Record<string, string>; body?: string | Buffer } = {}): Promise<Res> {
   return new Promise((done, fail) => {
     const req = request({ host: "127.0.0.1", port, path, method: opts.method ?? "GET", headers: { host: `127.0.0.1:${port}`, ...opts.headers } }, (res) => {
       let body = "";
@@ -831,7 +831,7 @@ test("static assets include ETag + Content-Length, revalidate with 304, serve bo
 
     const sw = await call(port, "/sw.js");
     assert.equal(sw.headers["service-worker-allowed"], "/");
-    assert.match(sw.body, /peers-shell-v48/);
+    assert.match(sw.body, /peers-shell-v49/);
     assert.match(sw.body, /endsWith\("\.ts"\)/);
     assert.match(sw.body, /endsWith\("\.js"\)/);
     assert.doesNotMatch(sw.body, /"\/web\/boot-guard\.js"/);
@@ -1533,4 +1533,148 @@ test("FsWatcher handles asynchronous handle errors without crashing the process"
     watcher.stop();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("search excludes layout.hidden and __pycache__/*.pyc by default and supports ?hidden=1", async () => {
+  await withServer(async (port, server, root, fx) => {
+    const cookie = await pair(port, server);
+    mkdirSync(join(root, "raw"), { recursive: true });
+    mkdirSync(join(root, "scripts/__pycache__"), { recursive: true });
+    mkdirSync(join(root, "Projects"), { recursive: true });
+    writeFileSync(join(root, "raw/old-dump.md"), "uniquezebra archived note\n");
+    writeFileSync(join(root, "scripts/__pycache__/mod.cpython-311.pyc"), "uniquezebra binary\n");
+    writeFileSync(join(root, "Projects/active.md"), "# Active\nuniquezebra visible note\n");
+    fx.app.updateLayout({ ...fx.app.layout, hidden: ["raw"] });
+    fx.app.scan();
+
+    const def = await call(port, `/api/search?q=${encodeURIComponent("uniquezebra")}`, { headers: { cookie } });
+    assert.equal(def.status, 200);
+    const defPaths = (JSON.parse(def.body).results as { path: string }[]).map((r) => r.path);
+    assert.deepEqual(defPaths, ["Projects/active.md"]);
+
+    const withHidden = await call(port, `/api/search?q=${encodeURIComponent("uniquezebra")}&hidden=1`, { headers: { cookie } });
+    assert.equal(withHidden.status, 200);
+    const allPaths = (JSON.parse(withHidden.body).results as { path: string }[]).map((r) => r.path);
+    assert.equal(allPaths[0], "Projects/active.md", "visible results rank before hidden results");
+    assert.equal(allPaths.includes("raw/old-dump.md"), true);
+    assert.equal(allPaths.some((p) => p.includes("__pycache__") || p.endsWith(".pyc")), false);
+  });
+});
+
+test("uploadFile, inline PUT /api/file with conflict check, GET /api/file/version, delete Undo, chat attachments, and POST /api/tasks/add", async () => {
+  await withServer(async (port, server, root, fx) => {
+    const cookie = await pair(port, server);
+    const hdrs = { cookie, "x-peers": "1" };
+    const jsonH = { ...hdrs, "content-type": "application/json" };
+
+    mkdirSync(join(root, "Projects"), { recursive: true });
+    writeFileSync(join(root, "Projects/plan.org"), "#+TITLE: Plan\n\n* First note\n");
+    fx.app.scan();
+
+    // 1. Upload file + conflict=rename + conflict=error
+    const up1 = await call(port, `/api/files/upload?dir=${encodeURIComponent("Projects")}&name=${encodeURIComponent("clip.mp3")}`, {
+      method: "POST",
+      headers: { ...hdrs, "content-type": "audio/mpeg" },
+      body: Buffer.from("ID3\x03\x00\x00\x00\x00\x00\x00abc"),
+    });
+    assert.equal(up1.status, 200);
+    assert.equal(JSON.parse(up1.body).path, "Projects/clip.mp3");
+
+    const upConflict = await call(port, `/api/files/upload?dir=${encodeURIComponent("Projects")}&name=${encodeURIComponent("clip.mp3")}`, {
+      method: "POST",
+      headers: { ...hdrs, "content-type": "audio/mpeg" },
+      body: Buffer.from("dup"),
+    });
+    assert.equal(upConflict.status, 409);
+
+    const upRenamed = await call(port, `/api/files/upload?dir=${encodeURIComponent("Projects")}&name=${encodeURIComponent("clip.mp3")}&conflict=rename`, {
+      method: "POST",
+      headers: { ...hdrs, "content-type": "audio/mpeg" },
+      body: Buffer.from("dup2"),
+    });
+    assert.equal(upRenamed.status, 200);
+    assert.equal(JSON.parse(upRenamed.body).path, "Projects/clip (2).mp3");
+
+    // 2. Inline PUT /api/file + expect_hash conflict + GET /api/file/version
+    const before = fx.app.readFile("Projects/plan.org") as { hash: string; version: number };
+    const saved = await call(port, "/api/file", {
+      method: "PUT",
+      headers: jsonH,
+      body: JSON.stringify({ path: "Projects/plan.org", content: "#+TITLE: Plan\n\n* Updated note\n", expect_hash: before.hash }),
+    });
+    assert.equal(saved.status, 200);
+    const savedBody = JSON.parse(saved.body) as { hash: string; previous_version: number; content: string };
+    assert.equal(savedBody.content.includes("Updated note"), true);
+    assert.equal(typeof savedBody.previous_version, "number");
+
+    const stalePut = await call(port, "/api/file", {
+      method: "PUT",
+      headers: jsonH,
+      body: JSON.stringify({ path: "Projects/plan.org", content: "stale", expect_hash: before.hash }),
+    });
+    assert.equal(stalePut.status, 409);
+
+    const verRes = await call(port, `/api/file/version?path=${encodeURIComponent("Projects/plan.org")}&n=${savedBody.previous_version}`, {
+      headers: { cookie },
+    });
+    assert.equal(verRes.status, 200);
+    const verBody = JSON.parse(verRes.body) as { content: string; current_content: string };
+    assert.equal(verBody.content.includes("First note"), true);
+    assert.equal(verBody.current_content.includes("Updated note"), true);
+
+    // 3. POST /api/tasks/add appends an Org NEXT task with DEADLINE and supports Undo
+    const addTaskRes = await call(port, "/api/tasks/add", {
+      method: "POST",
+      headers: jsonH,
+      body: JSON.stringify({ path: "Projects/plan.org", title: "Send follow-up email", todo: "NEXT", date: "2026-12-15" }),
+    });
+    assert.equal(addTaskRes.status, 200);
+    const addTaskBody = JSON.parse(addTaskRes.body) as { tasks: { tasks: { title: string; todo?: string; date?: string }[] }; previous_version?: number };
+    const added = addTaskBody.tasks.tasks.find((t) => t.title === "Send follow-up email");
+    assert.ok(added, "newly added task appears in /api/tasks");
+    assert.equal(added?.todo, "NEXT");
+    assert.equal(added?.date, "2026-12-15");
+
+    // 4. POST /api/files/delete returns version for Undo
+    const delRes = await call(port, "/api/files/delete", {
+      method: "POST",
+      headers: jsonH,
+      body: JSON.stringify({ path: "Projects/plan.org" }),
+    });
+    assert.equal(delRes.status, 200);
+    const delBody = JSON.parse(delRes.body) as { ok: true; version?: number };
+    assert.equal(typeof delBody.version, "number");
+
+    // 5. Chat attachment upload, fetch, and message delivery
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    const attUp = await call(port, `/api/chat/attachments?name=${encodeURIComponent("screen.png")}`, {
+      method: "POST",
+      headers: { ...hdrs, "content-type": "image/png" },
+      body: pngBytes,
+    });
+    assert.equal(attUp.status, 200);
+    const att = JSON.parse(attUp.body) as { id: string; name: string; mime: string; url: string };
+    assert.match(att.id, /^chat-[a-f0-9]{20}$/);
+
+    const attGet = await call(port, att.url, { headers: { cookie } });
+    assert.equal(attGet.status, 200);
+    assert.equal(attGet.headers["content-type"], "image/png");
+
+    const vaultBot = fx.app.registry.list().find((b) => b.kind === "vault")!;
+    const msgRes = await call(port, `/api/bots/${vaultBot.def.id}/messages`, {
+      method: "POST",
+      headers: jsonH,
+      body: JSON.stringify({ text: "", context: { attachment_ids: [att.id] } }),
+    });
+    assert.equal(msgRes.status, 200);
+    const { thread_id } = JSON.parse(msgRes.body) as { thread_id: string };
+    const threadRes = await call(port, `/api/threads/${thread_id}`, { headers: { cookie } });
+    assert.equal(threadRes.status, 200);
+    const msgs = JSON.parse(threadRes.body).messages as { role: string; text: string; attachments?: { id: string; name: string }[] }[];
+    const ownerMsg = msgs.find((m) => m.role === "owner");
+    assert.ok(ownerMsg);
+    assert.equal(ownerMsg?.attachments?.[0]?.id, att.id);
+    assert.equal(ownerMsg?.attachments?.[0]?.name, "screen.png");
+    assert.equal(ownerMsg?.text.includes("[[peers:attachments]]"), false, "display text strips attachment envelope");
+  });
 });

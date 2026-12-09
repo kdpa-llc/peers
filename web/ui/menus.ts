@@ -5,11 +5,12 @@
 import { COMPACT_TREE_COLLAPSED_KEY, findTreeNode, levelFor, NOTE_EXT, ownerOfPath } from "../lib/agents.ts";
 import { api, q } from "../lib/api.ts";
 import { isCommenting } from "../lib/comments.ts";
-import { h, onOutside } from "../lib/dom.ts";
+import { h, onOutside, replace } from "../lib/dom.ts";
 import { ago, agoLong } from "../lib/time.ts";
 import { canDuoInlineTree,
   botById,
   currentPageHeader,
+  encodeRoutePath,
   fail,
   giveSpace,
   go,
@@ -34,11 +35,11 @@ import { canDuoInlineTree,
   store,
   toast,
 } from "../state.ts";
-import type { BotStatus, PageData, PageVersion, PageVersionsResponse, TreeNode } from "../types.ts";
+import type { BotStatus, PageData, PageVersion, PageVersionDetail, PageVersionsResponse, TreeNode } from "../types.ts";
 import { reloadApp, showAppPermissions } from "./apppage.ts";
 import { openPhonePageChat } from "./bot.ts";
 import { openCommentCount, pageComments } from "./comment-places.ts";
-import { canMarkCurrentPage, clampOverlayToDuo, confirmDialog, markToolsFor, openMenu, placeOverlayInDuo, promptDialog, type MenuAnchor, type MenuItem } from "./common.ts";
+import { canMarkCurrentPage, clampOverlayToDuo, confirmDialog, markToolsFor, openMenu, openModal, placeOverlayInDuo, promptDialog, type MenuAnchor, type MenuItem } from "./common.ts";
 import { crew } from "./crew.ts";
 import { commentButton, commentTray } from "./comments.ts";
 import { spaceVersionMenuItem, staleSpaceUpdateItem } from "./spacehead.ts";
@@ -187,14 +188,112 @@ export async function restoreFolder(path: string): Promise<void> {
   } catch (err) { fail(err); }
 }
 
+/** Upload one or more local files into a vault folder. */
+export async function uploadFilesToFolder(dir: string, incoming?: FileList | File[]): Promise<void> {
+  const list: File[] = incoming
+    ? Array.from(incoming)
+    : await new Promise<File[]>((resolve) => {
+        const picker = document.createElement("input");
+        picker.type = "file";
+        picker.multiple = true;
+        picker.style.display = "none";
+        document.body.appendChild(picker);
+        let settled = false;
+        const finish = (files: File[]): void => {
+          if (settled) return;
+          settled = true;
+          picker.remove();
+          resolve(files);
+        };
+        picker.onchange = () => finish(Array.from(picker.files ?? []));
+        picker.oncancel = () => finish([]);
+        picker.click();
+      });
+  if (!list.length) return;
+  const MAX_BYTES = 20 * 1024 * 1024;
+  const uploaded: string[] = [];
+  const failed: string[] = [];
+  for (const file of list) {
+    if (file.size > MAX_BYTES) {
+      failed.push(`${file.name} (> 20 MB)`);
+      continue;
+    }
+    try {
+      const res = await api.upload<{ ok: true; path: string }>(
+        `/api/files/upload?dir=${q(dir)}&name=${q(file.name)}&conflict=rename`,
+        file,
+      );
+      uploaded.push(res.path);
+    } catch (err) {
+      failed.push(`${file.name}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (uploaded.length) {
+    if (dir) {
+      const expanded = { ...store.get().expanded };
+      const parts = dir.split("/").filter(Boolean);
+      for (let i = 1; i <= parts.length; i++) expanded[parts.slice(0, i).join("/")] = true;
+      store.set({ expanded });
+      persist("expanded", JSON.stringify(expanded));
+    }
+    await Promise.all([loadTree(), loadState().catch(() => {})]);
+    if (uploaded.length === 1) {
+      const target = uploaded[0]!;
+      const label = target.split("/").pop() ?? target;
+      toast(`Uploaded ${label}`, { action: { label: "Open", run: () => go({ view: "page", path: target }) } });
+    } else {
+      const where = dir ? dir.split("/").pop() : "Vault";
+      toast(`Uploaded ${uploaded.length} files to ${where}`);
+    }
+  }
+  if (failed.length) {
+    toast(`Upload failed: ${failed[0]}${failed.length > 1 ? ` (+${failed.length - 1} more)` : ""}`, { error: true });
+  }
+}
+
+/** Enable drag-and-drop file upload onto a folder row or agent row. */
+export function attachFolderDrop(el: HTMLElement, folderPath: string): void {
+  let depth = 0;
+  const hasFiles = (e: DragEvent): boolean => Boolean(e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files"));
+  el.addEventListener("dragenter", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth++;
+    el.classList.add("drop-target");
+  });
+  el.addEventListener("dragover", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    el.classList.add("drop-target");
+  });
+  el.addEventListener("dragleave", () => {
+    depth = Math.max(0, depth - 1);
+    if (depth === 0) el.classList.remove("drop-target");
+  });
+  el.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    depth = 0;
+    el.classList.remove("drop-target");
+    const files = e.dataTransfer?.files;
+    if (files?.length) void uploadFilesToFolder(folderPath, files);
+  });
+}
+
 /** Move/rename a file within the vault. */
 export async function moveFile(path: string): Promise<void> {
-  const v = await promptDialog("Move file", `Move ${path} to a new path.`, [{ name: "to", label: "New path", placeholder: path }], "Move");
-  if (!v?.to?.trim()) return;
+  const v = await promptDialog("Move file", `Move ${path} to a new path.`, [{ name: "to", label: "New path", placeholder: path, value: path }], "Move");
+  const next = v?.to?.trim();
+  if (!next || next === path) return;
   try {
-    await api.post("/api/files/move", { from: path, to: v.to.trim() });
+    const s = store.get();
+    const wasViewing = s.route.view === "page" && s.route.path === path;
+    await api.post("/api/files/move", { from: path, to: next });
     await loadTree();
-    go({ view: "page", path: v.to.trim() });
+    if (wasViewing) go({ view: "page", path: next });
+    else toast(`Moved to ${next}`);
   } catch (err) { fail(err); }
 }
 
@@ -202,9 +301,19 @@ export async function moveFile(path: string): Promise<void> {
 export async function deleteFile(path: string): Promise<void> {
   if (!(await confirmDialog("Delete this file?", `${path} is deleted from the vault folder. If it has history, you can bring it back for 30 days.`, "Delete", true))) return;
   try {
-    await api.post("/api/files/delete", { path });
+    const s = store.get();
+    const wasViewing = s.route.view === "page" && s.route.path === path;
+    const res = await api.post<{ ok: true; version?: number }>("/api/files/delete", { path });
     await loadTree();
-    go({ view: "today" });
+    if (wasViewing) go({ view: "today" });
+    const name = path.split("/").pop() ?? path;
+    const version = res?.version;
+    toast(
+      `Deleted ${name}`,
+      typeof version === "number"
+        ? { action: { label: "Undo", run: () => void bringBackPage(path, version) } }
+        : undefined,
+    );
   } catch (err) { fail(err); }
 }
 
@@ -264,6 +373,121 @@ export async function restorePageVersion(
   }
 }
 
+type DiffRow = { kind: "ctx" | "add" | "del"; text: string };
+
+/** Compute a compact line diff comparing `currentText` (now) against `targetText` (version to restore). */
+function diffLines(currentText: string, targetText: string): DiffRow[] | null {
+  const a = currentText.replace(/\r\n?/g, "\n").split("\n");
+  const b = targetText.replace(/\r\n?/g, "\n").split("\n");
+  if (a.length * b.length > 400_000) return null;
+  const n = a.length;
+  const m = b.length;
+  const dp = new Int32Array((n + 1) * (m + 1));
+  const w = m + 1;
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i * w + j] = a[i] === b[j]
+        ? dp[(i + 1) * w + (j + 1)]! + 1
+        : Math.max(dp[(i + 1) * w + j]!, dp[i * w + (j + 1)]!);
+    }
+  }
+  const rows: DiffRow[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      rows.push({ kind: "ctx", text: a[i]! });
+      i++;
+      j++;
+    } else if (dp[(i + 1) * w + j]! >= dp[i * w + (j + 1)]!) {
+      rows.push({ kind: "del", text: a[i]! });
+      i++;
+    } else {
+      rows.push({ kind: "add", text: b[j]! });
+      j++;
+    }
+  }
+  while (i < n) rows.push({ kind: "del", text: a[i++]! });
+  while (j < m) rows.push({ kind: "add", text: b[j++]! });
+  return rows;
+}
+
+/** Open a preview/diff modal for a specific version before deciding whether to restore it. */
+async function openVersionPreview(
+  path: string,
+  version: PageVersion,
+  opts: { isDeleted: boolean; canRestore: boolean; onRestore: () => void },
+): Promise<void> {
+  let detail: PageVersionDetail;
+  try {
+    detail = await api.get<PageVersionDetail>(`/api/file/version?path=${q(path)}&n=${version.n}`);
+  } catch (err) {
+    fail(err);
+    return;
+  }
+  const who = detail.author === "external" ? "Outside Peers" : detail.author_name === "you" ? "You" : detail.author_name;
+  const canDiff = !detail.deleted && detail.current_content !== null;
+  const diffRows = canDiff ? diffLines(detail.current_content!, detail.content) : null;
+  let mode: "diff" | "full" = diffRows ? "diff" : "full";
+
+  openModal((close) => {
+    const body = h("div", { class: "ver-preview-body" });
+    const diffBtn = diffRows
+      ? h("button", {
+          type: "button",
+          class: "chip",
+          "aria-pressed": "true",
+          onclick: () => { mode = "diff"; redraw(); },
+        }, "Changes if restored") as HTMLButtonElement
+      : null;
+    const fullBtn = h("button", {
+      type: "button",
+      class: "chip",
+      "aria-pressed": mode === "full" ? "true" : "false",
+      onclick: () => { mode = "full"; redraw(); },
+    }, "Full text") as HTMLButtonElement;
+
+    const redraw = (): void => {
+      if (diffBtn) {
+        diffBtn.setAttribute("aria-pressed", mode === "diff" ? "true" : "false");
+        diffBtn.classList.toggle("on", mode === "diff");
+      }
+      fullBtn.setAttribute("aria-pressed", mode === "full" ? "true" : "false");
+      fullBtn.classList.toggle("on", mode === "full");
+      if (mode === "diff" && diffRows) {
+        const hasChanges = diffRows.some((r) => r.kind !== "ctx");
+        if (!hasChanges) {
+          replace(body, h("p", { class: "muted" }, "This version matches the current page."));
+          return;
+        }
+        const pre = h("div", { class: "ver-diff" }, diffRows.map((r) =>
+          h("div", { class: ["ver-diff-line", `is-${r.kind}`] },
+            h("span", { class: "ver-diff-sign", "aria-hidden": "true" }, r.kind === "add" ? "+" : r.kind === "del" ? "−" : " "),
+            h("span", { class: "ver-diff-text" }, r.text || " "))));
+        replace(body, pre);
+      } else {
+        replace(body, h("pre", { class: "ver-preview-text" }, detail.content));
+      }
+    };
+    redraw();
+
+    return h("div", { class: "ver-preview-modal" },
+      h("h3", null, `Version ${detail.n} · ${path.split("/").pop()}`),
+      h("p", { class: "sub" }, `${who} · ${agoLong(detail.at, Date.now(), "recently")}`),
+      diffBtn ? h("div", { class: "ver-preview-tabs", role: "group", "aria-label": "Preview mode" }, diffBtn, fullBtn) : null,
+      body,
+      h("div", { class: "actions" },
+        h("button", { type: "button", class: "btn", onclick: close }, "Close"),
+        !opts.isDeleted || opts.canRestore
+          ? h("button", {
+              type: "button",
+              class: "btn primary",
+              onclick: () => { close(); opts.onRestore(); },
+            }, "Restore this version")
+          : null));
+  }, { label: `Preview version ${detail.n}` });
+}
+
 let closeHistoryMenu: (() => void) | undefined;
 let historySeq = 0;
 
@@ -320,24 +544,47 @@ export async function openPageHistory(
           h("span", { class: "ver-author" }, who),
           h("span", { class: "ver-time" }, ago(v.at)),
           isCurrent ? h("span", { class: "tag" }, "Current") : null),
-        !isCurrent && (!isDeleted || canRestore)
-          ? h("button", {
-              type: "button",
-              class: "btn small",
-              dataset: { tap: "extended" },
-              onclick: () => {
-                close(false);
-                if (isDeleted) {
-                  void bringBackPage(page.path, v.n);
-                  return;
-                }
-                const latest = store.get().page;
-                const expectHash = latest?.path === page.path && latest.hash ? latest.hash : page.hash;
-                if (!expectHash) return;
-                const prevN = versions.find((x) => x.current)?.n ?? latest?.version ?? page.version;
-                void restorePageVersion(page.path, v.n, expectHash, prevN);
-              },
-            }, "Restore")
+        !isCurrent
+          ? h("div", { class: "ver-row-actions" },
+              h("button", {
+                type: "button",
+                class: "btn quiet small",
+                dataset: { tap: "extended" },
+                onclick: () => {
+                  close(false);
+                  const doRestore = (): void => {
+                    if (isDeleted) {
+                      void bringBackPage(page.path, v.n);
+                      return;
+                    }
+                    const latest = store.get().page;
+                    const expectHash = latest?.path === page.path && latest.hash ? latest.hash : page.hash;
+                    if (!expectHash) return;
+                    const prevN = versions.find((x) => x.current)?.n ?? latest?.version ?? page.version;
+                    void restorePageVersion(page.path, v.n, expectHash, prevN);
+                  };
+                  void openVersionPreview(page.path, v, { isDeleted, canRestore, onRestore: doRestore });
+                },
+              }, "Preview"),
+              !isDeleted || canRestore
+                ? h("button", {
+                    type: "button",
+                    class: "btn small",
+                    dataset: { tap: "extended" },
+                    onclick: () => {
+                      close(false);
+                      if (isDeleted) {
+                        void bringBackPage(page.path, v.n);
+                        return;
+                      }
+                      const latest = store.get().page;
+                      const expectHash = latest?.path === page.path && latest.hash ? latest.hash : page.hash;
+                      if (!expectHash) return;
+                      const prevN = versions.find((x) => x.current)?.n ?? latest?.version ?? page.version;
+                      void restorePageVersion(page.path, v.n, expectHash, prevN);
+                    },
+                  }, "Restore")
+                : null)
           : null);
       el.appendChild(row);
     }
@@ -532,6 +779,12 @@ export function buildAgentMenuItems(bot: BotStatus, opts: AgentMenuOptions): Men
     ...(bot.kind === "folder" && bot.path
       ? [{ label: "New page…", icon: "plus", run: () => void newPage(bot.id, bot.path) }]
       : []),
+    ...(bot.kind === "folder" && bot.path
+      ? [{ label: "Upload files…", icon: "upload", run: () => void uploadFilesToFolder(bot.path) }]
+      : []),
+    ...(bot.kind === "vault"
+      ? [{ label: "Upload files…", icon: "upload", run: () => void uploadFilesToFolder("") }]
+      : []),
     ...(opts.context === "list" && bot.kind === "folder" && bot.path
       ? [{ label: "New folder…", icon: "folder", run: () => void newFolder(bot.path) }]
       : []),
@@ -659,10 +912,17 @@ export function buildPageMenuItems(path: string, opts: PageMenuOptions): MenuIte
     pageOps.push({ label: "Reveal in Files", icon: "folder", run: () => revealInFiles(path, false) });
   }
   if (opts.context === "page" && opts.page && (opts.page.kind === "page" || opts.page.kind === "text") && opts.page.content !== undefined) {
+    if (!opts.page.readonly && !opts.page.source) {
+      pageOps.push({
+        label: s.editingPage ? "Exit edit mode" : "Edit page",
+        icon: "edit",
+        run: () => store.set({ editingPage: !store.get().editingPage, showSource: false, tool: "read" }),
+      });
+    }
     pageOps.push({
       label: s.showSource ? "Show rendered page" : "View source",
       icon: "code",
-      run: () => store.set({ showSource: !store.get().showSource, tool: "read" }),
+      run: () => store.set({ showSource: !store.get().showSource, editingPage: false, tool: "read" }),
     });
   }
   if (opts.context === "page" && opts.page && !opts.page.readonly && opts.page.version !== undefined) {
@@ -673,7 +933,24 @@ export function buildPageMenuItems(path: string, opts: PageMenuOptions): MenuIte
       run: () => void openPageHistory(targetPage, opts.anchor, opts.anchorRect),
     });
   }
-  pageOps.push({ label: "Open the file in a new tab", icon: "external", run: () => window.open(rawUrl(path), "_blank", "noopener") });
+  pageOps.push(
+    {
+      label: "Copy path",
+      icon: "copy",
+      run: () => {
+        void navigator.clipboard?.writeText(path).then(() => toast("Path copied"), () => toast("Could not copy path", { error: true }));
+      },
+    },
+    {
+      label: "Copy link",
+      icon: "link",
+      run: () => {
+        const url = `${location.origin}/#/p/${encodeRoutePath(path)}`;
+        void navigator.clipboard?.writeText(url).then(() => toast("Link copied"), () => toast("Could not copy link", { error: true }));
+      },
+    },
+    { label: "Open the file in a new tab", icon: "external", run: () => window.open(rawUrl(path), "_blank", "noopener") },
+  );
   if (opts.context === "page" && opts.page) {
     pageOps.push({
       label: "Reload",
@@ -734,6 +1011,7 @@ export function openFolderMenu(
     return;
   }
   openMenu([
+    { label: "Upload files…", icon: "upload", run: () => void uploadFilesToFolder(n.path) },
     { label: "New folder…", icon: "folder", run: () => void newFolder(n.path) },
     "divider",
     { label: "Give this folder an agent", icon: "bot", run: () => void addAgent(n.path) },

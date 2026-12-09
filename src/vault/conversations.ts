@@ -14,7 +14,7 @@ import {
   DemoEngine, isProvider, type BotEngine, type BotModel, type DemoHoldState, type EngineMessage, type EngineThread,
   type Thinking, type ThreadState,
 } from "./engine.ts";
-import { brief, forDisplay, mentions, parseAssistantReply, withContext, type Ask, type Speaker } from "./messages.ts";
+import { brief, forDisplay, mentions, parseAssistantReply, withContext, type Ask, type ChatAttachmentRef, type Speaker } from "./messages.ts";
 import type { RunMessageSummary } from "./runs.ts";
 import { findSpace } from "./spaces.ts";
 import type { Layout } from "./layout.ts";
@@ -94,6 +94,7 @@ export type DisplayMessage = {
   context?: string;
   author_id?: string;
   author_name?: string;
+  attachments?: { id: string; name: string; mime: string; size?: number }[];
   run_id?: string;
   run?: RunMessageSummary;
   handoffs?: MessageHandoff[];
@@ -102,7 +103,7 @@ export type DisplayMessage = {
 
 type Row = { thread_id: string; bot_id: string; origin: Origin; trigger_id: string | null; from_thread: string | null; seen_at: string | null; created_at: string };
 
-export type Context = { path?: string; selection?: string };
+export type Context = { path?: string; selection?: string; attachments?: ChatAttachmentRef[] };
 
 const DEMO_HOLDS: Record<DemoHoldState, { title: string; messages: { role: "user" | "assistant"; text: string }[] }> = {
   working: {
@@ -477,7 +478,7 @@ export class Conversations {
         const list = d.role === "bot" ? byMsg.get(m.id) : undefined;
         return list?.length ? { ...d, handoffs: list } : d;
       })
-      .filter((m) => m.text || m.notes || m.streaming || (m.handoffs?.length ?? 0) > 0);
+      .filter((m) => m.text || m.notes || m.streaming || (m.attachments?.length ?? 0) > 0 || (m.handoffs?.length ?? 0) > 0);
   }
 
   private handoffsForThread(threadId: string): Map<string, MessageHandoff[]> {
@@ -757,6 +758,7 @@ function display(m: EngineMessage, origin: Origin): DisplayMessage {
     at: m.createdAt,
     streaming: false,
     ...(d.notes ? { notes: d.notes } : {}),
+    ...(d.attachments ? { attachments: d.attachments } : {}),
     ...(d.context ? { context: d.context } : {}),
     ...(role === "owner" && d.author_id ? { author_id: d.author_id } : {}),
     ...(role === "owner" && d.author_name ? { author_name: d.author_name } : {}),

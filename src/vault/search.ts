@@ -455,6 +455,7 @@ export function scanSearch(
   q: string,
   limit = SEARCH_MAX_RESULTS,
   readFile: (abs: string) => Buffer = (abs) => readFileSync(abs),
+  opts?: { exclude?: (rel: string) => boolean; include?: (rel: string) => boolean },
 ): SearchResult[] {
   const built = buildFtsQuery(q);
   if (!built) return [];
@@ -465,8 +466,12 @@ export function scanSearch(
   const cap = Math.max(1, Math.min(limit, SEARCH_MAX_RESULTS));
   const nameResults: SearchResult[] = [];
   const textResults: SearchResult[] = [];
+  const exclude = opts?.exclude;
+  const include = opts?.include;
 
   for (const f of vault.files()) {
+    if (exclude?.(f.path)) continue;
+    if (include && !include(f.path)) continue;
     if (nameResults.length >= cap) break;
     const kind = kindOf(f.path);
     const canHaveBody = (kind === "page" || kind === "text") && f.size <= SEARCH_BODY_LIMIT;
@@ -545,6 +550,7 @@ export class SearchIndex {
   private readonly root: string;
   private readonly db: DatabaseSync;
   private readonly readFile: (abs: string) => Buffer;
+  private readonly exclude: (rel: string) => boolean;
   private readonly log: (line: string) => void;
   readonly available: boolean;
 
@@ -552,12 +558,14 @@ export class SearchIndex {
     root: string;
     db: DatabaseSync;
     readFile?: (abs: string) => Buffer;
+    exclude?: (rel: string) => boolean;
     enabled?: boolean;
     log?: (line: string) => void;
   }) {
     this.root = args.root;
     this.db = args.db;
     this.readFile = args.readFile ?? ((abs) => readFileSync(abs));
+    this.exclude = args.exclude ?? (() => false);
     this.log = args.log ?? ((line) => console.warn(line));
     if (args.enabled === false) {
       this.available = false;
@@ -647,7 +655,7 @@ export class SearchIndex {
 
     const trackedMap = new Map<string, { hash: string; size: number }>();
     for (const r of tracked) {
-      if (!isVisibleVaultFile(r.path, r.size)) continue;
+      if (!isVisibleVaultFile(r.path, r.size) || this.exclude(r.path)) continue;
       trackedMap.set(r.path, { hash: r.hash, size: r.size });
     }
 
@@ -721,7 +729,7 @@ export class SearchIndex {
   /** Incrementally index one recorded write from its already-read buffer (zero extra disk reads). */
   upsertFromBuffer(path: string, hash: string, data: Buffer): void {
     if (!this.available) return;
-    if (!isVisibleVaultFile(path, data.length)) {
+    if (!isVisibleVaultFile(path, data.length) || this.exclude(path)) {
       this.remove(path);
       return;
     }
@@ -767,7 +775,7 @@ export class SearchIndex {
   moved(from: string, to: string): void {
     if (!this.available) return;
     if (from === to) return;
-    if (!isVisibleVaultFile(to)) {
+    if (!isVisibleVaultFile(to) || this.exclude(to)) {
       this.remove(from);
       return;
     }

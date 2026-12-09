@@ -462,3 +462,34 @@ export function applyTaskAction(
 
   return { ok: false, reason: "invalid", message: "Unknown task action." };
 }
+
+/** Append a new open task to an Org or Markdown page while preserving line endings. */
+export function appendTask(
+  source: string,
+  path: string,
+  input: { title: string; todo?: string; date?: string },
+): { ok: true; text: string } | { ok: false; message: string } {
+  const title = input.title.replace(/[\r\n]+/g, " ").trim();
+  if (!title) return { ok: false, message: "Task title is required." };
+  if (title.length > 300) return { ok: false, message: "Task title is too long (max 300 characters)." };
+  const date = input.date?.trim() || undefined;
+  if (date && !parseIsoDate(date)) return { ok: false, message: "Date must be YYYY-MM-DD." };
+
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const prefix = source.length === 0
+    ? ""
+    : source.endsWith("\n")
+      ? (source.endsWith("\n\n") || source.endsWith("\r\n\r\n") ? "" : eol)
+      : `${eol}${eol}`;
+
+  if (isOrgPath(path)) {
+    const rawTodo = (input.todo?.trim() || "TODO").toUpperCase();
+    if (!ALLOWED_STATES.has(rawTodo)) return { ok: false, message: `Unsupported task status: ${rawTodo}` };
+    const lines = [`* ${rawTodo} ${title}`];
+    if (date) lines.push(`DEADLINE: <${formatOrgDate(date)}>`);
+    return { ok: true, text: `${source}${prefix}${lines.join(eol)}${eol}` };
+  }
+
+  const line = date ? `- [ ] ${title} (${date})` : `- [ ] ${title}`;
+  return { ok: true, text: `${source}${prefix}${line}${eol}` };
+}

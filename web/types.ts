@@ -136,6 +136,26 @@ export type PageVersionsResponse = {
   can_restore?: boolean;
 };
 
+export type PageVersionDetail = {
+  path: string;
+  n: number;
+  author: string;
+  author_name: string;
+  at: string;
+  size: number;
+  content: string;
+  current_content: string | null;
+  deleted: boolean;
+};
+
+export type ChatAttachment = {
+  id: string;
+  name: string;
+  mime: string;
+  size?: number;
+  url?: string;
+};
+
 export type DeletedPageSummary = {
   path: string;
   deleted_at: string;
@@ -451,6 +471,7 @@ export type Message = {
   pending?: boolean;
   author_id?: string;
   author_name?: string;
+  attachments?: ChatAttachment[];
   run_id?: string;
   run?: RunMessageSummary;
   handoffs?: MessageHandoff[];

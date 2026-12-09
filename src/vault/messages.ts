@@ -147,15 +147,32 @@ export function brief(a: BriefArgs): string {
   return lines.join("\n");
 }
 
+export type ChatAttachmentRef = {
+  id: string;
+  name: string;
+  mime: string;
+  size?: number;
+  path?: string;
+};
+
 export function withContext(
   text: string,
-  ctx?: { path?: string; selection?: string; from?: string; handoffFrom?: string; alsoTo?: string[]; speaker?: Speaker },
+  ctx?: {
+    path?: string;
+    selection?: string;
+    attachments?: ChatAttachmentRef[];
+    from?: string;
+    handoffFrom?: string;
+    alsoTo?: string[];
+    speaker?: Speaker;
+  },
   speaker?: Speaker,
 ): string {
   const who = speaker ?? ctx?.speaker;
   const prefix = who ? `${speakerTag(who)}\n` : "";
   const safeText = escapePeersMarkers(text);
-  if (!ctx || (!ctx.path && !ctx.selection && !ctx.from && !ctx.handoffFrom && !ctx.alsoTo?.length)) return `${prefix}${safeText}`;
+  const atts = ctx?.attachments?.filter((a) => a.id && a.name) ?? [];
+  if (!ctx || (!ctx.path && !ctx.selection && !atts.length && !ctx.from && !ctx.handoffFrom && !ctx.alsoTo?.length)) return `${prefix}${safeText}`;
   const parts: string[] = [];
   if (ctx.from) parts.push(`This message was sent to you from the ${ctx.from} chat.`);
   if (ctx.handoffFrom) {
@@ -171,7 +188,14 @@ export function withContext(
     parts.push(`${subject} is looking at ${ctx.path}.`);
   }
   if (ctx.selection) parts.push(`Selected text: "${escapePeersMarkers(ctx.selection.slice(0, 2000))}"`);
-  return `${prefix}${safeText}\n\n[[peers:context]] ${parts.join(" ")} [[/peers:context]]`;
+  if (atts.length) {
+    const desc = atts.map((a) => a.path ? `${escapePeersMarkers(a.name)} (${a.path})` : escapePeersMarkers(a.name)).join(", ");
+    parts.push(`Attached files (read them directly with your file/image tool if needed): ${desc}.`);
+  }
+  const attBlock = atts.length
+    ? `\n[[peers:attachments]]${JSON.stringify(atts.map(({ id, name, mime, size }) => ({ id, name, mime, ...(size !== undefined ? { size } : {}) })))}[[/peers:attachments]]`
+    : "";
+  return `${prefix}${safeText}${attBlock}\n\n[[peers:context]] ${parts.join(" ")} [[/peers:context]]`;
 }
 
 export type NoteLine = {
@@ -226,6 +250,7 @@ const FROM_RE = /^\s*\[\[peers:from id="([^"]*)" name="([^"]*)"\]\]\s*/;
 export function forDisplay(text: string): {
   text: string;
   notes?: { path: string; count: number };
+  attachments?: { id: string; name: string; mime: string; size?: number }[];
   context?: string;
   author_id?: string;
   author_name?: string;
@@ -244,9 +269,26 @@ export function forDisplay(text: string): {
     context = c.trim();
     return "";
   });
+  let attachments: { id: string; name: string; mime: string; size?: number }[] | undefined;
+  out = out.replace(/\s*\[\[peers:attachments\]\]([\s\S]*?)\[\[\/peers:attachments\]\]/g, (_m, raw: string) => {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const clean = parsed
+          .filter((x): x is { id: string; name: string; mime: string; size?: number } =>
+            Boolean(x && typeof x.id === "string" && typeof x.name === "string" && typeof x.mime === "string"))
+          .map(({ id, name, mime, size }) => ({ id, name, mime, ...(typeof size === "number" ? { size } : {}) }));
+        if (clean.length) attachments = clean;
+      }
+    } catch {
+      /* malformed marker */
+    }
+    return "";
+  });
   const authorFields = {
     ...(author_id ? { author_id } : {}),
     ...(author_name ? { author_name } : {}),
+    ...(attachments ? { attachments } : {}),
   };
   const notes = /\[\[peers:notes path="([^"]+)"\]\]([\s\S]*?)\[\[\/peers:notes\]\]/.exec(out);
   if (notes) {

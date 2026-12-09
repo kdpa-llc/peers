@@ -23,14 +23,21 @@ export function connect(h: LiveHandlers): () => void {
   let authProbe: Promise<boolean> | undefined;
   let closed = false;
   let failures = 0;
+  let lastEventId = "";
+  let connectedOnce = false;
+
+  const clearReconnect = (): void => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
 
   const cleanup = (): void => {
     closed = true;
-    clearTimeout(timer);
-    timer = undefined;
+    clearReconnect();
     source?.close();
     source = undefined;
     document.removeEventListener("visibilitychange", onVisible);
+    window.removeEventListener("online", onOnline);
   };
 
   const checkAuth = (): Promise<boolean> => {
@@ -55,25 +62,46 @@ export function connect(h: LiveHandlers): () => void {
     timer = window.setTimeout(() => {
       timer = undefined;
       open();
-    }, Math.min(15000, 1000 * failures));
+    }, Math.min(15000, 1000 * Math.max(1, failures)));
+  };
+
+  const rememberId = (e: Event): void => {
+    const id = (e as MessageEvent).lastEventId;
+    if (typeof id === "string" && id) lastEventId = id;
   };
 
   const open = (): void => {
     if (closed) return;
+    clearReconnect();
     h.onStatus("connecting");
-    const es = new EventSource("/api/events");
+    const since = lastEventId;
+    const url = since ? `/api/events?since=${encodeURIComponent(since)}` : "/api/events";
+    const es = new EventSource(url);
     source = es;
-    es.addEventListener("hello", () => {
+    let resyncedOnThisOpen = false;
+    es.addEventListener("hello", (e) => {
       if (closed || source !== es) return;
+      rememberId(e);
+      const wasReconnect = connectedOnce;
+      connectedOnce = true;
       failures = 0;
       h.onStatus("live");
+      // If we reopened without a Last-Event-ID / since token, pull fresh state once.
+      if (wasReconnect && !since && !resyncedOnThisOpen) {
+        resyncedOnThisOpen = true;
+        h.onResync();
+      }
     });
-    es.addEventListener("resync", () => {
-      if (!closed && source === es) h.onResync();
+    es.addEventListener("resync", (e) => {
+      if (closed || source !== es) return;
+      rememberId(e);
+      resyncedOnThisOpen = true;
+      h.onResync();
     });
     for (const t of TYPES) {
       es.addEventListener(t, (e) => {
         if (closed || source !== es) return;
+        rememberId(e);
         let data: any = {};
         try { data = JSON.parse((e as MessageEvent).data); } catch { /* ignore */ }
         h.onEvent(t, data);
@@ -95,10 +123,23 @@ export function connect(h: LiveHandlers): () => void {
     };
   };
 
+  const wakeAndResync = (): void => {
+    if (closed) return;
+    if (!source) {
+      failures = 0;
+      open();
+    }
+    h.onResync();
+  };
+
   const onVisible = (): void => {
-    if (!closed && document.visibilityState === "visible") h.onResync();
+    if (!closed && document.visibilityState === "visible") wakeAndResync();
+  };
+  const onOnline = (): void => {
+    if (!closed) wakeAndResync();
   };
   document.addEventListener("visibilitychange", onVisible);
+  window.addEventListener("online", onOnline);
   open();
   return cleanup;
 }

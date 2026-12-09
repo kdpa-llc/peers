@@ -25,6 +25,7 @@ import { isValidTimeHHMM } from "./schedules.ts";
 import { SEARCH_MAX_QUERY_CHARS } from "./search.ts";
 import { DEFAULT_BRIEF_SETTINGS, getUser, primaryOwnerId, validateT3Origin, type UserRole, type VaultUser } from "./state.ts";
 import { TaskConfirmNeededError, type TaskActionKind } from "./task-actions.ts";
+import { MAX_FILE_BYTES } from "./vault.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Repository (or installed package) root: src/vault/ → ../../ */
@@ -45,7 +46,10 @@ const SESSION_COOKIE = "peers_session";
 const SESSION_DAYS = 90;
 const PAIR_MINUTES = 10;
 const JSON_LIMIT = 1024 * 1024;
+const EDIT_JSON_LIMIT = 3 * 1024 * 1024;
 const ATTACHMENT_LIMIT = 2 * 1024 * 1024;
+const CHAT_ATTACHMENT_LIMIT = 10 * 1024 * 1024;
+const FILE_UPLOAD_LIMIT = MAX_FILE_BYTES;
 /** Request bodies an app sends its server, and how long Peers waits for an answer (ADR 0007). */
 const APP_BODY_LIMIT = 10 * 1024 * 1024;
 const APP_TIMEOUT_MS = 60_000;
@@ -381,7 +385,24 @@ export class VaultServer {
       return this.send(res, 200, { layout: app.updateLayout((await this.json(ctx.req)).layout) });
     }
     if (method === "GET" && p === "/api/file") return this.send(res, 200, app.readFile(q("path"), user.id));
+    if (method === "PUT" && p === "/api/file") {
+      const b = await this.json(ctx.req, EDIT_JSON_LIMIT);
+      if (typeof b.path !== "string" || typeof b.content !== "string") {
+        throw new BadRequest("path and content are required");
+      }
+      return this.send(res, 200, app.saveFile(
+        b.path,
+        b.content,
+        typeof b.expect_hash === "string" && b.expect_hash.trim() ? b.expect_hash : undefined,
+        user,
+      ));
+    }
     if (method === "GET" && p === "/api/file/versions") return this.send(res, 200, app.listFileVersions(q("path"), user.id));
+    if (method === "GET" && p === "/api/file/version") {
+      const rawN = q("n");
+      const n = /^\d+$/.test(rawN) ? Number(rawN) : NaN;
+      return this.send(res, 200, app.readFileVersion(q("path"), n, user.id));
+    }
     if (method === "POST" && p === "/api/file/restore") {
       const b = await this.json(ctx.req);
       const n = typeof b.n === "number" ? b.n : typeof b.n === "string" && /^\d+$/.test(b.n) ? Number(b.n) : NaN;
@@ -414,6 +435,12 @@ export class VaultServer {
     if (method === "POST" && p === "/api/files/move") {
       const b = await this.json(ctx.req);
       return this.send(res, 200, app.moveFile(String(b.from), String(b.to), user));
+    }
+    if (method === "POST" && p === "/api/files/upload") {
+      const data = await this.raw(ctx.req, FILE_UPLOAD_LIMIT);
+      const rawConflict = q("conflict");
+      const onConflict = rawConflict === "rename" || rawConflict === "overwrite" ? rawConflict : "error";
+      return this.send(res, 200, app.uploadFile(q("dir"), q("name"), data, { onConflict }, user));
     }
     if (method === "POST" && p === "/api/files/delete") return this.send(res, 200, app.deleteFile(String((await this.json(ctx.req)).path), user));
 
@@ -462,6 +489,9 @@ export class VaultServer {
       const context = b.context && typeof b.context === "object" ? {
         ...(typeof b.context.path === "string" ? { path: b.context.path } : {}),
         ...(typeof b.context.selection === "string" ? { selection: b.context.selection } : {}),
+        ...(Array.isArray(b.context.attachment_ids)
+          ? { attachment_ids: b.context.attachment_ids.filter((x: unknown): x is string => typeof x === "string" && x.length > 0).slice(0, 6) }
+          : {}),
       } : undefined;
       let model: ReturnType<typeof validateDef>["model"];
       if (b.model !== undefined && b.model !== null) {
@@ -637,6 +667,21 @@ export class VaultServer {
       res.writeHead(200, { "Content-Type": "image/png", "Content-Security-Policy": "sandbox; default-src 'none'" });
       return void res.end(data);
     }
+    if (method === "POST" && p === "/api/chat/attachments") {
+      const data = await this.raw(ctx.req, CHAT_ATTACHMENT_LIMIT);
+      const mime = typeof ctx.req.headers["content-type"] === "string" ? ctx.req.headers["content-type"] : undefined;
+      return this.send(res, 200, app.saveChatAttachment(data, q("name"), mime));
+    }
+    if (method === "GET" && (match = m(/^\/api\/chat\/attachments\/(chat-[a-f0-9]{20})$/))) {
+      const att = app.getChatAttachment(match[1]!);
+      if (!att) return this.send(res, 404, { error: "no such attachment" });
+      res.writeHead(200, {
+        "Content-Type": att.mime,
+        "Content-Security-Policy": "sandbox; default-src 'none'",
+        "X-Content-Type-Options": "nosniff",
+      });
+      return void res.end(att.data);
+    }
 
     if (method === "GET" && p === "/api/today") return this.send(res, 200, app.today(user.id));
     if (method === "POST" && p === "/api/brief/write") {
@@ -645,6 +690,19 @@ export class VaultServer {
       return this.send(res, 200, { status });
     }
     if (method === "GET" && p === "/api/tasks") return this.send(res, 200, app.tasks());
+    if (method === "POST" && p === "/api/tasks/add") {
+      const b = await this.json(ctx.req);
+      if (typeof b.path !== "string" || !b.path.trim()) throw new BadRequest("path is required");
+      if (typeof b.title !== "string" || !b.title.trim()) throw new BadRequest("title is required");
+      const todo = typeof b.todo === "string" && b.todo.trim() ? b.todo.trim() : undefined;
+      const date = typeof b.date === "string" && b.date.trim() ? b.date.trim() : undefined;
+      return this.send(res, 200, app.addTask({
+        path: b.path,
+        title: b.title,
+        ...(todo ? { todo } : {}),
+        ...(date ? { date } : {}),
+      }, user));
+    }
     if (method === "POST" && p === "/api/tasks/action") {
       const b = await this.json(ctx.req);
       const action = parseTaskAction(b.action);
@@ -699,7 +757,8 @@ export class VaultServer {
       return this.send(res, 200, app.trail(q("bot"), from));
     }
     if (method === "GET" && p === "/api/search") {
-      return this.send(res, 200, { results: app.search(q("q").slice(0, SEARCH_MAX_QUERY_CHARS)) });
+      const includeHidden = q("hidden") === "1" || q("hidden") === "true";
+      return this.send(res, 200, { results: app.search(q("q").slice(0, SEARCH_MAX_QUERY_CHARS), { includeHidden }) });
     }
     if (method === "PATCH" && p === "/api/settings") {
       this.requireOwner(ctx);
@@ -1291,10 +1350,10 @@ export class VaultServer {
     return Buffer.concat(chunks);
   }
 
-  private async json(req: Req): Promise<Record<string, any>> {
+  private async json(req: Req, limit = JSON_LIMIT): Promise<Record<string, any>> {
     const type = String(req.headers["content-type"] ?? "");
     if (!type.startsWith("application/json")) throw new HttpError(415, "send JSON");
-    const data = await this.raw(req, JSON_LIMIT);
+    const data = await this.raw(req, limit);
     try {
       const parsed = JSON.parse(data.toString("utf8") || "{}");
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();

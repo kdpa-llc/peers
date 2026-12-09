@@ -34,7 +34,7 @@ import {
 import type { BotStatus } from "../types.ts";
 import { agentStateMark, openAgentPlace } from "./common.ts";
 import { crew } from "./crew.ts";
-import { openNodeMenu } from "./menus.ts";
+import { attachFolderDrop, openNodeMenu } from "./menus.ts";
 import { repaintSidebarAgents, requestCardTrigger } from "./request-card.ts";
 import { attachLongPress, treeNode } from "./tree.ts";
 
@@ -291,6 +291,8 @@ function appendAgentNode(
     menu({ x: e.clientX, y: e.clientY });
   };
   attachLongPress(row, menu);
+  if (bot.kind === "folder" && bot.path && !bot.archived) attachFolderDrop(row, bot.path);
+  else if (bot.kind === "vault") attachFolderDrop(row, "");
   if (mark?.classList.contains("state")) ctx.stateRows.push(row);
   if (selected) ctx.onSelected(row);
 

@@ -982,7 +982,7 @@ export function mountDock(): HTMLElement {
     tray.update(s, eligible);
   };
   store.on([
-    "route", "page", "botId", "bots", "layout", "tool", "notes", "showSource",
+    "route", "page", "botId", "bots", "layout", "tool", "notes", "showSource", "editingPage",
     "layoutTick", "conversation", "space", "duo", "owners",
   ], render);
   onCommentDraftsChanged(render);

@@ -337,7 +337,8 @@ test("Vault.tree and Vault.files skipDir prunes skipped subtrees early without b
     const view = fx.app.treeView() as { tree: { children: { path: string }[] } };
     assert.equal(view.tree.children.some((c) => c.path === "raw"), false);
     assert.deepEqual(fx.app.tasks().tasks.map((t) => t.title), ["Active task"]);
-    assert.equal(fx.app.search("hidden needle").length, 1, "unpruned search still reaches hidden files");
+    assert.equal(fx.app.search("hidden needle").length, 0, "default search skips layout.hidden files");
+    assert.equal(fx.app.search("hidden needle", { includeHidden: true }).length, 1, "explicit includeHidden search still reaches hidden files");
   } finally {
     await fx.close();
   }

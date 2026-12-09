@@ -144,7 +144,10 @@ export function checkBotWrite(root: string, input: string): string {
   return rel;
 }
 
+const IGNORED_NAMES = new Set(["node_modules", "__pycache__"]);
+const IGNORED_EXTS = /\.(pyc|pyo)$/i;
+
 /** Whether a vault path should appear in listings at all. */
 export function visibleName(name: string): boolean {
-  return !name.startsWith(".") && !SENSITIVE.test(name) && name !== "node_modules";
+  return !name.startsWith(".") && !SENSITIVE.test(name) && !IGNORED_NAMES.has(name) && !IGNORED_EXTS.test(name);
 }

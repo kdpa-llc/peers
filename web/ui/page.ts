@@ -22,10 +22,10 @@ import {
 import { icon } from "../lib/icons.ts";
 import { renderBlocks } from "../lib/md-dom.ts";
 import { finishAfterMotion } from "../lib/motion.ts";
-import { api, q } from "../lib/api.ts";
+import { ApiError, api, q } from "../lib/api.ts";
 import { ago } from "../lib/time.ts";
 import {
-  botById, currentPageHeader, go, goBack, isOrdinaryMode, loadSources, rawUrl, resolveRelative, resolveWiki, store, toast, type State,
+  botById, currentPageHeader, fail, go, goBack, isOrdinaryMode, loadSources, loadTasks, loadTree, rawUrl, resolveRelative, resolveWiki, store, toast, type State,
 } from "../state.ts";
 import type { PageData } from "../types.ts";
 import { confirmDialog, draftNoteCount, skeletonLines, withButtonLoading } from "./common.ts";
@@ -44,7 +44,7 @@ import { renderToday } from "./today.ts";
 import { consumeHomeReentering, deferHomeRedraw, measureHomeChoiceButtons, updateHomeChoiceRest } from "./home.ts";
 import { appHeaderSlot, renderApp } from "./apppage.ts";
 import { levelCounts, levelSwitch, sourcesView } from "./levels.ts";
-import { openCurrentPageMenu, restorePageVersion, revealInFiles } from "./menus.ts";
+import { openCurrentPageMenu, restorePageVersion, revealInFiles, uploadFilesToFolder } from "./menus.ts";
 import { mountCompanionDock } from "./dock.ts";
 
 let lastRendered = "";
@@ -134,8 +134,45 @@ export function mountPage(pane: HTMLElement): void {
   const head = h("header", { class: "page-head" });
   const levelRow = h("div", { class: "level-row" });
   const scroll = h("div", { class: "page-scroll" });
+  const dropOverlay = h("div", { class: "page-drop-overlay hidden", "aria-hidden": "true" });
+  let paneDropDepth = 0;
+  const pageDropFolder = (): string | null => {
+    const s = store.get();
+    if (s.route.view !== "page" || !s.page || s.page.readonly) return null;
+    const parts = s.page.path.split("/");
+    return parts.length > 1 ? parts.slice(0, -1).join("/") : "";
+  };
+  const hasExternalFiles = (e: DragEvent): boolean => Boolean(e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files"));
+  pane.addEventListener("dragenter", (e) => {
+    const folder = pageDropFolder();
+    if (folder === null || !hasExternalFiles(e)) return;
+    e.preventDefault();
+    paneDropDepth++;
+    dropOverlay.textContent = `Drop to upload into ${folder || "Vault"}`;
+    dropOverlay.classList.remove("hidden");
+  });
+  pane.addEventListener("dragover", (e) => {
+    const folder = pageDropFolder();
+    if (folder === null || !hasExternalFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    dropOverlay.classList.remove("hidden");
+  });
+  pane.addEventListener("dragleave", () => {
+    paneDropDepth = Math.max(0, paneDropDepth - 1);
+    if (paneDropDepth === 0) dropOverlay.classList.add("hidden");
+  });
+  pane.addEventListener("drop", (e) => {
+    const folder = pageDropFolder();
+    if (folder === null || !hasExternalFiles(e)) return;
+    e.preventDefault();
+    paneDropDepth = 0;
+    dropOverlay.classList.add("hidden");
+    const files = e.dataTransfer?.files;
+    if (files?.length) void uploadFilesToFolder(folder, files);
+  });
   scroll.addEventListener("scroll", () => head.classList.toggle("scrolled", scroll.scrollTop > 4), { passive: true });
-  pane.append(head, scroll, mountDock(), mountCompanionDock());
+  pane.append(head, scroll, dropOverlay, mountDock(), mountCompanionDock());
   const needs = mountNeeds();
 
   let headerMeasuring = false;
@@ -782,7 +819,7 @@ export function mountPage(pane: HTMLElement): void {
 
   const ensureNoteSources = (): void => {
     const s = store.get();
-    if (!isOrdinaryMode(s) || s.route.view !== "page" || !s.page || s.page.kind !== "page" || s.page.source || s.showSource) return;
+    if (!isOrdinaryMode(s) || s.route.view !== "page" || !s.page || s.page.kind !== "page" || s.page.source || s.showSource || s.editingPage) return;
     const ownerBot = botById(s.page.owner);
     if (!ownerBot || s.sourceList?.bot === ownerBot.id) return;
     if (s.tree && s.sources.length === 0) return;
@@ -902,7 +939,7 @@ export function mountPage(pane: HTMLElement): void {
       updateHomeChoiceRest(beforeChoiceBoxes, nextHomeVisible ? nextHome : null);
     }
   };
-  const bodyPageKeys: (keyof State)[] = ["route", "page", "pageError", "deletedPage", "showSource"];
+  const bodyPageKeys: (keyof State)[] = ["route", "page", "pageError", "deletedPage", "showSource", "editingPage"];
   const headerOnly = new Set<keyof State>([
     "sourceList", "tree", "owners", "sources", "space", "tool", "notes",
     "botCollapsed", "treeCollapsed", "treeMode", "duo", "homeChat",
@@ -957,6 +994,22 @@ export function mountPage(pane: HTMLElement): void {
       if (changed.has("layoutTick") || changed.has("duo") || (s.route.view === "bot" && changed.has("bots"))) {
         updateHeader();
       }
+      return;
+    }
+    // Preserve active inline edits when a live SSE file update arrives for the open page.
+    if (
+      s.route.view === "page"
+      && s.editingPage
+      && !changed.has("route")
+      && !changed.has("editingPage")
+      && !changed.has("showSource")
+      && scroll.querySelector(".page-editor")
+    ) {
+      if (changed.has("page")) {
+        const notice = scroll.querySelector<HTMLElement>(".page-editor-stale");
+        if (notice) notice.classList.remove("hidden");
+      }
+      updateHeader();
       return;
     }
     render();
@@ -1183,6 +1236,18 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
     }
   }
   const plainWho = page.author === "external" ? "Outside Peers" : page.author_name === "you" ? "You" : page.author_name;
+  const canEdit = hasSource && !page.readonly && !page.source;
+  const editBtn = (): HTMLElement | null => canEdit
+    ? h("button", {
+        class: "src-btn",
+        type: "button",
+        dataset: { tap: "extended" },
+        "aria-pressed": s.editingPage ? "true" : "false",
+        "aria-label": s.editingPage ? "Exit edit mode" : `Edit ${fileName}`,
+        title: s.editingPage ? "Exit edit mode" : "Edit inline",
+        onclick: () => store.set({ editingPage: !store.get().editingPage, showSource: false, tool: "read" }),
+      }, icon("edit", 13), s.editingPage ? "Editing" : "Edit")
+    : null;
   const srcBtn = (): HTMLElement | null => hasSource
     ? h("button", {
         class: "src-btn",
@@ -1191,7 +1256,7 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
         "aria-pressed": s.showSource ? "true" : "false",
         "aria-label": s.showSource ? "Show the page" : `Show the source of ${fileName}`,
         title: page.path,
-        onclick: () => store.set({ showSource: !store.get().showSource, tool: "read" }),
+        onclick: () => store.set({ showSource: !store.get().showSource, editingPage: false, tool: "read" }),
       }, icon("code", 13), fileName)
     : null;
   const plainMeta = (): (Node | null)[] => [
@@ -1199,12 +1264,99 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
     h("span", null, plainWho),
     h("span", null, "·"),
     h("span", { title: page.updated_at }, ago(page.updated_at)),
+    editBtn(),
     srcBtn(),
   ];
   const meta = h("div", { class: "page-meta" });
   const ownerBot = page.owner ? botById(page.owner) : undefined;
   const headerTitle = ownerBot ? ownerBot.name : stripPageExt(fileName);
   const isDupTitle = title.trim().toLowerCase() === headerTitle.trim().toLowerCase();
+  if (s.editingPage && canEdit) {
+    detachInk();
+    replace(meta, ...plainMeta());
+    const initialText = page.content ?? "";
+    const baseHash = page.hash;
+    const statusLabel = h("span", { class: "page-editor-status muted" }, "No changes");
+    const staleNotice = h("div", { class: "page-editor-stale hidden", role: "status" },
+      icon("alert", 14),
+      h("span", null, "This page changed on disk while you were editing."));
+    const textarea = h("textarea", {
+      class: "page-editor-input",
+      spellcheck: "true",
+      "aria-label": `Edit ${fileName}`,
+    }) as HTMLTextAreaElement;
+    textarea.value = initialText;
+    const updateDirty = (): void => {
+      const dirty = textarea.value !== initialText;
+      statusLabel.textContent = dirty ? "Unsaved changes" : "No changes";
+      saveBtn.disabled = !dirty;
+    };
+    const cancel = async (): Promise<void> => {
+      if (textarea.value !== initialText) {
+        const ok = await confirmDialog("Discard unsaved changes?", "Your edits to this page have not been saved.", "Discard", true);
+        if (!ok) return;
+      }
+      store.set({ editingPage: false });
+    };
+    const save = async (forceOverwrite = false): Promise<void> => {
+      try {
+        const saved = await api.put<PageData>("/api/file", {
+          path: page.path,
+          content: textarea.value,
+          ...(!forceOverwrite && baseHash ? { expect_hash: baseHash } : {}),
+        });
+        store.set({ page: saved, editingPage: false, pageError: null });
+        void loadTree().catch(() => {});
+        void loadTasks().catch(() => {});
+        const undoN = saved.previous_version;
+        toast(
+          "Saved",
+          undoN !== undefined && saved.hash
+            ? { action: { label: "Undo", run: () => void restorePageVersion(saved.path, undoN, saved.hash!) } }
+            : undefined,
+        );
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          staleNotice.classList.remove("hidden");
+          const overwrite = await confirmDialog(
+            "Page changed elsewhere",
+            "This page was modified on disk after you started editing. Overwrite it with your version?",
+            "Overwrite",
+            true,
+          );
+          if (overwrite) await save(true);
+          return;
+        }
+        fail(err);
+      }
+    };
+    const cancelBtn = h("button", { type: "button", class: "btn small", onclick: () => void cancel() }, "Cancel") as HTMLButtonElement;
+    const saveBtn = h("button", {
+      type: "button",
+      class: "btn small primary",
+      disabled: true,
+      onclick: () => void withButtonLoading(saveBtn, () => save(false), "Saving…"),
+    }, "Save") as HTMLButtonElement;
+    textarea.addEventListener("input", updateDirty);
+    textarea.addEventListener("keydown", (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (!saveBtn.disabled) void withButtonLoading(saveBtn, () => save(false), "Saving…");
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        void cancel();
+      }
+    });
+    queueMicrotask(() => textarea.focus());
+    const editor = h("div", { class: "page-editor" },
+      staleNotice,
+      h("div", { class: "page-editor-bar" },
+        statusLabel,
+        h("div", { class: "page-editor-actions" }, cancelBtn, saveBtn)),
+      textarea);
+    frame.append(h("h1", { class: ["page-title", isDupTitle && "is-dup-title"] }, title), meta, editor);
+    return { content: frame };
+  }
   if (s.showSource && hasSource) {
     detachInk();
     replace(meta, ...plainMeta());
@@ -1254,6 +1406,8 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
           replace(meta, ...plainMeta());
         },
       }, "Hide marks") : null));
+    const eBtn = editBtn();
+    if (eBtn) meta.append(eBtn);
     const btn = srcBtn();
     if (btn) meta.append(btn);
   } else {

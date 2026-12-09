@@ -23,11 +23,13 @@ queries, with no new dependency.
      for fast 2- and 3-character prefix searches.
    - `vault_search_files (path PRIMARY KEY, hash)`: tracks the indexed hash per file and links to
      `vault_search` by matching `rowid` for O(log N) incremental updates, deletes, and moves.
-2. **What is indexed.** Every file `vault.files()` returns (matching the exact existing file set:
-   skipping dot names, credential-like names, symlinks, `.peers-tmp`, and files over 20 MB, while
-   keeping hidden layout paths searchable) is indexed by `path` and `title` (filename stem plus
-   the first heading for Markdown and Org pages). The `body` column stores text for `page` and
-   `text` files up to 2 MB (`2 * 1024 * 1024` bytes).
+2. **What is indexed.** Every non-hidden file `vault.files()` returns (skipping dot names,
+   credential-like names, symlinks, `.peers-tmp`, `node_modules`, `__pycache__`/`.pyc`, files
+   over 20 MB, and paths matched by `layout.hidden` so large archive/raw dumps do not bloat
+   `vault.db` or drown default `⌘K` results) is indexed by `path` and `title` (filename stem plus
+   the first heading for Markdown and Org pages). Hidden layout paths remain searchable on demand
+   via `GET /api/search?q=...&hidden=1` ("Include hidden" in `⌘K`) and directly readable by agents.
+   The `body` column stores text for `page` and `text` files up to 2 MB (`2 * 1024 * 1024` bytes).
 3. **Keeping it current.** Recorded writes index from the already-read buffer in `FileTracker`'s
    `onWrite` hook; deletes remove by `rowid`; moves and folder moves update `path` and `title`
    from the stored `body` without reading disk. At vault open, `sync()` compares `vault_files`

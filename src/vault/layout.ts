@@ -31,7 +31,7 @@ export type Layout = {
   readonly: string[];
   /** Sources: what came in (transcripts, mail, files). Agents read and cite them, never change them. */
   sources: string[];
-  /** Kept out of the tree (still searchable and readable by agents). */
+  /** Kept out of the tree and default search (still searchable with Include hidden and readable by agents). */
   hidden: string[];
   /** Files with standing rules for every agent (AGENTS.md, house rules). */
   rules: string[];

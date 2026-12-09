@@ -10,7 +10,7 @@ import { parseMarkdown } from "../../src/vault/markdown.ts";
 import { h, replace, watchKeyboard } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { renderBlocks } from "../lib/md-dom.ts";
-import { api } from "../lib/api.ts";
+import { api, q } from "../lib/api.ts";
 import { agentGroup, cleanOneLine, crewShape, HEADER_GIVE_RIGHT_STEPS, levelFor, selectGiveStepFrom, stripPageExt } from "../lib/agents.ts";
 import { chatComposerEnterAction, isLocalChatThread, phoneBotAlert, shouldShowComposerChips } from "../lib/chat.ts";
 import { CHOICE_REST_MS, didChoiceButtonsMove, RedrawHold, type ChoiceButtonBox } from "../lib/redraw-hold.ts";
@@ -20,7 +20,7 @@ import {
   agentGroups, botById, chatDrafts, closeCompanion, COLOR_VAR, fail, go, goBack, isCompanionOpen, isMobile, isOrdinaryMode, isPhoneTabMode, loadConversation, loadState, loadThreads, loadToday, localChatThreads, newConversation, openThread, persist, rawUrl,
   resolveRelative, resolveWiki, selectBot, sendMessage, setThreadModel, showChat, store, toast, toggleCompanion, toggleCompanionPin,
 } from "../state.ts";
-import type { BotDetail, BotStatus, Conversation, LiveStep, LiveWork, Message, ModelChoice, Note, ThreadView, Trigger } from "../types.ts";
+import type { BotDetail, BotStatus, ChatAttachment, Conversation, LiveStep, LiveWork, Message, ModelChoice, Note, ThreadView, Trigger } from "../types.ts";
 import { appHeaderSlot, editSpaceComment, showSpaceCommentPlace } from "./apppage.ts";
 import { agentStateMark, canMarkCurrentPage, formatEffort, markToolsFor, openMenu, placeOverlayInDuo, skeletonLines, stateText, withButtonLoading } from "./common.ts";
 import { crew } from "./crew.ts";
@@ -1584,7 +1584,7 @@ export function mountBot(pane: HTMLElement): void {
   store.on(["page", "notes", "users", "space"], syncCommentViews);
   onCommentDraftsChanged(() => { syncCommentViews(); renderDeckBar(); });
   store.on(["trailData"], () => { if (isSpaceOpen() && store.get().trail) renderBody(); });
-  store.on(["route", "page", "tool", "notes", "showSource", "treeOpen", "space", "duo", "layoutTick"], renderDeckBar);
+  store.on(["route", "page", "tool", "notes", "showSource", "editingPage", "treeOpen", "space", "duo", "layoutTick"], renderDeckBar);
   store.on(["botId", "bots", "pinned", "threads", "threadId", "showThreads", "layout", "layoutTick", "duo"], () => {
     renderHead();
     if (isBookHomeRight()) renderBody();
@@ -2078,6 +2078,9 @@ function chatView(bot: BotStatus): Node {
   const thread = h("div", { class: "thread", role: "log", "aria-live": "polite" });
   const live = h("div", { class: "live-line chat-live hidden" });
   const ctxChips = h("div", { class: "ctx-chips" });
+  const attChips = h("div", { class: "att-chips hidden" });
+  let pendingAttachments: ChatAttachment[] = [];
+  let uploadingAttachments = 0;
   const input = h("textarea", { rows: 1, placeholder: `Message ${bot.name}`, "aria-label": `Message ${bot.name}` }) as HTMLTextAreaElement;
   let sendBtnMode: "send" | "stop" = "send";
   const sendBtn = h("button", {
@@ -2097,6 +2100,84 @@ function chatView(bot: BotStatus): Node {
     "aria-expanded": "false",
     onclick: () => modelMenu(botById(bot.id) ?? bot, composer, modelChip),
   }, h("span", { class: "model-ico", "aria-hidden": "true" }, icon("sparkle", 16)), modelChipText) as HTMLButtonElement;
+  const pickChatFiles = (): void => {
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.multiple = true;
+    picker.accept = "image/*,.pdf,.md,.markdown,.org,.txt,.csv,.json,.mp3,.m4a,.wav,.ogg,.webm";
+    picker.style.display = "none";
+    document.body.appendChild(picker);
+    picker.onchange = () => {
+      const files = Array.from(picker.files ?? []);
+      picker.remove();
+      if (files.length) void attachChatFiles(files);
+    };
+    picker.oncancel = () => picker.remove();
+    picker.click();
+  };
+  const renderAttChips = (): void => {
+    const nodes: Node[] = pendingAttachments.map((att) => {
+      const isImg = att.mime.startsWith("image/");
+      const src = att.url ?? `/api/chat/attachments/${att.id}`;
+      return h("span", { class: ["att-chip", isImg && "is-image"] },
+        isImg ? h("img", { src, alt: att.name, class: "att-thumb" }) : icon("paperclip", 12),
+        h("span", { class: "att-name", title: att.name }, att.name),
+        h("button", {
+          type: "button",
+          class: "att-remove",
+          "aria-label": `Remove ${att.name}`,
+          onclick: () => {
+            pendingAttachments = pendingAttachments.filter((x) => x.id !== att.id);
+            renderAttChips();
+            syncSendButton();
+          },
+        }, icon("x", 11)));
+    });
+    if (uploadingAttachments > 0) {
+      nodes.push(h("span", { class: "att-chip is-uploading" },
+        h("span", { class: "spinner", "aria-hidden": "true" }),
+        h("span", null, "Uploading…")));
+    }
+    replace(attChips, nodes);
+    attChips.classList.toggle("hidden", nodes.length === 0);
+    if (phoneChat) grow();
+  };
+  const attachChatFiles = async (incoming: FileList | File[]): Promise<void> => {
+    const list = Array.from(incoming);
+    if (!list.length) return;
+    const remaining = Math.max(0, 6 - pendingAttachments.length);
+    if (remaining === 0) {
+      toast("At most 6 attachments per message.", { error: true });
+      return;
+    }
+    const batch = list.slice(0, remaining);
+    for (const file of batch) {
+      if (file.size > 10 * 1024 * 1024) {
+        toast(`${file.name} is larger than 10 MB.`, { error: true });
+        continue;
+      }
+      const extFromType = file.type === "image/png" ? ".png"
+        : file.type === "image/jpeg" ? ".jpg"
+        : file.type === "image/webp" ? ".webp"
+        : file.type === "image/gif" ? ".gif" : "";
+      const name = file.name && file.name !== "image.png" ? file.name : (file.name || `pasted${extFromType || ".png"}`);
+      uploadingAttachments++;
+      renderAttChips();
+      syncSendButton();
+      try {
+        const res = await api.upload<ChatAttachment>(`/api/chat/attachments?name=${q(name)}`, file);
+        if (!pendingAttachments.some((x) => x.id === res.id)) {
+          pendingAttachments = [...pendingAttachments, res];
+        }
+      } catch (err) {
+        fail(err);
+      } finally {
+        uploadingAttachments = Math.max(0, uploadingAttachments - 1);
+        renderAttChips();
+        syncSendButton();
+      }
+    }
+  };
   const composerAdd = phoneChat
     ? h("button", {
         class: "composer-add",
@@ -2111,6 +2192,7 @@ function chatView(bot: BotStatus): Node {
           const { chipLabel } = formatModelSummary(curBot, s);
           const r = composerAdd!.getBoundingClientRect();
           openMenu([
+            { label: "Attach image or file…", icon: "paperclip", run: () => pickChatFiles() },
             ...(s.page
               ? [{
                   label: isSpaceCtx ? "This space" : "This page",
@@ -2125,6 +2207,13 @@ function chatView(bot: BotStatus): Node {
         },
       }, icon("plus", 18)) as HTMLButtonElement
     : null;
+  const attachBtn = phoneChat
+    ? null
+    : h("button", {
+        class: "mention-btn", type: "button", title: "Attach image or file", "aria-label": "Attach image or file",
+        dataset: { tap: "extended" },
+        onclick: () => pickChatFiles(),
+      }, icon("paperclip", 16));
   // @ is how a message reaches another agent too; the button makes that findable.
   const mentionBtn = phoneChat
     ? null
@@ -2188,7 +2277,7 @@ function chatView(bot: BotStatus): Node {
       ? s.conversation
       : null;
     const working = curBot.state === "working" || conv?.thread.state === "working";
-    const hasText = Boolean(input.value.trim());
+    const hasText = Boolean(input.value.trim()) || pendingAttachments.length > 0;
     const nextMode: "send" | "stop" = phoneChat && working && !hasText ? "stop" : "send";
     if (nextMode !== sendBtnMode) {
       sendBtnMode = nextMode;
@@ -2200,7 +2289,7 @@ function chatView(bot: BotStatus): Node {
       sendBtn.title = "Stop";
       sendBtn.setAttribute("aria-label", "Stop");
     } else {
-      sendBtn.disabled = !hasText;
+      sendBtn.disabled = !hasText || uploadingAttachments > 0;
       sendBtn.title = !phoneChat && hasFinePointer() ? "Send (Enter)" : "Send";
       sendBtn.setAttribute("aria-label", "Send");
     }
@@ -2296,26 +2385,55 @@ function chatView(bot: BotStatus): Node {
   };
 
   const send = async (): Promise<void> => {
+    if (uploadingAttachments > 0) return;
     const draftText = input.value;
     const text = draftText.trim();
-    if (!text) return;
+    const attached = [...pendingAttachments];
+    if (!text && !attached.length) return;
     const s = store.get();
     const context = {
       ...(s.page && !dropPage ? { path: s.page.path } : {}),
       ...(s.selection && !dropSelection ? { selection: s.selection.text } : {}),
+      ...(attached.length ? { attachment_ids: attached.map((a) => a.id) } : {}),
     };
     input.value = "";
+    pendingAttachments = [];
+    renderAttChips();
     saveDraft();
     grow();
     dropSelection = false;
     syncSendButton();
     updateContextChips();
     try {
-      await sendMessage(bot.id, text, Object.keys(context).length ? context : undefined, { draftText });
+      await sendMessage(
+        bot.id,
+        text,
+        Object.keys(context).length ? context : undefined,
+        { draftText, ...(attached.length ? { attachments: attached } : {}) },
+      );
     } catch (err) {
+      if (attached.length) {
+        pendingAttachments = [...attached, ...pendingAttachments].slice(0, 6);
+        renderAttChips();
+        syncSendButton();
+      }
       fail(err);
     }
   };
+  input.addEventListener("paste", (e: ClipboardEvent) => {
+    const dt = e.clipboardData;
+    if (!dt) return;
+    const files: File[] = [];
+    for (const item of Array.from(dt.items ?? [])) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (!files.length) return;
+    e.preventDefault();
+    void attachChatFiles(files);
+  });
   input.addEventListener("input", () => {
     saveDraft(true);
     grow();
@@ -2399,15 +2517,43 @@ function chatView(bot: BotStatus): Node {
   const composer = phoneChat
     ? h("div", { class: "composer" }, mentions,
         h("div", { class: "composer-box" },
+          attChips,
           ctxChips,
           h("div", { class: "composer-row" }, composerAdd, input, sendBtn)),
         modelChip)
     : h("div", { class: "composer" }, mentions,
         h("div", { class: "composer-box" },
+          attChips,
           ctxChips,
           h("div", { class: "composer-row" }, input),
-          h("div", { class: "composer-tools" }, modelChip, h("span", { class: "grow" }), mentionBtn, sendBtn)),
-        h("div", { class: "composer-hint" }, "Enter sends · Shift+Enter adds a line · @ brings in another agent"));
+          h("div", { class: "composer-tools" }, modelChip, h("span", { class: "grow" }), attachBtn, mentionBtn, sendBtn)),
+        h("div", { class: "composer-hint" }, "Enter sends · Shift+Enter adds a line · Paste or drop files · @ brings in another agent"));
+  let compDropDepth = 0;
+  const hasDropFiles = (e: DragEvent): boolean => Boolean(e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files"));
+  composer.addEventListener("dragenter", (e) => {
+    if (!hasDropFiles(e)) return;
+    e.preventDefault();
+    compDropDepth++;
+    composer.classList.add("drop-target");
+  });
+  composer.addEventListener("dragover", (e) => {
+    if (!hasDropFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    composer.classList.add("drop-target");
+  });
+  composer.addEventListener("dragleave", () => {
+    compDropDepth = Math.max(0, compDropDepth - 1);
+    if (compDropDepth === 0) composer.classList.remove("drop-target");
+  });
+  composer.addEventListener("drop", (e) => {
+    if (!hasDropFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    compDropDepth = 0;
+    composer.classList.remove("drop-target");
+    if (e.dataTransfer?.files?.length) void attachChatFiles(e.dataTransfer.files);
+  });
   chatRefs = {
     thread,
     ctxChips,
@@ -2747,15 +2893,29 @@ export function renderMessage(m: Message, bot: BotStatus | undefined, prev?: Mes
         h("button", { class: "btn small", dataset: { tap: "extended" }, style: { marginTop: "8px" }, onclick: () => go({ view: "page", path }) }, "Open page"),
         m.pending ? h("div", { class: "meta" }, h("span", { class: "shimmer-text" }, "Sending…")) : null);
     }
+    const attNodes = m.attachments?.length
+      ? h("div", { class: "msg-atts" }, m.attachments.map((att) => {
+          const url = att.url ?? `/api/chat/attachments/${att.id}`;
+          if (att.mime.startsWith("image/")) {
+            return h("a", { href: url, target: "_blank", rel: "noopener", class: "msg-att-img-link", title: att.name },
+              h("img", { src: url, alt: att.name, class: "msg-att-img", loading: "lazy" }));
+          }
+          return h("a", { href: url, target: "_blank", rel: "noopener", class: "msg-att-file", title: att.name },
+            icon("paperclip", 12),
+            h("span", null, att.name));
+        }))
+      : null;
     if (isOther) {
       const sameAuthorAsPrev = Boolean(prev?.role === "owner" && !prev.notes && prev.author_id && prev.author_id === m.author_id);
       return h("div", { class: "msg peer" }, h("div", { class: "peer-col" },
         m.author_name && !sameAuthorAsPrev ? h("div", { class: "peer-name" }, m.author_name) : null,
+        attNodes,
         h("div", { class: "bubble" }, m.text),
         m.context ? h("div", { class: "peer-meta" },
           h("span", { class: "ctx", title: m.context }, icon("file", 11), contextLabel(m.context))) : null));
     }
     return h("div", { class: ["msg mine", m.pending && "pending"] }, h("div", { class: "mine-col" },
+      attNodes,
       h("div", { class: "bubble" }, m.text),
       m.context ? h("div", { class: "mine-meta" },
         h("span", { class: "ctx", title: m.context }, icon("file", 11), contextLabel(m.context))) : null,

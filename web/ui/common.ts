@@ -483,7 +483,7 @@ export function confirmDialog(title: string, text: string | Node, confirm: strin
   });
 }
 
-export function promptDialog(title: string, text: string, fields: { name: string; label: string; placeholder?: string; multiline?: boolean }[], confirm: string): Promise<Record<string, string> | undefined> {
+export function promptDialog(title: string, text: string, fields: { name: string; label: string; placeholder?: string; value?: string; multiline?: boolean }[], confirm: string): Promise<Record<string, string> | undefined> {
   return new Promise((resolve) => {
     let settled = false;
     const done = (v: Record<string, string> | undefined): void => {
@@ -504,8 +504,9 @@ export function promptDialog(title: string, text: string, fields: { name: string
         h("p", null, text),
         fields.map((f) => {
           const input = f.multiline
-            ? h("textarea", { rows: 3, placeholder: f.placeholder ?? "", "aria-label": f.label })
-            : h("input", { placeholder: f.placeholder ?? "", "aria-label": f.label });
+            ? h("textarea", { rows: 3, placeholder: f.placeholder ?? "", value: f.value ?? "", "aria-label": f.label })
+            : h("input", { placeholder: f.placeholder ?? "", value: f.value ?? "", "aria-label": f.label });
+          if (f.value !== undefined) input.value = f.value;
           inputs.set(f.name, input);
           return h("div", { class: "field" }, h("label", null, f.label), input);
         }),

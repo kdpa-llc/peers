@@ -74,7 +74,15 @@ function pageItem(group: string, f: TreeNode): Item {
     group,
     label,
     sub: folder,
-    icon: icon(f.kind === "pdf" ? "pdf" : f.kind === "image" || f.kind === "svg" ? "image" : f.kind === "app" ? "app" : "file", 16),
+    icon: icon(
+      f.kind === "pdf" ? "pdf"
+        : f.kind === "image" || f.kind === "svg" ? "image"
+        : f.kind === "audio" ? "audio"
+        : f.kind === "video" ? "video"
+        : f.kind === "app" ? "app"
+        : "file",
+      16,
+    ),
     run: () => go({ view: "page", path: f.path }),
   };
 }
@@ -169,6 +177,7 @@ export function openPalette(initial = "", opts: { mode?: CommandBarMode } = {}):
   let active = 0;
   let userMoved = false;
   let pendingEnter = false;
+  let includeHidden = false;
   let textResults: Item[] = [];
   let textResultsQuery = "";
 
@@ -238,23 +247,50 @@ export function openPalette(initial = "", opts: { mode?: CommandBarMode } = {}):
         }, icon("x", 18))
       : null;
   const head = h("div", { class: "palette-head" }, field, headAction);
-  const modesRow = allowModes
+  const hasHiddenLayout = Boolean(s0.layout?.hidden?.length);
+  const hiddenToggleBtn = hasHiddenLayout
+    ? h("button", {
+        class: "chip cb-hidden-toggle",
+        type: "button",
+        "aria-pressed": "false",
+        title: "Include hidden folders in search results",
+        onmousedown: (e: MouseEvent) => e.preventDefault(),
+        onclick: () => {
+          includeHidden = !includeHidden;
+          hiddenToggleBtn!.setAttribute("aria-pressed", includeHidden ? "true" : "false");
+          hiddenToggleBtn!.classList.toggle("on", includeHidden);
+          const qStr = input.value.trim();
+          textResults = [];
+          textResultsQuery = "";
+          if (qStr.length >= 2 && mode === "search") {
+            void searchCtrl.runNow(qStr);
+          } else {
+            buildSearch(true);
+          }
+          input.focus();
+        },
+      }, "Include hidden") as HTMLButtonElement
+    : null;
+  const modesRow = allowModes || hiddenToggleBtn
     ? h("div", { class: "cb-modes", role: "group", "aria-label": "Mode" },
-        COMMAND_BAR_MODES.map((m) => {
-          const btn = h("button", {
-            class: "chip",
-            type: "button",
-            dataset: { mode: m.id },
-            "aria-pressed": m.id === mode ? "true" : "false",
-            onmousedown: (e: MouseEvent) => e.preventDefault(),
-            onclick: () => {
-              setMode(m.id);
-              input.focus();
-            },
-          }, m.label) as HTMLButtonElement;
-          modeButtons.set(m.id, btn);
-          return btn;
-        }))
+        ...(allowModes
+          ? COMMAND_BAR_MODES.map((m) => {
+              const btn = h("button", {
+                class: "chip",
+                type: "button",
+                dataset: { mode: m.id },
+                "aria-pressed": m.id === mode ? "true" : "false",
+                onmousedown: (e: MouseEvent) => e.preventDefault(),
+                onclick: () => {
+                  setMode(m.id);
+                  input.focus();
+                },
+              }, m.label) as HTMLButtonElement;
+              modeButtons.set(m.id, btn);
+              return btn;
+            })
+          : []),
+        hiddenToggleBtn)
     : null;
   const panel = allowModes ? h("div", { class: "cb-panel hidden" }) : null;
   const foot = (phoneSearch || isCover) ? null : h("div", { class: "cb-foot", "aria-hidden": "true" });
@@ -350,7 +386,8 @@ export function openPalette(initial = "", opts: { mode?: CommandBarMode } = {}):
     delayMs: 150,
     minLength: 2,
     search: async (query, signal) => {
-      const r = await api.get<{ results: SearchResult[] }>(`/api/search?q=${encodeURIComponent(query)}`, { signal, timeoutMs: 0 });
+      const url = `/api/search?q=${encodeURIComponent(query)}${includeHidden ? "&hidden=1" : ""}`;
+      const r = await api.get<{ results: SearchResult[] }>(url, { signal, timeoutMs: 0 });
       return r.results;
     },
     onResults: (query, rows) => {
@@ -514,6 +551,7 @@ export function openPalette(initial = "", opts: { mode?: CommandBarMode } = {}):
     syncInputRows();
     if (panel) {
       const isSearch = mode === "search";
+      if (hiddenToggleBtn) hiddenToggleBtn.classList.toggle("hidden", !isSearch);
       input.setAttribute("aria-expanded", String(isSearch));
       if (!isSearch) input.removeAttribute("aria-activedescendant");
       results.classList.toggle("hidden", !isSearch);

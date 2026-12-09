@@ -321,7 +321,7 @@ test("punctuation-only words are dropped before quoting; punctuation-only querie
   }
 });
 
-test("indexed file set matches vault.files(): skips credentials/dotfiles/symlinks and includes hidden layout paths", async () => {
+test("indexed file set skips credentials/dotfiles/symlinks/layout.hidden by default and reaches hidden with includeHidden", async () => {
   const dir = mkdtempSync(join(tmpdir(), "peers-search-fileset-"));
   const root = join(dir, "vault");
   const state = join(dir, "state");
@@ -347,7 +347,8 @@ test("indexed file set matches vault.files(): skips credentials/dotfiles/symlink
     try {
       app.updateLayout({ ...app.layout, hidden: ["raw"] });
       assert.deepEqual(app.search("normal_note_token").map((r) => r.path), ["Projects/Alpha/Plan.md"]);
-      assert.deepEqual(app.search("hidden_layout_token").map((r) => r.path), ["raw/hidden.md"]);
+      assert.deepEqual(app.search("hidden_layout_token"), []);
+      assert.deepEqual(app.search("hidden_layout_token", { includeHidden: true }).map((r) => r.path), ["raw/hidden.md"]);
       assert.deepEqual(app.search("credential_file_token"), []);
       assert.deepEqual(app.search("credentials"), []);
       assert.deepEqual(app.search("dot_env_token"), []);
@@ -553,7 +554,10 @@ test("2,000-page benchmark: first index < 3 s, query < 30 ms, second open reads 
       const extra = i === 1234 ? "\nSpecial saffron harvest schedule and inventory.\n" : "";
       files[`${folder}/Page-${n}.md`] = `# Page ${n}\n\nWeekly log entry ${n} covering planning, budget and milestones.${extra}\n`;
     }
-    writeFiles(root, files);
+    writeFiles(root, {
+      ...files,
+      ".peers/layout.json": JSON.stringify({ preset: "folders", agents: ["Notes"], exclude: [], paused: [], readonly: [], sources: [], hidden: [], rules: [] }),
+    });
     const clock = fixedClock("2026-11-06T10:00:00.000Z");
 
     const openOnce = async (): Promise<VaultApp> => VaultApp.open({
@@ -726,9 +730,12 @@ test("index off: server starts, writes/moves/deletes/scans/history/restore work,
       assert.equal(txtRes[0]!.match, "text");
       assert.equal(txtRes[0]!.line, undefined);
 
-      // Hidden layout paths remain searchable, while node_modules/ is excluded.
+      // Hidden layout paths are skipped by default (reachable with ?hidden=1), while node_modules/ is always excluded.
       app.updateLayout({ ...app.layout, hidden: ["raw"] });
-      assert.deepEqual((await apiSearch("hidden_nofts_token")).map((r) => r.path), ["raw/hidden.md"]);
+      assert.deepEqual(await apiSearch("hidden_nofts_token"), []);
+      const hiddenRes = await httpCall(port, `/api/search?q=${encodeURIComponent("hidden_nofts_token")}&hidden=1`, { headers: { cookie } });
+      assert.equal(hiddenRes.status, 200);
+      assert.deepEqual((JSON.parse(hiddenRes.body) as { results: SearchResult[] }).results.map((r) => r.path), ["raw/hidden.md"]);
       assert.deepEqual(await apiSearch("node_modules_secret_token"), []);
 
       // Write, move, folder move, delete, and scan all succeed without throwing.

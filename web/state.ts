@@ -13,7 +13,7 @@ import {
   applyDuoToDom, clearUrlDuoOverride, detectBrowserDuo, readDuoPreference, saveDuoPreference,
 } from "./lib/duo-browser.ts";
 import { Store } from "./lib/store.ts";
-import type { BotStatus, BotStreamEvent, BriefSettings, BriefStart, BriefStatus, Conversation, DeletedPageInfo, Layout, LiveThreadUpdate, Mentioned, Message, Note, PageData, PageVersionsResponse, Route, SourceRow, SpaceCard, SpaceInfo, StateResponse, T3Links, TaskView, ThreadView, TrailNote, TreeNode, UserInfo } from "./types.ts";
+import type { BotStatus, BotStreamEvent, BriefSettings, BriefStart, BriefStatus, ChatAttachment, Conversation, DeletedPageInfo, Layout, LiveThreadUpdate, Mentioned, Message, Note, PageData, PageVersionsResponse, Route, SourceRow, SpaceCard, SpaceInfo, StateResponse, T3Links, TaskView, ThreadView, TrailNote, TreeNode, UserInfo } from "./types.ts";
 import { confirmDialog } from "./ui/common.ts";
 
 export const HAS_TASKS = true;
@@ -99,6 +99,7 @@ export type State = {
   sideView: "agents" | "files";
   agentFilter: string | null;
   showSource: boolean;
+  editingPage: boolean;
   homeChat: boolean;
   space: SpaceInfo | null;
   trail: { path: string; card: SpaceCard } | null;
@@ -243,6 +244,7 @@ export const store = new Store<State>({
   sideView: savedSideView === "files" ? "files" : "agents",
   agentFilter: savedAgentFilter,
   showSource: false,
+  editingPage: false,
   homeChat: initialDuoGeometry.mode === "folded-l",
   space: null,
   trail: null,
@@ -253,10 +255,10 @@ export const store = new Store<State>({
   duo: initialDuoGeometry,
 });
 
-type CommentPage = Pick<State, "route" | "page" | "showSource" | "bots" | "space">;
+type CommentPage = Pick<State, "route" | "page" | "showSource" | "editingPage" | "bots" | "space">;
 
 export function currentCommentTools(s: CommentPage = store.get()) {
-  if (s.route.view !== "page" || !s.page || s.page.path !== s.route.path || s.showSource) return [];
+  if (s.route.view !== "page" || !s.page || s.page.path !== s.route.path || s.showSource || s.editingPage) return [];
   return commentToolsFor(s.page.kind, levelFor(s.route, s.page, s.bots)?.level === "space",
     s.space?.path === s.page.path && s.space.spaceTools);
 }
@@ -308,7 +310,7 @@ export function routeFromHash(): Route {
 
 const routeHistory: string[] = [];
 
-function encodeRoutePath(path: string): string {
+export function encodeRoutePath(path: string): string {
   return path.split("/").map((seg) => encodeURIComponent(seg)).join("/");
 }
 
@@ -348,7 +350,7 @@ export async function applyRoute(route: Route, hash = routeHash(route)): Promise
     screen: route.view === "today" ? "root" : "page",
     treeOpen: false,
     selection: null,
-    ...(pathChanged ? { showSource: false, space: null, trail: null, trailData: null, paneTab: "chat", tool: "read" as const, duoInlineTreeHidden: false } : {}),
+    ...(pathChanged ? { showSource: false, editingPage: false, space: null, trail: null, trailData: null, paneTab: "chat", tool: "read" as const, duoInlineTreeHidden: false } : {}),
     ...(!ordinary && (route.view === "today" || route.view === "needs" || (prevState.duo.mode === "none" && (route.view === "tasks" || route.view === "settings"))) && prev.view !== route.view
       ? {
           homeChat: keepFoldChat,
@@ -1070,8 +1072,8 @@ export async function setThreadModel(
 export async function sendMessage(
   botId: string,
   text: string,
-  context?: { path?: string; selection?: string },
-  opts?: { askMessageId?: string; draftText?: string },
+  context?: { path?: string; selection?: string; attachment_ids?: string[] },
+  opts?: { askMessageId?: string; draftText?: string; attachments?: ChatAttachment[] },
 ): Promise<Mentioned[]> {
   const s = store.get();
   const origin = s.botId === botId ? s.threadId ?? newConversation() : null;
@@ -1083,10 +1085,11 @@ export async function sendMessage(
   const optimistic: Message = {
     id: client_key,
     role: "owner",
-    text,
+    text: text || (opts?.attachments?.length ? "Please review the attached file(s)." : ""),
     at: new Date().toISOString(),
     streaming: false,
     pending: true,
+    ...(opts?.attachments?.length ? { attachments: opts.attachments } : {}),
     ...(s.user ? { author_id: s.user.id, author_name: s.user.name } : {}),
   };
   if (local) {

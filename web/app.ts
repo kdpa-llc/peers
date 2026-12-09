@@ -8,7 +8,7 @@ import { newTabButtonLabel } from "./lib/newsheet.ts";
 import { applyDuoToDom, watchCoverKeyboard, watchDuo } from "./lib/duo-browser.ts";
 import { connect } from "./lib/events.ts";
 import {
-  applyRoute, applyTheme, botById, closeCompanion, currentPlaceBot, fail, go, goBack, isChatVisible, isCompanionOpen, isDuoOpenRail, isMobile, isOrdinaryMode, isPhoneTabMode, isTreeFloating, sidebarForm, loadBotsSoon, loadConversation, loadNotes, loadState, loadTasks, loadThreads, loadToday, loadTree,
+  applyRoute, applyTheme, botById, closeCompanion, currentPlaceBot, encodeRoutePath, fail, go, goBack, isChatVisible, isCompanionOpen, isDuoOpenRail, isMobile, isOrdinaryMode, isPhoneTabMode, isTreeFloating, sidebarForm, loadBotsSoon, loadConversation, loadNotes, loadState, loadTasks, loadThreads, loadToday, loadTree,
   markVisibleThreadRead, openCompanion, openThread, persist, refreshPage, routeFromHash, selectBot, setToast, showChat, showTab, store, syncDuo, updateBotActivity, updateThreadStream, type State,
 } from "./state.ts";
 import { appFilesChanged } from "./ui/apppage.ts";
@@ -526,7 +526,7 @@ function shell(): HTMLElement {
     }
   };
   onNewSheetUnsentChange(syncNewTabButton);
-  store.on(["treeCollapsed", "treeMode", "botCollapsed", "companionPinned", "companionAgent", "treeOpen", "duoInlineTreeHidden", "sideView", "tab", "screen", "chatFrom", "connection", "bots", "botId", "owners", "today", "tasks", "route", "homeChat", "duo", "page", "pageError", "tool", "notes", "space", "showSource", "layoutTick"], renderLayout);
+  store.on(["treeCollapsed", "treeMode", "botCollapsed", "companionPinned", "companionAgent", "treeOpen", "duoInlineTreeHidden", "sideView", "tab", "screen", "chatFrom", "connection", "bots", "botId", "owners", "today", "tasks", "route", "homeChat", "duo", "page", "pageError", "tool", "notes", "space", "showSource", "editingPage", "layoutTick"], renderLayout);
   onCommentDraftsChanged(() => { if (store.get().duo.coverRail !== "none") renderLayout(); });
   renderLayout();
   root.addEventListener("click", (e) => {
@@ -815,7 +815,27 @@ async function boot(): Promise<void> {
   const root = peersRoot()!;
   setBootStage("boot");
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "127.0.0.1" || location.hostname === "localhost")) {
-    navigator.serviceWorker.register("/sw.js").then((reg) => reg.update().catch(() => {})).catch(() => {});
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let swUpdatePrompted = false;
+    let lastSwCheck = Date.now();
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController || swUpdatePrompted) return;
+      swUpdatePrompted = true;
+      showToast("Peers updated", {
+        persistent: true,
+        action: { label: "Reload", run: () => location.reload() },
+      });
+    });
+    const swRegPromise = navigator.serviceWorker.register("/sw.js").then((reg) => {
+      reg.update().catch(() => {});
+      return reg;
+    }).catch(() => undefined);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - lastSwCheck < 5 * 60 * 1000) return;
+      lastSwCheck = Date.now();
+      void swRegPromise.then((reg) => reg?.update().catch(() => {}));
+    });
   }
   let disconnectEvents: (() => void) | undefined;
   setUnauthorizedHandler(() => {
@@ -910,7 +930,7 @@ function parsePushChatHash(rawHash: string): { botId: string; threadId: string }
 }
 
 function pushRouteHash(route: State["route"]): string {
-  return route.view === "page" ? `#/p/${encodeURI(route.path)}`
+  return route.view === "page" ? `#/p/${encodeRoutePath(route.path)}`
     : route.view === "sources" ? `#/sources/${encodeURIComponent(route.bot)}`
     : route.view === "bot" ? `#/bot/${encodeURIComponent(route.id)}`
     : route.view === "settings" ? "#/settings"

@@ -14,14 +14,14 @@ import { DemoEngine, parseDemoStates, T3Engine, type BotEngine, type BotModel, t
 import { FileTracker, sha256, type Attribution, type FileChange } from "./files.ts";
 import { DeletedPageConflictError, PageHistory, type PageVersionInfo } from "./history.ts";
 import { pairRunsToMessages, RunRecorder, type BotUsageReport, type LiveWork, type StoredRun, type StoredRunStep, type VaultUsageReport } from "./runs.ts";
-import { scanSearch, SearchIndex, type SearchResult } from "./search.ts";
+import { scanSearch, SEARCH_MAX_RESULTS, SearchIndex, type SearchResult } from "./search.ts";
 import { AppError, appEntry, AppGrants, AppSessions, canRead, effectiveGrant, findApp, KIT_ROOT, MANIFEST, readManifest, type AppInfo } from "./apps.ts";
 import { AppServers, type SandboxMode } from "./appserver.ts";
 import { emptyLayout, frontPage, layoutFile, PAGE_EXT, PARA_FOLDERS, paraLayout, readLayout, suggestLayout, validateLayout, within, type Layout } from "./layout.ts";
-import { checkRead, normalize, PolicyError } from "./paths.ts";
+import { checkRead, extname, normalize, PolicyError, visibleName } from "./paths.ts";
 import { briefFactGroup, BriefWriter, type MorningBrief } from "./morning-brief.ts";
 import { PushManager } from "./push.ts";
-import { withContext } from "./messages.ts";
+import { withContext, type ChatAttachmentRef } from "./messages.ts";
 import {
   activeUsers as dbActiveUsers, checkVaultRootBeforeOpen, createUserRow, ensureUsersMigrated, ensureVaultId,
   findUserByNameOrId, getUser as dbGetUser, LastOwnerError, legacyHumanUserId,
@@ -33,12 +33,12 @@ import { SignIns } from "./signin.ts";
 import { checkSpace, createSpace, findSpace, homeOf, SPACE_NOTES_PROMPT, SPACE_WEEKLY_PROMPT, SpaceError, spaceHash, SpaceVersions, watchableFromPath, type SpaceCheck, type SpaceVersionInfo } from "./spaces.ts";
 import { CitationIndex, fallbackTitle, type SourceCitation, type SourceRow, type TrailNote } from "./citations.ts";
 import { dateAfterDays, MAX_TASKS, nextActions, TaskIndex, type TaskView } from "./tasks.ts";
-import { applyTaskAction, TaskConfirmNeededError, type TaskActionInput, type TaskActionKind } from "./task-actions.ts";
+import { appendTask, applyTaskAction, TaskConfirmNeededError, type TaskActionInput, type TaskActionKind } from "./task-actions.ts";
 import { validTimeZone, zonedTime } from "./schedules.ts";
 import { defaultAgentHomes, type AgentHomes } from "./t3/runtime.ts";
 import { Triggers } from "./triggers.ts";
 import { FsWatcher, type Watcher } from "./watch.ts";
-import { kindOf, Vault, type TreeNode } from "./vault.ts";
+import { kindOf, MAX_FILE_BYTES, Vault, type TreeNode } from "./vault.ts";
 
 export type Clock = { now(): Date };
 
@@ -116,6 +116,7 @@ export class VaultApp {
   readonly vaultId: string;
   readonly legacyHumanUserId: string;
   readonly spaceGuidePath: string;
+  private readonly chatAttachmentsDir: string;
   readonly clock: Clock;
   readonly db: DatabaseSync;
   readonly vault: Vault;
@@ -183,6 +184,7 @@ export class VaultApp {
     this.stateDir = stateDirFor(this.vaultId, opts.stateDir);
     mkdirSync(this.stateDir, { recursive: true, mode: 0o700 });
     this.spaceGuidePath = join(this.stateDir, "guides", "space-kit.md");
+    this.chatAttachmentsDir = join(this.stateDir, "chat-attachments");
     this.syncSpaceGuide();
     this.clock = opts.clock ?? { now: () => new Date() };
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -207,6 +209,7 @@ export class VaultApp {
     this.searchIndex = new SearchIndex({
       root: this.root,
       db: this.db,
+      exclude: (rel) => within(rel, this.layoutValue.hidden),
       ...(opts.searchIndex === false ? { enabled: false } : {}),
       ...(opts.log ? { log: opts.log } : {}),
     });
@@ -599,6 +602,7 @@ export class VaultApp {
     this.layoutValue = layout;
     this.layoutError = undefined;
     this.registry.sync();
+    this.searchIndex.sync();
     this.bus.publish("tree.changed");
     this.bus.publish("bots.changed");
     return layout;
@@ -1367,13 +1371,75 @@ export class VaultApp {
       { origin: "manual", title: "Manual run", ...(speaker ? { speaker } : {}) });
   }
 
+  saveChatAttachment(data: Buffer, rawName: string, rawMime?: string): { id: string; name: string; mime: string; size: number; url: string } {
+    if (!data.length) throw new BadRequest("attachment is empty");
+    if (data.length > 10 * 1024 * 1024) throw new HttpError(413, "attachment larger than 10 MB");
+    const safeName = rawName.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, "-").replace(/^\.+/, "").trim().slice(0, 120) || "attachment.bin";
+    const ext = extname(safeName);
+    const mimeByExt: Record<string, string> = {
+      ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif",
+      ".pdf": "application/pdf", ".md": "text/markdown; charset=utf-8", ".markdown": "text/markdown; charset=utf-8",
+      ".org": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".csv": "text/csv; charset=utf-8",
+      ".json": "application/json; charset=utf-8", ".mp3": "audio/mpeg", ".m4a": "audio/mp4",
+      ".wav": "audio/wav", ".ogg": "audio/ogg", ".webm": "audio/webm",
+    };
+    const inferred = mimeByExt[ext];
+    const cleanRawMime = (rawMime ?? "").split(";")[0]!.trim().toLowerCase();
+    const allowedMime = inferred ?? (
+      ["image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf", "text/plain", "text/markdown", "text/csv", "application/json", "audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg", "audio/webm"].includes(cleanRawMime)
+        ? cleanRawMime
+        : undefined
+    );
+    if (!allowedMime) throw new BadRequest("unsupported attachment type");
+    const finalExt = ext || (
+      allowedMime === "image/png" ? ".png"
+        : allowedMime === "image/jpeg" ? ".jpg"
+        : allowedMime === "image/webp" ? ".webp"
+        : allowedMime === "image/gif" ? ".gif"
+        : allowedMime === "application/pdf" ? ".pdf"
+        : ".txt"
+    );
+    const finalName = ext ? safeName : `${safeName}${finalExt}`;
+    const id = `chat-${sha256(Buffer.concat([Buffer.from(finalName), data])).slice(0, 20)}`;
+    mkdirSync(this.chatAttachmentsDir, { recursive: true, mode: 0o700 });
+    const fileName = `${id}-${finalName}`;
+    const filePath = join(this.chatAttachmentsDir, fileName);
+    const metaPath = join(this.chatAttachmentsDir, `${id}.meta.json`);
+    if (!existsSync(filePath)) writeFileSync(filePath, data, { mode: 0o600 });
+    writeJsonAtomic(metaPath, { id, name: finalName, mime: allowedMime, size: data.length, file: fileName });
+    return { id, name: finalName, mime: allowedMime, size: data.length, url: `/api/chat/attachments/${id}` };
+  }
+
+  getChatAttachment(id: string): { id: string; name: string; mime: string; size: number; path: string; data: Buffer } | undefined {
+    if (!/^chat-[a-f0-9]{20}$/.test(id)) return undefined;
+    const metaPath = join(this.chatAttachmentsDir, `${id}.meta.json`);
+    if (!existsSync(metaPath)) return undefined;
+    try {
+      const meta = JSON.parse(readFileSync(metaPath, "utf8")) as { id: string; name: string; mime: string; size: number; file: string };
+      if (!meta.file || meta.file.includes("/") || meta.file.includes("\\") || meta.file.includes("..")) return undefined;
+      const abs = join(this.chatAttachmentsDir, meta.file);
+      if (!existsSync(abs)) return undefined;
+      return { id: meta.id, name: meta.name, mime: meta.mime, size: meta.size, path: abs, data: readFileSync(abs) };
+    } catch {
+      return undefined;
+    }
+  }
+
   async send(args: {
-    botId: string; threadId?: string; text: string; context?: { path?: string; selection?: string };
+    botId: string; threadId?: string; text: string; context?: { path?: string; selection?: string; attachment_ids?: string[] };
     model?: BotModel; askMessageId?: string; actor?: VaultUser;
   }) {
     const bot = this.requireBot(args.botId);
     if (bot.archived) throw new Conflict(`${bot.def.name} is archived; restore it to talk to it`);
-    const text = args.text.trim();
+    const resolvedAttachments: ChatAttachmentRef[] = [];
+    if (args.context?.attachment_ids?.length) {
+      for (const rawId of args.context.attachment_ids.slice(0, 6)) {
+        const att = this.getChatAttachment(String(rawId));
+        if (!att) throw new BadRequest(`unknown attachment ${rawId}`);
+        resolvedAttachments.push({ id: att.id, name: att.name, mime: att.mime, size: att.size, path: att.path });
+      }
+    }
+    const text = args.text.trim() || (resolvedAttachments.length ? "Please review the attached file(s)." : "");
     if (!text) throw new BadRequest("message is empty");
     if (text.length > 20000) throw new HttpError(413, "message is too long");
     if (args.askMessageId && !args.threadId) throw new BadRequest("ask_message_id requires thread_id");
@@ -1381,9 +1447,10 @@ export class VaultApp {
       const t = this.requireThread(args.threadId, args.actor?.id);
       if (t.bot_id !== bot.def.id) throw new BadRequest("that conversation belongs to another agent");
     }
-    const context = args.context ? {
-      ...(args.context.path ? { path: checkRead(this.root, args.context.path) } : {}),
-      ...(args.context.selection ? { selection: args.context.selection.slice(0, 4000) } : {}),
+    const context = (args.context?.path || args.context?.selection || resolvedAttachments.length) ? {
+      ...(args.context?.path ? { path: checkRead(this.root, args.context.path) } : {}),
+      ...(args.context?.selection ? { selection: args.context.selection.slice(0, 4000) } : {}),
+      ...(resolvedAttachments.length ? { attachments: resolvedAttachments } : {}),
     } : undefined;
     try {
       return await this.conversations.fromOwner({
@@ -1663,6 +1730,156 @@ export class VaultApp {
         ...(r.after_delete_at ? { after_delete_at: r.after_delete_at } : {}),
       })),
     };
+  }
+
+  /** Read the text content of one kept version of a page (plus current text for diff preview). */
+  readFileVersion(rel: string, n: number, userId = this.primaryOwnerId): {
+    path: string;
+    n: number;
+    author: string;
+    author_name: string;
+    at: string;
+    size: number;
+    content: string;
+    current_content: string | null;
+    deleted: boolean;
+  } {
+    const path = this.checkFileHistoryPath(rel);
+    if (!Number.isInteger(n) || n <= 0) throw new BadRequest("version number n is required");
+    const ver = this.history.get(path, n);
+    if (!ver) throw new NotFound(`no version ${n} for ${path}`);
+    const data = this.history.readContent(ver.hash);
+    if (data === undefined) throw new NotFound(`version ${n} text is no longer available`);
+    const abs = join(this.root, path);
+    let currentContent: string | null = null;
+    let deleted = false;
+    try {
+      const st = lstatSync(abs);
+      if (st.isFile()) currentContent = readFileSync(abs, "utf8");
+      else deleted = true;
+    } catch {
+      deleted = true;
+    }
+    return {
+      path,
+      n: ver.n,
+      author: ver.author,
+      author_name: this.authorName(ver.author, userId),
+      at: ver.at,
+      size: ver.size,
+      content: data.toString("utf8"),
+      current_content: currentContent,
+      deleted,
+    };
+  }
+
+  /** Save direct inline edits to an existing writable page or text file with optimistic hash check. */
+  saveFile(rel: string, content: string, expectHash?: string, actor?: VaultUser): Record<string, unknown> {
+    const path = checkRead(this.root, rel);
+    const kind = kindOf(path);
+    if (kind !== "page" && kind !== "text") throw new BadRequest("only page or text files can be edited inline");
+    if (within(path, this.layoutValue.readonly)) throw new Conflict("This page is read-only.");
+    if (within(path, this.layoutValue.sources)) throw new Conflict("This file is a source and cannot be edited here.");
+    const outData = Buffer.from(content, "utf8");
+    if (outData.length > 2 * 1024 * 1024) throw new HttpError(413, "file is too large to edit inline (max 2 MB)");
+    const abs = join(this.root, path);
+    let st;
+    try { st = lstatSync(abs); } catch { st = undefined; }
+    if (!st || !st.isFile()) throw new NotFound(`no file ${path}`);
+
+    const preChange = this.files.touch(path, { forceNewVersion: true });
+    if (preChange) this.onFileChange(preChange);
+
+    const mode = st.mode & 0o777;
+    const diskData = readFileSync(abs);
+    const currentHash = sha256(diskData);
+    if (expectHash && expectHash.trim() && currentHash !== expectHash.trim()) {
+      throw new Conflict("This page changed elsewhere while you were editing. Reload or overwrite to save.");
+    }
+    const viewerId = actor?.id ?? this.primaryOwnerId;
+    if (currentHash === sha256(outData)) {
+      return this.readFile(path, viewerId);
+    }
+    const previousVersion = this.history.findByHash(path, currentHash);
+    this.writeUserFileAtomic(path, abs, mode, outData, actor);
+    return {
+      ...this.readFile(path, viewerId),
+      ...(previousVersion !== undefined ? { previous_version: previousVersion } : {}),
+    };
+  }
+
+  /** Upload a binary or text file directly into a vault folder. */
+  uploadFile(
+    dirRel: string,
+    rawName: string,
+    data: Buffer,
+    opts: { onConflict?: "error" | "rename" | "overwrite" } = {},
+    actor?: VaultUser,
+  ): { ok: true; path: string; kind: string; size: number; hash: string } {
+    if (data.length > MAX_FILE_BYTES) {
+      throw new HttpError(413, `file is larger than ${Math.round(MAX_FILE_BYTES / (1024 * 1024))} MB`);
+    }
+    const dir = dirRel.trim() ? checkRead(this.root, dirRel.trim(), { allowRoot: true }) : "";
+    if (dir && !this.vault.isDir(dir)) throw new BadRequest(`${dir} is not a folder`);
+    const cleanName = rawName.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, "-").trim();
+    if (!cleanName || cleanName === "." || cleanName === ".." || !visibleName(cleanName)) {
+      throw new BadRequest("invalid file name");
+    }
+    const conflict = opts.onConflict ?? "error";
+    let targetPath = checkRead(this.root, dir ? `${dir}/${cleanName}` : cleanName);
+    if (within(targetPath, this.layoutValue.readonly)) {
+      throw new Conflict("This folder is read-only.");
+    }
+    let abs = join(this.root, targetPath);
+    if (existsSync(abs)) {
+      if (conflict === "error") {
+        throw new Conflict(`${targetPath} already exists`);
+      }
+      if (conflict === "rename") {
+        const dot = cleanName.lastIndexOf(".");
+        const stem = dot > 0 ? cleanName.slice(0, dot) : cleanName;
+        const ext = dot > 0 ? cleanName.slice(dot) : "";
+        let found: string | undefined;
+        for (let i = 2; i < 200; i++) {
+          const candName = `${stem} (${i})${ext}`;
+          const candRel = checkRead(this.root, dir ? `${dir}/${candName}` : candName);
+          if (!existsSync(join(this.root, candRel))) {
+            found = candRel;
+            break;
+          }
+        }
+        if (!found) throw new Conflict(`no free name for ${targetPath}`);
+        targetPath = found;
+        abs = join(this.root, targetPath);
+      } else {
+        if (lstatSync(abs).isDirectory()) throw new Conflict(`${targetPath} is a folder`);
+        const pre = this.files.touch(targetPath, { forceNewVersion: true });
+        if (pre) this.onFileChange(pre);
+      }
+    }
+    const viewerId = actor?.id ?? this.primaryOwnerId;
+    const tag = this.actorTag(actor);
+    const tmp = `${abs}.${randomBytes(4).toString("hex")}.peers-tmp`;
+    let change: FileChange | undefined;
+    this.asActor(tag, () => {
+      try {
+        writeFileSync(tmp, data, { mode: 0o644 });
+        renameSync(tmp, abs);
+      } catch (err) {
+        try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+        throw err;
+      }
+      change = this.files.touch(targetPath, { forceNewVersion: true });
+    });
+    this.registry.sync();
+    this.taskIndex.invalidate(targetPath);
+    if (change) this.onFileChange(change);
+    this.files.markSeen(targetPath, data, viewerId);
+    this.bus.publish("tree.changed");
+    this.bus.publish("bots.changed");
+    this.bus.publish("seen.changed", { path: targetPath }, { userId: viewerId });
+    this.bus.publish("today.changed", {});
+    return { ok: true, path: targetPath, kind: kindOf(targetPath), size: data.length, hash: sha256(data) };
   }
 
   /** Restore a kept version of a living or deleted page as a user change (ADR 0021, ADR 0024). */
@@ -2018,11 +2235,15 @@ export class VaultApp {
     const path = checkRead(this.root, rel);
     const abs = join(this.root, path);
     if (!existsSync(abs) || !statSync(abs).isFile()) throw new NotFound(`no file ${path}`);
+    // Ensure the current content is snapshotted in history before deleting so Undo / Recently Deleted works.
+    const pre = this.files.touch(path, { forceNewVersion: true });
+    if (pre) this.onFileChange(pre);
     rmSync(abs);
     const c = this.asActor(this.actorTag(actor), () => this.files.touch(path));
     if (c) this.onFileChange(c);
     this.bus.publish("tree.changed");
-    return { ok: true };
+    const del = this.history.getDeleted(path);
+    return { ok: true, ...(del ? { version: del.last_n } : {}) };
   }
 
   /** A new folder, with its own agent unless asked not to, and optionally a first conversation. */
@@ -2127,6 +2348,50 @@ export class VaultApp {
     const { tasks: all, filesTruncated } = this.taskIndex.openWithMeta();
     const truncated = all.length > MAX_TASKS;
     return { tasks: truncated ? all.slice(0, MAX_TASKS) : all, total: all.length, truncated: truncated || filesTruncated };
+  }
+
+  /** Append a new open task to a writable Markdown or Org page (with Undo support). */
+  addTask(
+    req: { path: string; title: string; todo?: string; date?: string },
+    actor?: VaultUser,
+  ): {
+    ok: true;
+    path: string;
+    hash: string;
+    previous_version?: number;
+    tasks: { tasks: TaskView[]; total: number; truncated: boolean };
+  } {
+    const path = this.checkTaskWritablePath(req.path);
+    const abs = join(this.root, path);
+    const preChange = this.files.touch(path, { forceNewVersion: true });
+    if (preChange) this.onFileChange(preChange);
+
+    let mode: number;
+    let diskData: Buffer;
+    try {
+      mode = lstatSync(abs).mode & 0o777;
+      diskData = readFileSync(abs);
+    } catch {
+      throw new NotFound(`no file ${path}`);
+    }
+    const beforeHash = sha256(diskData);
+    const previousVersion = this.history.findByHash(path, beforeHash);
+
+    const res = appendTask(diskData.toString("utf8"), path, {
+      title: req.title,
+      ...(req.todo !== undefined ? { todo: req.todo } : {}),
+      ...(req.date !== undefined ? { date: req.date } : {}),
+    });
+    if (!res.ok) throw new BadRequest(res.message);
+
+    const newHash = this.writeUserFileAtomic(path, abs, mode, Buffer.from(res.text, "utf8"), actor);
+    return {
+      ok: true,
+      path,
+      hash: newHash,
+      ...(previousVersion !== undefined ? { previous_version: previousVersion } : {}),
+      tasks: this.tasks(),
+    };
   }
 
   /** Edit one Markdown or Org task in place as a user change with PageHistory undo support. */
@@ -2666,10 +2931,16 @@ export class VaultApp {
     };
   }
 
-  search(q: string): SearchResult[] {
-    return this.searchIndex.available
+  search(q: string, opts?: { includeHidden?: boolean }): SearchResult[] {
+    const isHidden = (rel: string): boolean => within(rel, this.layoutValue.hidden);
+    const visible = this.searchIndex.available
       ? this.searchIndex.search(q)
-      : scanSearch(this.vault, q);
+      : scanSearch(this.vault, q, SEARCH_MAX_RESULTS, undefined, { exclude: isHidden });
+    if (!opts?.includeHidden || this.layoutValue.hidden.length === 0 || visible.length >= SEARCH_MAX_RESULTS) {
+      return visible;
+    }
+    const hidden = scanSearch(this.vault, q, SEARCH_MAX_RESULTS - visible.length, undefined, { include: isHidden });
+    return [...visible, ...hidden];
   }
 }
 

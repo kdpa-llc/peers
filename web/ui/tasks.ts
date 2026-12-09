@@ -55,8 +55,10 @@ const STATUS_OPTIONS: readonly { todo: string; label: string }[] = [
 /** Active filter choice while the app stays open; null picks the first non-empty filter. */
 let chosenFilter: FilterId | null = null;
 let searchQuery = "";
+let selectedAgentId = "";
 let selectMode = false;
 const selectedKeys = new Set<string>();
+const collapsedGroups = new Set<string>();
 const busyKeys = new Set<string>();
 let focusedKey: string | null = null;
 let lastSelectedKey: string | null = null;
@@ -539,6 +541,112 @@ type TasksShell = {
 
 const shells = new WeakMap<HTMLElement, TasksShell>();
 
+function agentBranchPrefix(botId: string): string | null {
+  const bot = botById(botId);
+  if (!bot || !bot.path) return null;
+  if (bot.kind === "folder") return `${bot.path}/`;
+  if (bot.kind === "page") return `${bot.path.replace(/\.(md|markdown|org)$/i, "")}/`;
+  return null;
+}
+
+function matchesAgentFilter(task: TaskView, botId: string): boolean {
+  if (!botId) return true;
+  if (task.bot_id === botId) return true;
+  const prefix = agentBranchPrefix(botId);
+  return prefix !== null && task.path.startsWith(prefix);
+}
+
+/** Open a quick-add task dialog that appends a TODO/NEXT item to an Org or Markdown page. */
+function openAddTaskModal(): void {
+  const s = store.get();
+  const options: { path: string; label: string }[] = [];
+  const seen = new Set<string>();
+  const addOpt = (path: string | undefined, label: string): void => {
+    if (!path || seen.has(path) || !/\.(org|md|markdown)$/i.test(path)) return;
+    seen.add(path);
+    options.push({ path, label });
+  };
+  if (s.inbox && /\.(org|md|markdown)$/i.test(s.inbox)) {
+    addOpt(s.inbox, `Inbox (${s.inbox})`);
+  }
+  const activeBots = s.bots
+    .filter((b) => !b.archived)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const b of activeBots) {
+    const target = b.front ?? (b.kind === "page" ? b.path : undefined);
+    if (target) addOpt(target, `${b.name} (${target})`);
+  }
+  if (!options.length) {
+    toast("No writable Org or Markdown page found to add a task.", { error: true });
+    return;
+  }
+  const filterBot = selectedAgentId ? botById(selectedAgentId) : undefined;
+  const filterTarget = filterBot?.front ?? (filterBot?.kind === "page" ? filterBot.path : undefined);
+  const initialPath = (filterTarget && seen.has(filterTarget)) ? filterTarget : options[0]!.path;
+
+  openModal((close) => {
+    const titleInput = h("input", {
+      type: "text",
+      placeholder: "Follow up on interview feedback",
+      maxlength: 300,
+      "aria-label": "Task title",
+    }) as HTMLInputElement;
+    const pageSelect = h("select", { "aria-label": "Target page" },
+      options.map((o) => h("option", { value: o.path }, o.label))) as HTMLSelectElement;
+    pageSelect.value = initialPath;
+    const todoSelect = h("select", { "aria-label": "Status" },
+      STATUS_OPTIONS.map((opt) => h("option", { value: opt.todo }, opt.label))) as HTMLSelectElement;
+    todoSelect.value = "NEXT";
+    const todoField = h("div", { class: "field" }, h("label", null, "Status"), todoSelect);
+    const dateInput = h("input", { type: "date", "aria-label": "Due date (optional)" }) as HTMLInputElement;
+    const syncOrgFields = (): void => {
+      todoField.classList.toggle("hidden", !/\.org$/i.test(pageSelect.value));
+    };
+    pageSelect.addEventListener("change", syncOrgFields);
+    syncOrgFields();
+
+    const submit = async (): Promise<void> => {
+      const title = titleInput.value.trim();
+      if (!title) { titleInput.focus(); return; }
+      const targetPath = pageSelect.value;
+      const isOrg = /\.org$/i.test(targetPath);
+      const todo = isOrg ? todoSelect.value : undefined;
+      const date = dateInput.value.trim() || undefined;
+      submitBtn.disabled = true;
+      try {
+        const res = await api.post<{ ok: true; path: string; hash: string; previous_version?: number; tasks: TasksPayload }>("/api/tasks/add", {
+          path: targetPath,
+          title,
+          ...(todo ? { todo } : {}),
+          ...(date ? { date } : {}),
+        });
+        store.set({ tasks: res.tasks, tasksError: null });
+        void loadToday().catch(() => {});
+        const undo: UndoRecord | null = res.previous_version !== undefined
+          ? { entries: [{ path: res.path, n: res.previous_version, hash: res.hash }], label: title }
+          : null;
+        if (undo) lastUndo = undo;
+        close();
+        toast("Added task", undo ? { action: { label: "Undo", run: () => void runUndo(undo) } } : undefined);
+      } catch (err) {
+        submitBtn.disabled = false;
+        fail(err);
+      }
+    };
+    const submitBtn = h("button", { type: "submit", class: "btn primary" }, "Add task") as HTMLButtonElement;
+    queueMicrotask(() => titleInput.focus());
+    return h("form", { onsubmit: (e: Event) => { e.preventDefault(); void submit(); } },
+      h("h3", null, "Add task"),
+      h("div", { class: "field" }, h("label", null, "Task"), titleInput),
+      h("div", { class: "field" }, h("label", null, "Page"), pageSelect),
+      todoField,
+      h("div", { class: "field" }, h("label", null, "Due date (optional)"), dateInput),
+      h("div", { class: "actions" },
+        h("button", { type: "button", class: "btn", onclick: close }, "Cancel"),
+        submitBtn));
+  }, { label: "Add task" });
+}
+
 function createTasksShell(): TasksShell {
   bindGlobalKeys();
 
@@ -546,6 +654,12 @@ function createTasksShell(): TasksShell {
   let currentVisible: TaskView[] = [];
 
   const root = h("div", { class: "tasks-view", dataset: { tasksShell: "1" } });
+  const addTaskBtn = h("button", {
+    type: "button",
+    class: "btn small primary tasks-add-btn",
+    dataset: { tap: "extended" },
+    onclick: () => openAddTaskModal(),
+  }, icon("plus", 14), "Add task") as HTMLButtonElement;
   const selectToggleBtn = h("button", {
     type: "button",
     class: "btn small tasks-select-btn",
@@ -559,7 +673,16 @@ function createTasksShell(): TasksShell {
 
   const headRow = h("div", { class: "tasks-head" },
     h("h1", null, "Tasks"),
-    selectToggleBtn);
+    h("div", { class: "tasks-head-actions" }, addTaskBtn, selectToggleBtn));
+
+  const agentSelect = h("select", {
+    class: "tasks-agent-select",
+    "aria-label": "Filter by agent",
+    onchange: () => {
+      selectedAgentId = agentSelect.value;
+      redraw();
+    },
+  }) as HTMLSelectElement;
 
   const searchInput = h("input", {
     type: "search",
@@ -593,7 +716,7 @@ function createTasksShell(): TasksShell {
     clearSearchBtn);
 
   const chipsHost = h("div", { class: "chips", role: "radiogroup", "aria-label": "Filter tasks" });
-  const controlsRow = h("div", { class: "tasks-controls" }, chipsHost, searchWrap);
+  const controlsRow = h("div", { class: "tasks-controls" }, chipsHost, agentSelect, searchWrap);
   const bulkHost = h("div", { class: "tasks-bulk-slot" });
   const groupsHost = h("div", { class: "task-groups" });
   const moreHost = h("div", { class: "tasks-more-slot" });
@@ -763,10 +886,39 @@ function createTasksShell(): TasksShell {
       return;
     }
 
+    // Rebuild agent filter choices (includes direct owners + parent agents whose subtree has tasks).
+    const allBots = store.get().bots;
+    const candidateBotIds = new Set<string>();
+    for (const t of data.tasks) candidateBotIds.add(t.bot_id);
+    for (const b of allBots) {
+      if (candidateBotIds.has(b.id)) continue;
+      const prefix = agentBranchPrefix(b.id);
+      if (prefix && data.tasks.some((t) => t.path.startsWith(prefix))) candidateBotIds.add(b.id);
+    }
+    const agentOpts = [...candidateBotIds]
+      .map((id) => {
+        const b = botById(id);
+        const name = b?.name ?? data.tasks.find((t) => t.bot_id === id)?.bot ?? id;
+        const count = data.tasks.filter((t) => matchesAgentFilter(t, id)).length;
+        return { id, name, count };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    if (selectedAgentId && !candidateBotIds.has(selectedAgentId)) selectedAgentId = "";
+    replace(
+      agentSelect,
+      h("option", { value: "" }, `All agents (${data.tasks.length})`),
+      ...agentOpts.map((o) => h("option", { value: o.id }, `${o.name} (${o.count})`)),
+    );
+    agentSelect.value = selectedAgentId;
+    agentSelect.classList.toggle("hidden", agentOpts.length <= 1);
+
     const weekEnd = datePlusDays(new Date(), 7);
-    const queryFiltered = searchQuery.trim()
-      ? data.tasks.filter((t) => matchesTaskQuery(t, searchQuery))
+    const agentFiltered = selectedAgentId
+      ? data.tasks.filter((t) => matchesAgentFilter(t, selectedAgentId))
       : data.tasks;
+    const queryFiltered = searchQuery.trim()
+      ? agentFiltered.filter((t) => matchesTaskQuery(t, searchQuery))
+      : agentFiltered;
 
     const buckets = new Map<FilterId, TaskView[]>();
     for (const f of FILTERS) {
@@ -872,20 +1024,35 @@ function createTasksShell(): TasksShell {
 
     if (!visible.length) {
       replace(groupsHost, h("p", { class: "tasks-empty" },
-        searchQuery.trim() ? "No tasks match that filter." : "No tasks in this view."));
+        searchQuery.trim() || selectedAgentId ? "No tasks match that filter." : "No tasks in this view."));
     } else {
       const groups = groupByAgent(visible);
+      const canCollapse = groups.length > 1;
       replace(groupsHost, groups.map((group) => {
         const bot = botById(group.bot_id);
         const allInGroup = group.tasks.every((t) => selectedKeys.has(taskKey(t)));
-        return h("section", { class: "card" },
+        const isCollapsed = canCollapse && collapsedGroups.has(group.bot_id);
+        return h("section", { class: ["card", isCollapsed && "is-collapsed"] },
           h("div", { class: "task-group-head" },
+            canCollapse
+              ? h("button", {
+                  type: "button",
+                  class: "task-group-toggle",
+                  "aria-expanded": isCollapsed ? "false" : "true",
+                  "aria-label": `${isCollapsed ? "Expand" : "Collapse"} ${bot?.name ?? group.bot}`,
+                  onclick: () => {
+                    if (collapsedGroups.has(group.bot_id)) collapsedGroups.delete(group.bot_id);
+                    else collapsedGroups.add(group.bot_id);
+                    redraw();
+                  },
+                }, icon(isCollapsed ? "chevronRight" : "chevronDown", 14))
+              : null,
             h("button", {
               class: "task-group",
               type: "button",
               onclick: () => openGroupOwner(group),
-            }, crew(bot, 22), bot?.name ?? group.bot),
-            selectMode
+            }, crew(bot, 22), bot?.name ?? group.bot, h("span", { class: "task-group-count" }, String(group.tasks.length))),
+            selectMode && !isCollapsed
               ? h("button", {
                   type: "button",
                   class: "task-group-select",
@@ -899,7 +1066,7 @@ function createTasksShell(): TasksShell {
                   },
                 }, allInGroup ? "Clear group" : `Select ${group.tasks.length}`)
               : null),
-          group.tasks.map(renderTriageRow));
+          isCollapsed ? null : group.tasks.map(renderTriageRow));
       }));
     }
 
