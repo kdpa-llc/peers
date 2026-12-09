@@ -1,9 +1,36 @@
 /** Sidebar / Team tab Agents view (SPEC S3.2–S3.4, LOOK L3.7, LAYOUT.md C3, C14.3). */
-import { agentGroup, agentLine, agentNeedsYou, findTreeNode, groupAgents, needsYouAgentCount, teamRowInfo } from "../lib/agents.ts";
+import {
+  agentGroup,
+  agentLine,
+  agentNeedsYou,
+  agentTreeAncestorsOf,
+  agentTreeDescendantCount,
+  agentTreeDescendantState,
+  agentTreeHasDescendant,
+  buildAgentTree,
+  findTreeNode,
+  groupAgents,
+  needsYouAgentCount,
+  teamRowInfo,
+  type AgentTreeNode,
+} from "../lib/agents.ts";
 import { h } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { sidebarRequestFor } from "../lib/request-card.ts";
-import { agentGroups, botById, go, isMobile, isOrdinaryMode, persist, routeAgentId, sidebarForm, store } from "../state.ts";
+import {
+  agentGroups,
+  botById,
+  expandAgentBranches,
+  go,
+  isMobile,
+  isOrdinaryMode,
+  persist,
+  routeAgentId,
+  sidebarForm,
+  store,
+  toggleAgentBranch,
+  type State,
+} from "../state.ts";
 import type { BotStatus } from "../types.ts";
 import { agentStateMark, openAgentPlace } from "./common.ts";
 import { crew } from "./crew.ts";
@@ -20,6 +47,15 @@ type PhoneRowContext = {
   failureTitle: Map<string, string>;
   replyTitle: Map<string, string>;
   spaceByBot: Map<string, { status?: string; stale?: number; problems?: number; ok?: boolean; built_at?: string; entry?: string }>;
+};
+
+type AgentRenderContext = {
+  current: string;
+  selectedId: string | null;
+  expandedMap: Record<string, boolean>;
+  stateRows: HTMLElement[];
+  onSelected: (row: HTMLElement) => void;
+  phoneCtx?: PhoneRowContext;
 };
 
 function phoneContextFromToday(t: any): PhoneRowContext {
@@ -42,12 +78,17 @@ function phoneContextFromToday(t: any): PhoneRowContext {
   return { waitingTitle, failureTitle, replyTitle, spaceByBot };
 }
 
-function isSelected(bot: BotStatus): boolean {
-  const s = store.get();
-  if (s.route.view === "page") return s.page?.owner === bot.id;
-  if (s.route.view === "sources") return s.route.bot === bot.id;
-  if (s.route.view === "bot") return s.route.id === bot.id;
-  return false;
+function selectedAgentId(s: State): string | null {
+  if (isOrdinaryMode(s)) return routeAgentId(s, s.route) ?? null;
+  if (s.route.view === "page") return s.page?.owner ?? null;
+  if (s.route.view === "sources") return s.route.bot;
+  if (s.route.view === "bot") return s.route.id;
+  return null;
+}
+
+function subtreeHasActive(node: AgentTreeNode<BotStatus>, activeIds: ReadonlySet<string>): boolean {
+  if (activeIds.has(node.bot.id)) return true;
+  return node.children.some((child) => subtreeHasActive(child, activeIds));
 }
 
 function agentFiles(bot: BotStatus, current: string): HTMLElement | null {
@@ -78,18 +119,22 @@ function agentFiles(bot: BotStatus, current: string): HTMLElement | null {
   }));
 }
 
-function appendAgent(
+function appendAgentNode(
   parent: DocumentFragment | HTMLElement,
-  bot: BotStatus,
-  current: string,
-  stateRows: HTMLElement[],
-  onSelected: (row: HTMLElement) => void,
-  phoneCtx?: PhoneRowContext,
+  node: AgentTreeNode<BotStatus>,
+  ctx: AgentRenderContext,
 ): void {
   const s = store.get();
+  const bot = node.bot;
   const ordinary = isOrdinaryMode(s);
-  const selected = ordinary ? routeAgentId(s, s.route) === bot.id : isSelected(bot);
+  const selected = ctx.selectedId === bot.id;
   const closedCover = s.duo.mode === "closed-portrait" || s.duo.mode === "closed-landscape";
+  const hasChildren = node.children.length > 0;
+  const expanded = hasChildren && ctx.expandedMap[bot.id] !== false;
+  const isNested = node.depth > 0;
+  const descCount = hasChildren ? agentTreeDescendantCount(node) : 0;
+  const descState = hasChildren && !expanded ? agentTreeDescendantState(node) : "";
+  const hasSelectedChild = hasChildren && !expanded && agentTreeHasDescendant(node, ctx.selectedId);
 
   let lineText = "";
   let lineShimmer = false;
@@ -97,8 +142,8 @@ function appendAgent(
   let lineQuiet = false;
   let mark: HTMLElement | null = null;
 
-  if (phoneCtx) {
-    const freshSpace = phoneCtx.spaceByBot.get(bot.id);
+  if (ctx.phoneCtx) {
+    const freshSpace = ctx.phoneCtx.spaceByBot.get(bot.id);
     const effectiveBot: BotStatus = freshSpace
       ? {
           ...bot,
@@ -115,9 +160,9 @@ function appendAgent(
         }
       : bot;
     const info = teamRowInfo(effectiveBot, {
-      waitingTitle: phoneCtx.waitingTitle.get(bot.id),
-      failureTitle: phoneCtx.failureTitle.get(bot.id),
-      replyTitle: phoneCtx.replyTitle.get(bot.id),
+      waitingTitle: ctx.phoneCtx.waitingTitle.get(bot.id),
+      failureTitle: ctx.phoneCtx.failureTitle.get(bot.id),
+      replyTitle: ctx.phoneCtx.replyTitle.get(bot.id),
     });
     lineText = info.line;
     lineShimmer = info.shimmer;
@@ -146,8 +191,12 @@ function appendAgent(
             lastSpan)
         : null)
     : lastSpan;
-  const crewSize = closedCover ? 42 : phoneCtx ? 52 : 40;
-  const form = phoneCtx ? "legacy" : sidebarForm(s);
+  const crewSize = closedCover
+    ? (isNested ? 34 : 42)
+    : ctx.phoneCtx
+      ? (node.depth === 0 ? 52 : node.depth === 1 ? 40 : 34)
+      : (node.depth === 0 ? 40 : node.depth === 1 ? 30 : 26);
+  const form = ctx.phoneCtx ? "legacy" : sidebarForm(s);
   const mainBtn = h("button", {
     class: "agent-main",
     type: "button",
@@ -161,6 +210,40 @@ function appendAgent(
       h("span", { class: "n", title: bot.name }, bot.name),
       sub),
     closedCover ? null : mark);
+
+  let toggleBtn: HTMLElement | null = null;
+  if (hasChildren) {
+    const stateNote = descState === "needs" ? ", needs you"
+      : descState === "working" ? ", working"
+      : descState === "replied" ? ", new reply"
+      : "";
+    const countLabel = descCount === 1 ? "1 sub-agent" : `${descCount} sub-agents`;
+    const toggleLabel = `${expanded ? "Collapse" : "Expand"} ${bot.name} (${countLabel}${stateNote})`;
+    const dotClass = descState === "needs" ? "attention"
+      : descState === "working" ? "working"
+      : descState === "replied" ? "changed"
+      : "";
+    toggleBtn = h("button", {
+      class: ["agent-tree-toggle", !expanded && "collapsed", hasSelectedChild && "has-selected-child"],
+      type: "button",
+      dataset: { branch: bot.id, tap: "extended" },
+      "aria-expanded": expanded ? "true" : "false",
+      "aria-label": toggleLabel,
+      title: toggleLabel,
+      onclick: (e: MouseEvent) => {
+        e.stopPropagation();
+        toggleAgentBranch(bot.id);
+        document.querySelector<HTMLButtonElement>(
+          `.agent-tree-toggle[data-branch="${CSS.escape(bot.id)}"]`,
+        )?.focus({ preventScroll: true });
+      },
+    },
+      h("span", { class: "agent-tree-pill" },
+        icon(expanded ? "chevronDown" : "chevronRight", 12),
+        dotClass ? h("span", { class: ["dot", dotClass], "aria-hidden": "true" }) : null,
+        h("span", { class: "agent-tree-count" }, String(descCount))));
+  }
+
   const moreBtn = h("button", {
     class: "icon-btn row-more",
     type: "button",
@@ -178,21 +261,62 @@ function appendAgent(
     },
   }, icon("more", 15));
   const row = h("div", {
-    class: ["agent-row", lineTone || undefined, lineQuiet && "quiet", selected && "selected"],
-  }, mainBtn, moreBtn);
+    class: [
+      "agent-row",
+      lineTone || undefined,
+      lineQuiet && "quiet",
+      selected && "selected",
+      hasChildren && "has-children",
+      hasChildren && !expanded && "collapsed",
+      isNested && "nested",
+      hasSelectedChild && "has-selected-child",
+    ],
+  }, mainBtn, toggleBtn, moreBtn);
   const menu = (pt: { x: number; y: number }): void => openNodeMenu(botById(bot.id)?.path ?? bot.path, bot.id, pt);
   row.oncontextmenu = (e) => {
     e.preventDefault();
     menu({ x: e.clientX, y: e.clientY });
   };
   attachLongPress(row, menu);
-  if (mark?.classList.contains("state")) stateRows.push(row);
-  if (selected) onSelected(row);
+  if (mark?.classList.contains("state")) ctx.stateRows.push(row);
+  if (selected) ctx.onSelected(row);
+
+  if (hasChildren || isNested) {
+    const wrap = h("div", {
+      class: "agent-tree-node",
+      dataset: { depth: String(Math.min(node.depth, 3)) },
+    }, row);
+    if (selected && !isMobile()) {
+      const files = agentFiles(bot, ctx.current);
+      if (files) wrap.append(files);
+    }
+    if (expanded) {
+      const branch = h("div", {
+        class: "agent-tree-children",
+        role: "group",
+        "aria-label": `Sub-agents of ${bot.name}`,
+        dataset: { depth: String(Math.min(node.depth + 1, 3)) },
+      });
+      for (const child of node.children) appendAgentNode(branch, child, ctx);
+      wrap.append(branch);
+    }
+    parent.append(wrap);
+    return;
+  }
+
   parent.append(row);
   if (selected && !isMobile()) {
-    const files = agentFiles(bot, current);
+    const files = agentFiles(bot, ctx.current);
     if (files) parent.append(files);
   }
+}
+
+function appendAgentTree(
+  parent: DocumentFragment | HTMLElement,
+  nodes: readonly AgentTreeNode<BotStatus>[],
+  ctx: AgentRenderContext,
+): void {
+  for (const node of nodes) appendAgentNode(parent, node, ctx);
 }
 
 export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean } = {}): void {
@@ -200,10 +324,31 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean } = {
   const phoneTab = Boolean(opts.phoneTab);
   const current = s.route.view === "page" ? s.route.path : "";
   const { active, quiet, archived } = groupAgents(s.bots, {});
+  const activeIds = new Set(active.map((b) => b.id));
   const frag = document.createDocumentFragment();
   const stateRows: HTMLElement[] = [];
   let selectedRow: HTMLElement | undefined;
   const recordSelected = (row: HTMLElement): void => { selectedRow = row; };
+
+  const routeKey = s.route.view === "page"
+    ? (s.page?.path === s.route.path ? `p:${s.route.path}` : "")
+    : s.route.view === "sources"
+      ? `s:${s.route.bot}`
+    : s.route.view === "bot"
+      ? `b:${s.route.id}`
+      : s.route.view;
+  const shouldScroll = Boolean(routeKey && routeKey !== lastRouteKey);
+  if (routeKey) lastRouteKey = routeKey;
+
+  const selectedId = selectedAgentId(s);
+  const expandedMap: Record<string, boolean> = { ...s.agentExpanded };
+  const revealAncestors = (roots: readonly AgentTreeNode<BotStatus>[]): void => {
+    if (!shouldScroll || !selectedId) return;
+    const collapsed = agentTreeAncestorsOf(roots, selectedId).filter((id) => expandedMap[id] === false);
+    if (!collapsed.length) return;
+    for (const id of collapsed) expandedMap[id] = true;
+    queueMicrotask(() => expandAgentBranches(collapsed));
+  };
 
   const ordered = [...active, ...quiet];
   const groupCounts = new Map<string, number>();
@@ -264,9 +409,17 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean } = {
       : activeFilter
         ? ordered.filter((b) => agentGroup(b) === activeFilter)
         : ordered;
-    for (const bot of visibleBots) {
-      appendAgent(listCard, bot, current, stateRows, recordSelected, phoneCtx);
-    }
+    const visibleTree = buildAgentTree(visibleBots, activeIds);
+    revealAncestors(visibleTree);
+    const ctx: AgentRenderContext = {
+      current,
+      selectedId,
+      expandedMap,
+      stateRows,
+      onSelected: recordSelected,
+      phoneCtx,
+    };
+    appendAgentTree(listCard, visibleTree, ctx);
 
     const visibleArchived = activeFilter === NEEDS_FILTER
       ? []
@@ -274,17 +427,24 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean } = {
         ? archived.filter((b) => agentGroup(b) === activeFilter)
         : archived;
     if (visibleArchived.length) {
+      const archivedTree = buildAgentTree(visibleArchived);
+      revealAncestors(archivedTree);
       const details = h("details", { class: "archived-agents" },
         h("summary", null, `Archived (${visibleArchived.length})`));
-      for (const bot of visibleArchived) {
-        appendAgent(details, bot, current, stateRows, recordSelected, phoneCtx);
-      }
+      appendAgentTree(details, archivedTree, ctx);
       listCard.append(details);
     }
   } else {
     const activeFilter = groups.length >= 2 && s.agentFilter && groups.includes(s.agentFilter)
       ? s.agentFilter
       : null;
+    const ctx: AgentRenderContext = {
+      current,
+      selectedId,
+      expandedMap,
+      stateRows,
+      onSelected: recordSelected,
+    };
 
     if (groups.length >= 2) {
       frag.append(h("div", { class: "grp-filter", role: "group", "aria-label": "Show only agents in" },
@@ -304,8 +464,10 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean } = {
       for (const g of visibleGroups) {
         const rows = ordered.filter((b) => agentGroup(b) === g);
         if (!rows.length) continue;
+        const groupTree = buildAgentTree(rows, activeIds);
+        revealAncestors(groupTree);
         listCard.append(h("div", { class: "sec-label" }, g));
-        for (const bot of rows) appendAgent(listCard, bot, current, stateRows, recordSelected);
+        appendAgentTree(listCard, groupTree, ctx);
       }
 
       if (!activeFilter) {
@@ -313,47 +475,47 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean } = {
         const vaultBots = ordered.filter((b) => b.kind === "vault");
         const other = [...ungrouped, ...vaultBots];
         if (other.length) {
+          const otherTree = buildAgentTree(other, activeIds);
+          revealAncestors(otherTree);
           listCard.append(h("div", { class: "sec-label" }, "Everything else"));
-          for (const bot of other) appendAgent(listCard, bot, current, stateRows, recordSelected);
+          appendAgentTree(listCard, otherTree, ctx);
         }
       }
 
       const visibleArchived = activeFilter ? archived.filter((b) => agentGroup(b) === activeFilter) : archived;
       if (visibleArchived.length) {
+        const archivedTree = buildAgentTree(visibleArchived);
+        revealAncestors(archivedTree);
         const details = h("details", { class: "archived-agents" },
           h("summary", null, `Archived (${visibleArchived.length})`));
-        for (const bot of visibleArchived) appendAgent(details, bot, current, stateRows, recordSelected);
+        appendAgentTree(details, archivedTree, ctx);
         listCard.append(details);
       }
     } else {
-      if (active.length) {
+      const fullTree = buildAgentTree(ordered, activeIds);
+      revealAncestors(fullTree);
+      const activeRoots = fullTree.filter((node) => subtreeHasActive(node, activeIds));
+      const quietRoots = fullTree.filter((node) => !subtreeHasActive(node, activeIds));
+      if (activeRoots.length) {
         listCard.append(h("div", { class: "sec-label" }, "Active"));
-        for (const bot of active) appendAgent(listCard, bot, current, stateRows, recordSelected);
+        appendAgentTree(listCard, activeRoots, ctx);
       }
-      if (quiet.length) {
+      if (quietRoots.length) {
         listCard.append(h("div", { class: "sec-label" }, "Quiet"));
-        for (const bot of quiet) appendAgent(listCard, bot, current, stateRows, recordSelected);
+        appendAgentTree(listCard, quietRoots, ctx);
       }
       if (archived.length) {
+        const archivedTree = buildAgentTree(archived);
+        revealAncestors(archivedTree);
         const details = h("details", { class: "archived-agents" },
           h("summary", null, `Archived (${archived.length})`));
-        for (const bot of archived) appendAgent(details, bot, current, stateRows, recordSelected);
+        appendAgentTree(details, archivedTree, ctx);
         listCard.append(details);
       }
     }
   }
 
   if (listCard.childNodes.length) frag.append(listCard);
-
-  const routeKey = s.route.view === "page"
-    ? (s.page?.path === s.route.path ? `p:${s.route.path}` : "")
-    : s.route.view === "sources"
-      ? `s:${s.route.bot}`
-    : s.route.view === "bot"
-      ? `b:${s.route.id}`
-      : s.route.view;
-  const shouldScroll = Boolean(routeKey && routeKey !== lastRouteKey);
-  if (routeKey) lastRouteKey = routeKey;
 
   const kept = repaintSidebarAgents(host, frag);
   if (stateRows.length || (shouldScroll && selectedRow)) {

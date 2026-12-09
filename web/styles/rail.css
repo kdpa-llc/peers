@@ -136,6 +136,32 @@ html[data-duo-mode] .app-rail .agent-row .row-more {
   width: var(--tap);
   height: var(--tap);
 }
+html[data-duo-mode] .app-rail .agent-tree-children {
+  margin-left: calc(var(--ar-face-center, var(--app-rail-w) / 2) - 8px);
+}
+html[data-duo-mode] .app-rail .agent-tree-children[data-depth="2"] {
+  margin-left: 16px;
+}
+html[data-duo-mode] .app-rail .agent-tree-children[data-depth="3"] {
+  margin-left: 12px;
+}
+html[data-duo-mode] .app-rail .agent-row.nested .agent-main {
+  padding-inline-start: var(--sp-2);
+}
+html[data-duo-mode] .app-rail .agent-row.nested .agent-main > .crew {
+  width: 28px;
+  height: 28px;
+}
+@media (min-width: 820px) and (pointer: fine) {
+  html[data-duo-mode="none"] .app-rail .agent-row.nested .agent-main > .crew {
+    width: 26px;
+    height: 26px;
+  }
+  html[data-duo-mode="none"] .app-rail .agent-row.has-children .row-more {
+    width: 28px;
+    height: 28px;
+  }
+}
 
 /* On Duo, keep the small list controls touch-sized even with a mouse connected. */
 .app-rail.ar-duo {

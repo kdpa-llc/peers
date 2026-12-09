@@ -468,7 +468,7 @@ function openRequestCard(ask: SidebarRequest, bot: BotStatus, key: string, ancho
   const listChanges = new MutationObserver(sync);
   const stopStore = store.on([
     "route", "duo", "layoutTick", "sideView", "treeMode", "treeOpen", "duoInlineTreeHidden",
-    "botCollapsed", "homeChat", "today", "bots", "agentFilter", "page",
+    "botCollapsed", "homeChat", "today", "bots", "agentFilter", "agentExpanded", "page",
   ], () => queueMicrotask(() => { if (card.isConnected) sync(); }));
   const stopFlight = onAskFlightExpire(() => {
     if (!answered && actions.hasAttribute("aria-busy")) renderUpdate(true);

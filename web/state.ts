@@ -53,6 +53,7 @@ export type State = {
   changed: string[];
   deletedCount: number;
   expanded: Record<string, boolean>;
+  agentExpanded: Record<string, boolean>;
   route: Route;
   page: PageData | null;
   pageError: string | null;
@@ -132,9 +133,9 @@ export const persist = (key: string, value: string): void => {
   try { localStorage.setItem(`peers.${key}`, value); } catch { /* private mode */ }
 };
 
-function savedExpanded(): Record<string, boolean> {
+function savedBoolMap(key: string): Record<string, boolean> {
   try {
-    const raw = JSON.parse(saved("expanded", "{}"));
+    const raw = JSON.parse(saved(key, "{}"));
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
     const out: Record<string, boolean> = {};
     for (const [k, v] of Object.entries(raw)) {
@@ -144,6 +145,14 @@ function savedExpanded(): Record<string, boolean> {
   } catch {
     return {};
   }
+}
+
+function savedExpanded(): Record<string, boolean> {
+  return savedBoolMap("expanded");
+}
+
+function savedAgentExpanded(): Record<string, boolean> {
+  return savedBoolMap("agentExpanded");
 }
 
 function savedTheme(): Theme {
@@ -187,6 +196,7 @@ export const store = new Store<State>({
   changed: [],
   deletedCount: 0,
   expanded: savedExpanded(),
+  agentExpanded: savedAgentExpanded(),
   route: { view: "today" },
   page: null,
   pageError: null,
@@ -786,6 +796,32 @@ export function toggleFolder(path: string): void {
   const expanded = { ...store.get().expanded, [path]: !store.get().expanded[path] };
   store.set({ expanded });
   persist("expanded", JSON.stringify(expanded));
+}
+
+/** Toggle a nested agent branch in the Agents navigation tree (expanded by default). */
+export function toggleAgentBranch(botId: string): boolean {
+  const cur = store.get().agentExpanded;
+  const nextOpen = cur[botId] === false;
+  const agentExpanded = { ...cur, [botId]: nextOpen };
+  store.set({ agentExpanded });
+  persist("agentExpanded", JSON.stringify(agentExpanded));
+  return nextOpen;
+}
+
+/** Ensure ancestor agent branches are expanded when navigating to a nested child agent. */
+export function expandAgentBranches(botIds: readonly string[]): void {
+  const cur = store.get().agentExpanded;
+  let changed = false;
+  const next = { ...cur };
+  for (const id of botIds) {
+    if (next[id] === false) {
+      next[id] = true;
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  store.set({ agentExpanded: next });
+  persist("agentExpanded", JSON.stringify(next));
 }
 
 export async function markSeen(path: string, hash: string): Promise<void> {

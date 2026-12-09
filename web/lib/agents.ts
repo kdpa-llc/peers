@@ -410,22 +410,190 @@ export function stripPageExt(name: string): string {
   return name.replace(PAGE_EXT, "");
 }
 
-/** Resolve the owning agent id for a vault path from direct owners, companion folders, ancestors, or the vault fallback. */
+/** Resolve the owning agent id for a vault path from direct owners, deepest matching folder or page-companion ancestor, or the vault fallback. */
 export function ownerOfPath(
   path: string,
   owners: Record<string, string>,
   bots: Pick<BotStatus, "id" | "kind">[],
 ): string | undefined {
   if (owners[path]) return owners[path];
+  const companions = new Map<string, string>();
   for (const [p, id] of Object.entries(owners)) {
-    if (NOTE_EXT.test(p) && path.startsWith(`${p.replace(NOTE_EXT, "")}/`)) return id;
+    if (NOTE_EXT.test(p)) companions.set(p.replace(NOTE_EXT, ""), id);
   }
   const parts = path.split("/");
   for (let i = parts.length - 1; i > 0; i--) {
-    const id = owners[parts.slice(0, i).join("/")];
+    const prefix = parts.slice(0, i).join("/");
+    const id = owners[prefix] ?? companions.get(prefix);
     if (id) return id;
   }
   return bots.find((b) => b.kind === "vault")?.id;
+}
+
+/** Folder prefix owned by an agent: its folder path, a page agent's companion folder stem, or "" for the vault. */
+export function agentScopeDir(bot: Pick<BotStatus, "kind" | "path">): string {
+  if (bot.kind === "vault" || !bot.path) return "";
+  return bot.kind === "page" ? bot.path.replace(NOTE_EXT, "") : bot.path;
+}
+
+export type AgentTreeNode<T extends Pick<BotStatus, "id" | "kind" | "path"> = BotStatus> = {
+  bot: T;
+  children: AgentTreeNode<T>[];
+  depth: number;
+};
+
+/**
+ * Nest agents whose paths live under another agent's folder (or page-agent companion folder),
+ * picking the deepest matching ancestor within `bots`.
+ * Preserves input order among siblings, and promotes a parent branch to its highest-priority
+ * active descendant when `activeIds` is provided so active child agents stay surfaced.
+ */
+export function buildAgentTree<T extends Pick<BotStatus, "id" | "kind" | "path">>(
+  bots: readonly T[],
+  activeIds?: ReadonlySet<string>,
+): AgentTreeNode<T>[] {
+  const rank = new Map<string, number>();
+  const scopeToBot = new Map<string, T>();
+  for (let i = 0; i < bots.length; i++) {
+    const bot = bots[i]!;
+    rank.set(bot.id, i);
+    const scope = agentScopeDir(bot);
+    if (!scope) continue;
+    const existing = scopeToBot.get(scope);
+    if (!existing || (bot.kind === "folder" && existing.kind !== "folder")) {
+      scopeToBot.set(scope, bot);
+    }
+  }
+
+  const parentOf = new Map<string, string>();
+  for (const bot of bots) {
+    if (bot.kind === "vault" || !bot.path) continue;
+    const parts = bot.path.split("/");
+    for (let i = parts.length - 1; i > 0; i--) {
+      const prefix = parts.slice(0, i).join("/");
+      const candidate = scopeToBot.get(prefix);
+      if (candidate && candidate.id !== bot.id) {
+        parentOf.set(bot.id, candidate.id);
+        break;
+      }
+    }
+  }
+
+  const childrenByParent = new Map<string, T[]>();
+  const roots: T[] = [];
+  for (const bot of bots) {
+    const pid = parentOf.get(bot.id);
+    if (pid) {
+      let list = childrenByParent.get(pid);
+      if (!list) {
+        list = [];
+        childrenByParent.set(pid, list);
+      }
+      list.push(bot);
+    } else {
+      roots.push(bot);
+    }
+  }
+
+  const makeNode = (bot: T, depth: number): AgentTreeNode<T> => ({
+    bot,
+    depth,
+    children: (childrenByParent.get(bot.id) ?? []).map((child) => makeNode(child, depth + 1)),
+  });
+
+  const tree = roots.map((r) => makeNode(r, 0));
+
+  if (activeIds && activeIds.size > 0) {
+    const bestActiveRank = (node: AgentTreeNode<T>): number => {
+      let best = activeIds.has(node.bot.id)
+        ? (rank.get(node.bot.id) ?? Number.POSITIVE_INFINITY)
+        : Number.POSITIVE_INFINITY;
+      for (const child of node.children) {
+        const c = bestActiveRank(child);
+        if (c < best) best = c;
+      }
+      return best;
+    };
+    const sortLevel = (nodes: AgentTreeNode<T>[]): void => {
+      for (const n of nodes) sortLevel(n.children);
+      nodes.sort((a, b) => {
+        const ka = Math.min(bestActiveRank(a), rank.get(a.bot.id) ?? Number.POSITIVE_INFINITY);
+        const kb = Math.min(bestActiveRank(b), rank.get(b.bot.id) ?? Number.POSITIVE_INFINITY);
+        return ka - kb;
+      });
+    };
+    sortLevel(tree);
+  }
+
+  return tree;
+}
+
+/** Total number of nested descendants under `node`. */
+export function agentTreeDescendantCount<T extends Pick<BotStatus, "id" | "kind" | "path">>(
+  node: AgentTreeNode<T>,
+): number {
+  let total = 0;
+  for (const child of node.children) {
+    total += 1 + agentTreeDescendantCount(child);
+  }
+  return total;
+}
+
+/** True when `botId` matches `node` or any of its descendants. */
+export function agentTreeHasBot<T extends Pick<BotStatus, "id" | "kind" | "path">>(
+  node: AgentTreeNode<T>,
+  botId: string | null | undefined,
+): boolean {
+  if (!botId) return false;
+  if (node.bot.id === botId) return true;
+  return node.children.some((child) => agentTreeHasBot(child, botId));
+}
+
+/** True when any descendant strictly below `node` matches `botId`. */
+export function agentTreeHasDescendant<T extends Pick<BotStatus, "id" | "kind" | "path">>(
+  node: AgentTreeNode<T>,
+  botId: string | null | undefined,
+): boolean {
+  if (!botId) return false;
+  return node.children.some((child) => agentTreeHasBot(child, botId));
+}
+
+/** Ancestor bot IDs from outermost to direct parent for `targetBotId` within `roots`, or empty if root/absent. */
+export function agentTreeAncestorsOf<T extends Pick<BotStatus, "id" | "kind" | "path">>(
+  roots: readonly AgentTreeNode<T>[],
+  targetBotId: string | null | undefined,
+): string[] {
+  if (!targetBotId) return [];
+  const walk = (nodes: readonly AgentTreeNode<T>[], trail: string[]): string[] | null => {
+    for (const node of nodes) {
+      if (node.bot.id === targetBotId) return trail;
+      if (node.children.length > 0) {
+        const found = walk(node.children, [...trail, node.bot.id]);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+  return walk(roots, []) ?? [];
+}
+
+/** Highest-priority status among descendants of `node` (needs > working > replied > ""). */
+export function agentTreeDescendantState(
+  node: AgentTreeNode<Pick<BotStatus, "id" | "kind" | "path" | "state" | "needs_review" | "last_error" | "unread" | "open_asks">>,
+): TeamRowState {
+  let best: TeamRowState = "";
+  const rankOf = (s: TeamRowState): number => (s === "needs" ? 3 : s === "working" ? 2 : s === "replied" ? 1 : 0);
+  const visit = (children: readonly typeof node.children[number][]): void => {
+    for (const child of children) {
+      const pose = crewPose(child.bot);
+      const st: TeamRowState = pose === "quiet" ? "" : pose;
+      if (rankOf(st) > rankOf(best)) best = st;
+      if (best === "needs") return;
+      if (child.children.length > 0) visit(child.children);
+    }
+  };
+  visit(node.children);
+  return best;
 }
 
 /** Find a tree node anywhere under `root` matching `path`. */

@@ -377,3 +377,53 @@ test("lost agents: untouched archived page-agents stay quiet; customized lost ag
     await fx.close();
   }
 });
+
+test("nested agents inside a page agent's companion folder own their own subtree while parent keeps outer files", async () => {
+  const fx = await makeVault({
+    files: {
+      "projects/projects.org": "#+TITLE: Projects\n",
+      "projects/launch-2026.org": "#+TITLE: Launch 2026\n",
+      "projects/launch-2026/overview.md": "# Overview\n",
+      "projects/launch-2026/tracks/north/README.org": "#+TITLE: North track\n* TODO Confirm specs\n",
+      "projects/launch-2026/tracks/north/notes/call.md": "# Call notes\n",
+      "projects/launch-2026/tracks/south/README.org": "#+TITLE: South track\n",
+      "projects/launch-2026/tracks/README.md": "# All tracks\n",
+    },
+  });
+  try {
+    fx.app.updateLayout({
+      ...fx.app.layout,
+      agents: ["projects", "projects/*.org", "projects/launch-2026/tracks/*"],
+    });
+    const r = fx.app.registry;
+    const projectsBot = r.byPath("projects")!;
+    const launchBot = r.byPath("projects/launch-2026.org")!;
+    const northBot = r.byPath("projects/launch-2026/tracks/north")!;
+    const southBot = r.byPath("projects/launch-2026/tracks/south")!;
+    assert.ok(projectsBot && launchBot && northBot && southBot);
+
+    assert.equal(r.ownerOf("projects/projects.org").def.id, projectsBot.def.id);
+    assert.equal(r.ownerOf("projects/launch-2026.org").def.id, launchBot.def.id);
+    assert.equal(r.ownerOf("projects/launch-2026/overview.md").def.id, launchBot.def.id);
+    assert.equal(r.ownerOf("projects/launch-2026/tracks/README.md").def.id, launchBot.def.id);
+
+    // Deepest nested folder agent beats outer page agent's companion folder.
+    assert.equal(r.ownerOf("projects/launch-2026/tracks/north").def.id, northBot.def.id);
+    assert.equal(r.ownerOf("projects/launch-2026/tracks/north/README.org").def.id, northBot.def.id);
+    assert.equal(r.ownerOf("projects/launch-2026/tracks/north/notes/call.md").def.id, northBot.def.id);
+    assert.equal(r.ownerOf("projects/launch-2026/tracks/south/README.org").def.id, southBot.def.id);
+
+    // readFile and tasks report the deepest owning agent too.
+    assert.equal((fx.app.readFile("projects/launch-2026/tracks/north/README.org") as { owner: string }).owner, northBot.def.id);
+    assert.equal((fx.app.readFile("projects/launch-2026/overview.md") as { owner: string }).owner, launchBot.def.id);
+    const northTask = fx.app.tasks().tasks.find((t) => t.title === "Confirm specs");
+    assert.equal(northTask?.bot_id, northBot.def.id);
+
+    // Parent page agent still retains write permission across its companion tree so it can coordinate sub-tracks.
+    assert.equal(r.mayWrite(launchBot, "projects/launch-2026/tracks/north/README.org"), true);
+    assert.equal(r.mayWrite(northBot, "projects/launch-2026/tracks/north/README.org"), true);
+    assert.equal(r.mayWrite(northBot, "projects/launch-2026/tracks/south/README.org"), false);
+  } finally {
+    await fx.close();
+  }
+});

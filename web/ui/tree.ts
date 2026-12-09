@@ -176,7 +176,7 @@ export function mountTree(pane: HTMLElement, rail: RailSlots): void {
     replace(foot);
     restoreScroll();
   };
-  store.on(["vault", "tree", "bots", "expanded", "route", "changed", "deletedCount", "theme", "today", "tasks", "owners", "fronts", "apps", "demo", "demoHidden", "sideView", "page", "botId", "layoutTick", "agentFilter", "layout", "treeMode", "botCollapsed", "homeChat", "duo"], render);
+  store.on(["vault", "tree", "bots", "expanded", "agentExpanded", "route", "changed", "deletedCount", "theme", "today", "tasks", "owners", "fronts", "apps", "demo", "demoHidden", "sideView", "page", "botId", "layoutTick", "agentFilter", "layout", "treeMode", "botCollapsed", "homeChat", "duo"], render);
   store.on(["tab", "screen", "treeOpen"], () => {
     const s = store.get();
     if (isMobile() && s.sideView === "agents" && s.screen === "root" && s.tab === "agents") render();

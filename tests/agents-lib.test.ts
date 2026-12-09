@@ -5,7 +5,14 @@ import {
   agentDestination,
   agentGroup,
   agentLine,
+  agentScopeDir,
+  agentTreeAncestorsOf,
+  agentTreeDescendantCount,
+  agentTreeDescendantState,
+  agentTreeHasBot,
+  agentTreeHasDescendant,
   applyBotActivity,
+  buildAgentTree,
   dockLine,
   teamRowInfo,
   agentNeedsYou,
@@ -463,6 +470,80 @@ test("ownerOfPath resolves direct, companion folder, ancestor folder, and vault 
   assert.equal(ownerOfPath("Projects/Website Relaunch/notes/draft.md", owners, bots), "bot-web");
   assert.equal(ownerOfPath("Inbox/random.md", owners, bots), "vault");
   assert.equal(ownerOfPath("Inbox/random.md", owners, []), undefined);
+
+  // Deepest nested agent beats an outer page agent's companion folder and outer folder agents.
+  const nestedOwners: Record<string, string> = {
+    projects: "bot-projects",
+    "projects/launch.org": "bot-launch-parent",
+    "projects/launch/tracks/north": "bot-north",
+    "projects/launch/tracks/north/spec.org": "bot-north-spec",
+  };
+  const nestedBots: Pick<BotStatus, "id" | "kind">[] = [
+    { id: "vault", kind: "vault" },
+    { id: "bot-projects", kind: "folder" },
+    { id: "bot-launch-parent", kind: "page" },
+    { id: "bot-north", kind: "folder" },
+    { id: "bot-north-spec", kind: "page" },
+  ];
+  assert.equal(ownerOfPath("projects/launch/tracks/north/README.org", nestedOwners, nestedBots), "bot-north");
+  assert.equal(ownerOfPath("projects/launch/tracks/north/spec.org", nestedOwners, nestedBots), "bot-north-spec");
+  assert.equal(ownerOfPath("projects/launch/tracks/north/spec/diagram.md", nestedOwners, nestedBots), "bot-north-spec");
+  assert.equal(ownerOfPath("projects/launch/tracks/README.md", nestedOwners, nestedBots), "bot-launch-parent");
+  assert.equal(ownerOfPath("projects/launch.org", nestedOwners, nestedBots), "bot-launch-parent");
+  assert.equal(ownerOfPath("projects/projects.org", nestedOwners, nestedBots), "bot-projects");
+});
+
+test("buildAgentTree nests inner agents by deepest path ancestor, promotes active subtrees, and summarizes descendants", () => {
+  const parent = bot({ id: "parent", name: "Launch", kind: "page", path: "projects/launch.org" });
+  const childA = bot({ id: "child-a", name: "North", kind: "folder", path: "projects/launch/tracks/north" });
+  const childB = bot({
+    id: "child-b",
+    name: "South",
+    kind: "folder",
+    path: "projects/launch/tracks/south",
+    state: "working",
+    activity: "Reviewing notes",
+  });
+  const grandChild = bot({
+    id: "grand",
+    name: "North QA",
+    kind: "page",
+    path: "projects/launch/tracks/north/qa.org",
+    open_asks: 1,
+  });
+  const sibling = bot({ id: "sib", name: "Budget", kind: "page", path: "projects/budget.org" });
+  const vault = bot({ id: "vault", name: "Vault", kind: "vault", path: "" });
+
+  assert.equal(agentScopeDir(parent), "projects/launch");
+  assert.equal(agentScopeDir(childA), "projects/launch/tracks/north");
+  assert.equal(agentScopeDir(vault), "");
+
+  // Active descendant (childB, rank 0) bubbles quiet parent above quiet sibling, while vault never parents others.
+  const ordered = [childB, sibling, parent, childA, grandChild, vault];
+  const activeIds = new Set(["child-b", "grand"]);
+  const tree = buildAgentTree(ordered, activeIds);
+
+  assert.deepEqual(tree.map((n) => n.bot.id), ["parent", "sib", "vault"]);
+  assert.equal(tree[0]!.depth, 0);
+  assert.deepEqual(tree[0]!.children.map((n) => [n.bot.id, n.depth]), [["child-b", 1], ["child-a", 1]]);
+  assert.deepEqual(tree[0]!.children[1]!.children.map((n) => [n.bot.id, n.depth]), [["grand", 2]]);
+  assert.equal(agentTreeDescendantCount(tree[0]!), 3);
+  assert.equal(agentTreeDescendantCount(tree[0]!.children[1]!), 1);
+  assert.equal(agentTreeDescendantState(tree[0]!), "needs");
+  assert.equal(agentTreeDescendantState(tree[0]!.children[1]!), "needs");
+  assert.equal(agentTreeDescendantState(tree[0]!.children[0]!), "");
+  assert.equal(agentTreeHasBot(tree[0]!, "grand"), true);
+  assert.equal(agentTreeHasDescendant(tree[0]!, "parent"), false);
+  assert.equal(agentTreeHasDescendant(tree[0]!, "grand"), true);
+  assert.deepEqual(agentTreeAncestorsOf(tree, "grand"), ["parent", "child-a"]);
+  assert.deepEqual(agentTreeAncestorsOf(tree, "child-b"), ["parent"]);
+  assert.deepEqual(agentTreeAncestorsOf(tree, "parent"), []);
+  assert.deepEqual(agentTreeAncestorsOf(tree, "missing"), []);
+
+  // Quiet children do NOT reorder quiet parents ahead of alphabetically earlier quiet siblings.
+  const quietTree = buildAgentTree([sibling, parent, childA]);
+  assert.deepEqual(quietTree.map((n) => n.bot.id), ["sib", "parent"]);
+  assert.deepEqual(quietTree[1]!.children.map((n) => n.bot.id), ["child-a"]);
 });
 
 test("findTreeNode finds nested nodes and handles empty/missing paths", () => {

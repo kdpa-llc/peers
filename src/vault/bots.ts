@@ -258,17 +258,23 @@ export class BotRegistry {
       ?? active.find((b) => b.path && b.path.toLowerCase() === low);
   }
 
-  /** The agent that answers for a path: the page's own agent, or the nearest folder's. */
+  /** The agent that answers for a path: the page's own agent, or the deepest matching folder or page-companion ancestor. */
   ownerOf(rel: string): Bot {
-    const pages = this.list().filter((b) => b.kind === "page");
-    for (const b of pages) {
-      // A page agent also owns the folder of the same name next to it (attachments).
-      if (rel === b.path || rel.startsWith(`${b.path.replace(PAGE_EXT, "")}/`)) return b.archived ? this.vaultBot() : b;
+    const direct = this.byPath(rel);
+    if (direct && (direct.kind === "page" || direct.kind === "folder")) {
+      return direct.archived ? this.vaultBot() : direct;
+    }
+    const companions = new Map<string, Bot>();
+    for (const b of this.bots.values()) {
+      if (b.kind === "page" && b.path) companions.set(b.path.replace(PAGE_EXT, ""), b);
     }
     const parts = rel.split("/");
-    for (let i = parts.length; i > 0; i--) {
-      const b = this.byPath(parts.slice(0, i).join("/"));
-      if (b && b.kind === "folder") return b.archived ? this.vaultBot() : b;
+    for (let i = parts.length - 1; i > 0; i--) {
+      const prefix = parts.slice(0, i).join("/");
+      const folder = this.byPath(prefix);
+      if (folder && folder.kind === "folder") return folder.archived ? this.vaultBot() : folder;
+      const companion = companions.get(prefix);
+      if (companion) return companion.archived ? this.vaultBot() : companion;
     }
     return this.vaultBot();
   }
