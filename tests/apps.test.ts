@@ -2,10 +2,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { request } from "node:http";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VaultServer } from "../src/vault/server.ts";
-import { findApp, pageTasks, validateManifest } from "../src/vault/apps.ts";
+import { AppError, appFile, findApp, pageTasks, readManifest, readRegularFile, validateManifest } from "../src/vault/apps.ts";
+import { PolicyError } from "../src/vault/paths.ts";
 import { parseOrg } from "../src/vault/org.ts";
 import { brief } from "../src/vault/messages.ts";
 import { BASE_FILES, makeVault, writeFiles, type Fixture } from "./helpers.ts";
@@ -158,11 +160,18 @@ test("#7 an app reads its own folder and its reads, through the path policy, and
     assert.ok(tasks.some((t) => t.title === "Measure" && t.done === true));
 
     const info = JSON.parse((await data("app")).body);
-    assert.deepEqual(info, { name: "Board", root: "Dashboards/Board", entry: "index.html", reads: ["Projects/**"], network: [], server: false });
+    assert.deepEqual(info, { name: "Board", root: "Dashboards/Board", entry: "index.html", reads: ["Projects/**"], network: [], server: false, space: false });
     // The helper answers at any depth, so nested pages can load it with a relative URL.
     const helper = await call(c.port, `${base}/views/_peers/peers.js`);
     assert.equal(helper.status, 200);
     assert.match(helper.body, /window\.peers = \{/);
+    const kit = await call(c.port, `${base}/_peers/kit.css`);
+    assert.equal(kit.status, 200);
+    assert.match(String(kit.headers["content-type"]), /^text\/css\b/);
+    assert.match(kit.body, /\.pk-space\b/);
+    const nestedKit = await call(c.port, `${base}/views/_peers/kit.css`);
+    assert.equal(nestedKit.status, 200);
+    assert.equal(nestedKit.body, kit.body);
   });
 });
 
@@ -263,11 +272,13 @@ test("the tree marks app folders and opens their entry; a broken manifest says w
 });
 
 test("manifests follow docs/specs/app.schema.json", () => {
-  assert.deepEqual(validateManifest({ name: "X", reads: ["Projects/**"], network: ["https://*.example.com:8443"] }),
-    { name: "X", reads: ["Projects/**"], network: ["https://*.example.com:8443"] });
+  assert.deepEqual(validateManifest({ name: "X", reads: ["Projects/**"], network: ["https://*.example.com:8443"], space: true }),
+    { name: "X", reads: ["Projects/**"], network: ["https://*.example.com:8443"], space: true });
+  assert.deepEqual(validateManifest({ space: false }), { space: false });
   for (const bad of [
     [], { extra: 1 }, { reads: ["../x"] }, { reads: [".git"] }, { reads: ["/abs"] }, { network: ["http://example.com"] },
     { network: ["https://example.com/path"] }, { entry: "app.js" }, { entry: "/index.html" }, { entry: "a/.hidden/x.html" }, { name: "" },
+    { space: "yes" }, { space: 1 }, { space: null },
   ]) {
     assert.throws(() => validateManifest(bad), { name: "AppError" }, JSON.stringify(bad));
   }
@@ -293,6 +304,58 @@ test("tasks: Org headings with keywords and planning, and checkboxes under their
   ]);
 });
 
+test("tasks: Org headings expose closed stamps, repeaters, level, and :PROPERTIES: drawers", async () => {
+  const org = [
+    "#+TITLE: Home",
+    "* NEXT [#A] Renew insurance :finance:",
+    "SCHEDULED: <2026-11-09 Mon +1w>",
+    "DEADLINE: <2026-11-14 Sat>",
+    ":PROPERTIES:",
+    ":TID: T171",
+    ":OWNER: Sam",
+    ":NEEDS: confirmation",
+    ":REVIEWED: 2026-11-10",
+    ":REVIEW_AFTER: 2026-11-17",
+    ":END:",
+    ":LOGBOOK:",
+    "- Note taken on [2026-11-08 Sun 10:00]",
+    ":END:",
+    "** DONE Pay invoice",
+    "CLOSED: [2026-11-15 Sun 14:22] DEADLINE: <2026-11-15 Sun ++1m -3d>",
+    "* TODO Water plants",
+    "SCHEDULED: <2026-11-12 Thu .+2d>",
+    "- [ ] Check hose",
+  ].join("\n");
+  const parsed = pageTasks("Projects/Home.org", parseOrg(org).blocks);
+  assert.equal(parsed.length, 4);
+  assert.deepEqual(parsed[0], {
+    path: "Projects/Home.org", line: 2, title: "Renew insurance", done: false, todo: "NEXT", level: 1,
+    priority: "A", tags: ["finance"],
+    scheduled: "2026-11-09 Mon +1w", deadline: "2026-11-14 Sat", repeater: "+1w",
+    properties: { TID: "T171", OWNER: "Sam", NEEDS: "confirmation", REVIEWED: "2026-11-10", REVIEW_AFTER: "2026-11-17" },
+  });
+  assert.deepEqual(parsed[1], {
+    path: "Projects/Home.org", line: 15, title: "Pay invoice", done: true, todo: "DONE", level: 2,
+    closed: "2026-11-15 Sun 14:22", deadline: "2026-11-15 Sun ++1m -3d", repeater: "++1m",
+  });
+  assert.deepEqual(parsed[2], {
+    path: "Projects/Home.org", line: 17, title: "Water plants", done: false, todo: "TODO", level: 1,
+    scheduled: "2026-11-12 Thu .+2d", repeater: ".+2d",
+  });
+  assert.deepEqual(parsed[3], {
+    path: "Projects/Home.org", line: 19, title: "Check hose", done: false, section: "Water plants",
+  });
+
+  await withApps(async (c) => {
+    writeFiles(c.fx.root, { "Projects/Home.org": org });
+    const o = await open(c, "Dashboards/Board");
+    const r = await call(c.port, `/apps/${o.token}/_peers/tasks?path=Projects/Home.org`);
+    assert.equal(r.status, 200);
+    const tasks = JSON.parse(r.body).tasks as Record<string, unknown>[];
+    assert.deepEqual(tasks, parsed);
+  });
+});
+
 test("the brief tells agents how to build an app", () => {
   const text = brief({
     botName: "Vault", kind: "vault", home: "", vaultRoot: "/vault", owner: "Sam", date: "2026-11-08",
@@ -301,4 +364,50 @@ test("the brief tells agents how to build an app", () => {
   assert.match(text, /peers\.app\.json/);
   assert.match(text, /_peers\/peers\.js/);
   assert.match(text, /Never put raw HTML in a page/);
+});
+
+test("readRegularFile rejects symlinks, directories, and oversized files; readManifest bounds size", () => {
+  const dir = mkdtempSync(join(tmpdir(), "peers-read-regular-"));
+  try {
+    const file = join(dir, "small.txt");
+    const big = join(dir, "big.txt");
+    const link = join(dir, "link.txt");
+    const sub = join(dir, "sub");
+    writeFileSync(file, "hello");
+    writeFileSync(big, "x".repeat(200));
+    symlinkSync(file, link);
+    mkdirSync(sub);
+
+    assert.equal(readRegularFile(file, 100).toString("utf8"), "hello");
+    assert.throws(() => readRegularFile(big, 100), (err: unknown) => err instanceof AppError);
+    assert.throws(() => readRegularFile(link, 100), (err: unknown) => (err as NodeJS.ErrnoException).code === "ELOOP");
+    assert.throws(() => readRegularFile(sub, 100));
+
+    // Manifest over 64 KB or symlinked is refused by readManifest.
+    mkdirSync(join(dir, "HugeApp"));
+    writeFileSync(join(dir, "HugeApp", "peers.app.json"), JSON.stringify({ description: "a".repeat(70 * 1024) }));
+    assert.throws(() => readManifest(dir, "HugeApp"), (err: unknown) => err instanceof AppError);
+
+    mkdirSync(join(dir, "LinkApp"));
+    symlinkSync(file, join(dir, "LinkApp", "peers.app.json"));
+    assert.throws(() => readManifest(dir, "LinkApp"), (err: unknown) => err instanceof AppError);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#7 appFile refuses a symlinked directory index.html instead of escaping the app folder", async () => {
+  await withApps(async (c) => {
+    const o = await open(c, "Dashboards/Board");
+    // Place a symlinked index.html inside an app subfolder pointing to a file outside the app's reads.
+    symlinkSync(join(c.fx.root, "Areas/Finances/Budget.md"), join(c.fx.root, "Dashboards/Board/views/index.html"));
+
+    const res = await call(c.port, `/apps/${o.token}/views/`);
+    assert.notEqual(res.status, 200);
+    assert.doesNotMatch(res.body, /Kitchen fund/);
+
+    // Direct call to appFile throws PolicyError (symlink refused by re-running checkRead).
+    const session = c.fx.app.appSessions.get(o.token, c.fx.clock.now())!;
+    assert.throws(() => appFile(c.fx.root, session, "views"), (err: unknown) => err instanceof PolicyError);
+  });
 });

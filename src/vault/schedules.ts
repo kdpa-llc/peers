@@ -22,6 +22,11 @@ export type Schedule = {
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+export function isValidTimeHHMM(raw: unknown): raw is string {
+  return typeof raw === "string" && HHMM_RE.test(raw);
+}
 
 type Parts = { y: number; m: number; d: number; hh: number; mm: number };
 
@@ -87,7 +92,7 @@ export function latestSlot(s: Schedule, now: Date): Date | undefined {
     const midnight = zonedTime(tz, today.y, today.m, today.d, 0, 0).getTime();
     return new Date(midnight + Math.floor((t - midnight) / step) * step);
   }
-  const [hh, mm] = (/^([01]\d|2[0-3]):([0-5]\d)$/.exec(s.at ?? "09:00") ?? [, "09", "00"])
+  const [hh, mm] = (HHMM_RE.exec(s.at ?? "09:00") ?? [, "09", "00"])
     .slice(1).map(Number) as [number, number];
   for (let back = 0; back <= 8; back++) {
     // Calendar arithmetic on the local date; Date.UTC normalises day underflow.

@@ -1,0 +1,630 @@
+/* Sidebar forms (LAYOUT.md §17) and companion dock (§2.2). */
+
+.app-rail,
+.companion-dock {
+  display: none;
+}
+
+.ar-word,
+.ar-key,
+.ar-content { display: none; }
+
+html[data-duo-mode] #app.app:is(.panel-pinned, .panel-peek, .duo-inline-tree) > .app-rail {
+  width: var(--ar-wide-w, var(--tree-w));
+  border-radius: var(--r-card);
+  background: var(--panel);
+  box-shadow: var(--shadow-card);
+}
+html[data-duo-mode] #app.app.panel-peek > .app-rail {
+  box-shadow: var(--shadow-pop);
+}
+/* Keep painting the extension while its clip closes over the already-narrow rail. */
+html[data-duo-mode] #app.app > .app-rail.ar-covering {
+  overflow: visible;
+}
+html[data-duo-mode] .app-rail.ar-covering::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: -1;
+  width: var(--ar-cover-width);
+  border-radius: var(--r-card);
+  background: var(--panel);
+  box-shadow: var(--shadow-pop);
+  pointer-events: none;
+}
+html[data-duo-mode] .app-rail.ar-covering :is(.ar-btn, .ar-settings) {
+  pointer-events: none;
+}
+html[data-duo-mode] .app-rail.ar-covering :is(.ar-btn, .ar-settings)::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--ar-icon-button, 40px);
+  pointer-events: auto;
+}
+html[data-duo-mode] .app-rail :is(.ar-head, .ar-switch-row) {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  padding-inline: var(--ar-inset);
+}
+html[data-duo-mode] #app:not(:is(.panel-pinned, .panel-peek, .duo-inline-tree)) .ar-head > :not(.ar-mark),
+html[data-duo-mode] #app:not(:is(.panel-pinned, .panel-peek, .duo-inline-tree)) .ar-switch-row > .side-switch,
+html[data-duo-mode] #app:is(.panel-pinned, .panel-peek, .duo-inline-tree) .app-rail :is(.ar-crew, .ar-more) {
+  display: none;
+}
+html[data-duo-mode] #app:is(.panel-pinned, .panel-peek, .duo-inline-tree) .ar-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: calc(var(--ar-wide-w, var(--tree-w)) - var(--ar-side-space, 0px));
+  min-height: 0;
+  animation: sidebar-list-enter 160ms var(--ease) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-duo-mode] #app:is(.panel-pinned, .panel-peek, .duo-inline-tree) .ar-content {
+    animation: none;
+  }
+}
+html[data-duo-mode] .app-rail.ar-wide .ar-nav {
+  align-items: stretch;
+  width: calc(var(--ar-wide-w, var(--tree-w)) - var(--ar-side-space, 0px) - 2 * var(--ar-inset));
+}
+html[data-duo-mode] .app-rail.ar-wide :is(.ar-btn, .ar-settings) {
+  display: flex;
+  width: calc(var(--ar-wide-w, var(--tree-w)) - var(--ar-side-space, 0px) - 2 * var(--ar-inset));
+  height: var(--tap);
+  gap: var(--sp-4);
+  white-space: nowrap;
+  padding-inline: var(--ar-word-inset, 10px) var(--sp-2);
+  color: var(--text);
+  font: 600 var(--fs-ui) / 1 var(--font-display);
+}
+html[data-duo-mode] .app-rail.ar-wide .ar-nav .ar-btn {
+  width: 100%;
+  /* The extra hit area uses the gap above and below the 40 px narrow row. */
+  margin-block: var(--ar-wide-row-margin, -2px);
+}
+html[data-duo-mode] .app-rail.ar-wide .ar-settings {
+  margin-bottom: var(--ar-wide-row-margin, -2px);
+}
+html[data-duo-mode] .app-rail.ar-wide :is(.ar-btn, .ar-settings).active {
+  color: var(--accent-text);
+}
+html[data-duo-mode] .app-rail.ar-wide .ar-word {
+  display: block;
+}
+html[data-duo-mode] .app-rail.ar-wide .ar-key {
+  display: block;
+  margin-left: auto;
+}
+html[data-duo-mode] .app-rail.ar-wide .ar-count {
+  top: var(--ar-wide-count-top, 3px);
+  right: calc(100% - var(--ar-icon-button, 40px) + var(--ar-count-inset, 1px));
+  border-color: var(--panel);
+}
+html[data-duo-mode] #app.panel-pinned:not(.panel-peek) .app-rail.ar-wide .ar-count {
+  position: static;
+  margin-left: auto;
+  border: 0;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  font-size: var(--fs-caption);
+}
+html[data-duo-mode] #app.panel-pinned:not(.panel-peek) .app-rail.ar-wide .ar-sep {
+  width: calc(100% - 2 * var(--ar-inset));
+  margin-inline: var(--ar-inset);
+  background: var(--line);
+}
+html[data-duo-mode] .app-rail .ar-head .vault-btn {
+  padding-inline: var(--sp-1);
+  font-size: var(--fs-ui);
+}
+html[data-duo-mode] .app-rail .vault-btn .mark {
+  display: none;
+}
+html[data-duo-mode] .app-rail .ar-head .demo-pill {
+  flex: none;
+}
+html[data-duo-mode] .app-rail .ar-switch-row .side-switch {
+  display: grid;
+  flex: 1;
+  margin: -2px 0;
+  padding-block: 0;
+}
+html[data-duo-mode] #app .app-rail .side-switch button,
+html[data-duo-mode] .app-rail :is(.grp-filter .chip, .tree-row) {
+  min-height: var(--tap);
+}
+html[data-duo-mode] .app-rail .agent-main {
+  padding-inline-start: calc(var(--ar-face-center, var(--app-rail-w) / 2) - 8px - 17px);
+}
+html[data-duo-mode] .app-rail .agent-main > .crew {
+  width: 34px;
+  height: 34px;
+}
+html[data-duo-mode] .app-rail .agent-row .row-more {
+  width: var(--tap);
+  height: var(--tap);
+}
+html[data-duo-mode] .app-rail .agent-files {
+  margin-left: calc(var(--ar-face-center, var(--app-rail-w) / 2) - 8px);
+}
+html[data-duo-mode] .app-rail .agent-row.nested + .agent-files {
+  margin-left: 18px;
+}
+html[data-duo-mode] .app-rail .agent-tree-children {
+  margin-left: calc(var(--ar-face-center, var(--app-rail-w) / 2) - 8px);
+}
+html[data-duo-mode] .app-rail .agent-tree-children[data-depth="2"] {
+  margin-left: 16px;
+}
+html[data-duo-mode] .app-rail .agent-tree-children[data-depth="3"] {
+  margin-left: 12px;
+}
+html[data-duo-mode] .app-rail .agent-row.nested .agent-main {
+  padding-inline-start: var(--sp-2);
+}
+html[data-duo-mode] .app-rail .agent-row.nested .agent-main > .crew {
+  width: 28px;
+  height: 28px;
+}
+@media (min-width: 820px) and (pointer: fine) {
+  html[data-duo-mode="none"] .app-rail .agent-row {
+    min-height: var(--tap);
+  }
+  html[data-duo-mode="none"] .app-rail .agent-main {
+    min-height: var(--tap);
+    gap: 10px;
+    padding: 5px var(--sp-2);
+    padding-inline-start: calc(var(--ar-face-center, var(--app-rail-w) / 2) - 8px - 14px);
+  }
+  html[data-duo-mode="none"] .app-rail .agent-main > .crew {
+    width: 28px;
+    height: 28px;
+  }
+  html[data-duo-mode="none"] .app-rail .agent-files .tree-row {
+    min-height: 28px;
+    height: 28px;
+    font-size: 13px;
+  }
+  html[data-duo-mode="none"] #app.panel-pinned:not(.panel-peek) .app-rail .tree-scroll {
+    padding-bottom: var(--sp-5);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent 100%);
+  }
+  html[data-duo-mode="none"] #app.panel-pinned:not(.panel-peek) .app-rail.ar-wide .ar-settings::before {
+    content: "";
+    position: absolute;
+    top: -4px;
+    left: 0;
+    right: 0;
+    height: 1px;
+    background: var(--line);
+    pointer-events: none;
+  }
+  html[data-duo-mode="none"] .app-rail .ar-toggle.active {
+    background: transparent;
+    color: var(--muted);
+  }
+  html[data-duo-mode="none"] .app-rail .ar-toggle.active:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  html[data-duo-mode="none"] .app-rail .grp-filter .chip {
+    height: auto;
+    min-height: var(--tap);
+    padding: 0 12px;
+    border-color: transparent;
+    background: var(--surface-2);
+    font-size: var(--fs-caption);
+  }
+  html[data-duo-mode="none"] .app-rail .grp-filter .chip[aria-pressed="true"] {
+    background: var(--accent);
+    color: var(--accent-contrast);
+  }
+  html[data-duo-mode="none"] .app-rail .agent-row.nested .agent-main {
+    padding-inline-end: 2px;
+  }
+  html[data-duo-mode="none"] .app-rail .agent-row.nested .agent-main > .crew {
+    width: 26px;
+    height: 26px;
+  }
+  html[data-duo-mode="none"] .app-rail .agent-row.has-children .agent-tree-toggle {
+    min-width: 26px;
+    padding: 0;
+  }
+  html[data-duo-mode="none"] .app-rail .agent-row.has-children .row-more {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+/* On Duo, keep the small list controls touch-sized even with a mouse connected. */
+.app-rail.ar-duo {
+  --ar-list-target: var(--tap);
+  --ar-section-block: 0;
+  --ar-section-action-display: flex;
+}
+.app-rail.ar-duo .tree-scroll .crew {
+  pointer-events: none;
+}
+.app-rail.ar-duo .tree-scroll {
+  padding: 0 var(--sp-4) var(--sp-4) 8px;
+}
+@media (pointer: coarse) {
+  html[data-duo-mode="none"] .app-rail {
+    --ar-list-target: var(--tap);
+    --ar-section-block: 0;
+    --ar-section-action-display: flex;
+  }
+}
+html[data-duo-mode] .app-rail .section-head {
+  padding-block: var(--ar-section-block, var(--sp-4) var(--sp-1));
+}
+html[data-duo-mode] .app-rail .section-head > :is(button, a) {
+  display: var(--ar-section-action-display, revert);
+  align-items: center;
+  min-width: var(--ar-list-target, 0px);
+  min-height: var(--ar-list-target, 0px);
+}
+html[data-duo-mode] .app-rail .section-head > button {
+  justify-content: center;
+}
+html[data-duo-mode] .app-rail .tree-item > .row-more {
+  width: var(--ar-list-target, 24px);
+  height: var(--ar-list-target, 24px);
+}
+html[data-duo-mode] .app-rail .archived-agents summary {
+  min-height: var(--ar-list-target, 0px);
+}
+html[data-duo-mode] .app-rail .recently-deleted-row {
+  min-height: var(--ar-list-target, 36px);
+}
+
+html[data-duo-mode] .app-rail .ar-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--ar-icon-button, 40px);
+  height: var(--ar-icon-button, 40px);
+  border-radius: var(--r-control);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+html[data-duo-mode] .app-rail .ar-mark:hover {
+  filter: brightness(1.08);
+}
+
+html[data-duo-mode] .app-rail .ar-nav {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--ar-nav-gap, var(--sp-1));
+  margin-inline: var(--ar-inset);
+}
+
+html[data-duo-mode] .app-rail .ar-btn,
+html[data-duo-mode] .app-rail .ar-toggle,
+html[data-duo-mode] .app-rail .ar-settings {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--ar-icon-button, 40px);
+  height: var(--ar-icon-button, 40px);
+  border-radius: var(--r-control);
+  color: var(--muted);
+}
+html[data-duo-mode] .app-rail .ar-btn:hover,
+html[data-duo-mode] .app-rail .ar-toggle:hover,
+html[data-duo-mode] .app-rail .ar-settings:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+html[data-duo-mode] .app-rail .ar-btn.active,
+html[data-duo-mode] .app-rail .ar-btn[aria-current="page"],
+html[data-duo-mode] .app-rail .ar-toggle.active,
+html[data-duo-mode] .app-rail .ar-settings.active,
+html[data-duo-mode] .app-rail .ar-settings[aria-current="page"] {
+  background: var(--active);
+  color: var(--accent-text);
+}
+
+html[data-duo-mode] #app:not(.panel-pinned) .app-rail .ar-btn:has(.ar-count:not(.hidden)) > svg {
+  transform: translate(-2px, 2px);
+}
+html[data-duo-mode] .app-rail .ar-count {
+  position: absolute;
+  top: var(--ar-count-inset, 1px);
+  right: var(--ar-count-inset, 1px);
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  border: 2px solid var(--bg);
+  display: inline-grid;
+  place-items: center;
+  background: var(--line-strong);
+  color: var(--text);
+  font: 700 var(--fs-caption) / 1 var(--font-display);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+html[data-duo-mode] .app-rail .ar-count.strong {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+html[data-duo-mode] .app-rail .ar-btn.active .ar-count,
+html[data-duo-mode] .app-rail .ar-btn[aria-current="page"] .ar-count {
+  border-color: var(--active);
+}
+
+html[data-duo-mode] .app-rail .ar-sep {
+  flex: none;
+  width: 24px;
+  height: 1px;
+  margin: 2px 0;
+  margin-inline-start: calc(var(--ar-face-center, var(--app-rail-w) / 2) - 12px);
+  background: var(--line-strong);
+}
+
+html[data-duo-mode] .app-rail .ar-crew {
+  flex: 0 1 auto;
+  min-height: 0;
+  width: var(--ar-crew-w, var(--app-rail-w));
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+html[data-duo-mode] .app-rail .ar-face {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--tap);
+  height: var(--tap);
+  border-radius: var(--r-control);
+}
+html[data-duo-mode] .app-rail .ar-face > .crew {
+  pointer-events: none;
+}
+html[data-duo-mode] .app-rail .ar-face:hover {
+  background: var(--hover);
+}
+html[data-duo-mode] .app-rail .ar-face.active,
+html[data-duo-mode] .app-rail .ar-face[aria-current="true"] {
+  background: var(--active);
+  box-shadow: inset 0 0 0 1.5px rgba(36, 82, 184, 0.28);
+}
+html[data-duo-mode]:not([data-duo-mode="none"]) .app-rail .ar-btn.active,
+html[data-duo-mode]:not([data-duo-mode="none"]) .app-rail .ar-btn[aria-current="page"] {
+  box-shadow: inset 0 0 0 1.5px rgba(36, 82, 184, 0.28);
+}
+html[data-theme="night"][data-duo-mode] .app-rail .ar-face.active,
+html[data-theme="night"][data-duo-mode] .app-rail .ar-face[aria-current="true"] {
+  background: #2C3D5E;
+  box-shadow: inset 0 0 0 1.5px rgba(124, 179, 255, 0.45);
+}
+
+html[data-duo-mode] .app-rail .ar-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--bg);
+  box-sizing: content-box;
+  pointer-events: none;
+}
+html[data-duo-mode] .app-rail .ar-face.active .ar-dot,
+html[data-duo-mode] .app-rail .ar-face[aria-current="true"] .ar-dot {
+  border-color: var(--active);
+}
+html[data-duo-mode] .app-rail .ar-dot.needs {
+  background: var(--attention-dot);
+}
+html[data-duo-mode] .app-rail .ar-dot.working {
+  background: var(--working-dot);
+}
+html[data-duo-mode] .app-rail .ar-dot.replied {
+  background: var(--info-dot);
+}
+
+html[data-duo-mode] .app-rail :is(.ar-more, .ar-settings) {
+  margin-inline-start: var(--ar-inset);
+}
+html[data-duo-mode] .app-rail .ar-more {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--ar-icon-button, 40px);
+  height: var(--ar-icon-button, 40px);
+  border-radius: var(--r-control);
+  color: var(--muted);
+  font: 700 var(--fs-caption) / 1 var(--font-display);
+}
+html[data-duo-mode] .app-rail .ar-more:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+html[data-duo-mode] .app-rail .ar-settings {
+  margin-top: auto;
+}
+
+
+@media (min-width: 820px) {
+  html[data-duo-mode="none"] #app.app > .app-rail {
+    position: relative;
+    z-index: 76;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    width: var(--app-rail-w);
+    min-height: 0;
+    padding: var(--sp-2) 0;
+    background: var(--bg);
+    overflow: hidden;
+    --ar-inset: calc((var(--app-rail-w) - 40px) / 2);
+    border-radius: 0;
+    box-shadow: none;
+  }
+  html[data-duo-mode="none"] .app-rail :is(.ar-mark, .ar-toggle, .ar-more),
+  html[data-duo-mode="none"] .app-rail .ar-head :is(.vault-btn, .demo-pill) {
+    position: relative;
+  }
+  /* Extend the hit boxes without changing the painted controls or using the head's horizontal gaps. */
+  html[data-duo-mode="none"] .app-rail :is(.ar-toggle, .ar-more)::after,
+  html[data-duo-mode="none"] .app-rail:not(.ar-wide) :is(.ar-btn, .ar-settings)::after,
+  html[data-duo-mode="none"] .app-rail .ar-head :is(.ar-mark, .vault-btn, .demo-pill)::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, var(--tap));
+    height: var(--tap);
+    translate: -50% -50%;
+  }
+  html[data-duo-mode="none"] .app-rail .tree-pin-btn {
+    width: var(--tap);
+    height: var(--tap);
+    margin-block: -2px;
+    border-radius: var(--r-control);
+    background: transparent;
+    color: var(--muted);
+  }
+  html[data-duo-mode="none"] .app-rail .tree-pin-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  @media (pointer: coarse) {
+    html[data-duo-mode="none"] .app-rail .tree-scroll .crew {
+      pointer-events: none;
+    }
+    /* Keep the trailing targets clear of the overlay scrollbar. */
+    html[data-duo-mode="none"] .app-rail .tree-scroll {
+      padding-inline-end: var(--sp-4);
+    }
+  }
+
+  @media (max-height: 440px) {
+    html[data-duo-mode="none"] #app.app > .app-rail {
+      padding: 0;
+      gap: 2px;
+    }
+    html[data-duo-mode="none"] .app-rail .ar-sep {
+      margin-block: 1px;
+    }
+  }
+
+  /* Companion dock (C2.2, MOTION.md: companion.dock) */
+  html[data-duo-mode="none"] #app.app > .page-pane > .companion-dock {
+    position: absolute;
+    left: 50%;
+    bottom: var(--sp-4);
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: min(560px, calc(100% - 2 * var(--sp-5)));
+    height: 52px;
+    padding: 0 var(--sp-2) 0 var(--sp-3);
+    border-radius: var(--r-pill);
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow-pop);
+    text-align: left;
+    transform: translateX(-50%);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 150ms var(--ease), visibility 0s linear 150ms, border-color 150ms var(--ease);
+  }
+  html[data-duo-mode="none"] #app.app.has-dock > .page-pane > .companion-dock {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition: opacity 150ms var(--ease), visibility 0s linear 0s, border-color 150ms var(--ease);
+  }
+  html[data-duo-mode="none"] #app.app.has-dock > .page-pane > .companion-dock:hover {
+    border-color: var(--field-line);
+  }
+  html[data-duo-mode="none"] .companion-dock .crew {
+    flex: none;
+  }
+  html[data-duo-mode="none"] .companion-dock .dock-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+  html[data-duo-mode="none"] .companion-dock .dock-dot.needs {
+    background: var(--attention-dot);
+  }
+  html[data-duo-mode="none"] .companion-dock .dock-dot.working {
+    background: var(--working-dot);
+  }
+  html[data-duo-mode="none"] .companion-dock .dock-dot.replied {
+    background: var(--info-dot);
+  }
+  html[data-duo-mode="none"] .companion-dock .dock-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted);
+    font: 400 var(--fs-ui) / 1.3 var(--font-ui);
+  }
+  html[data-duo-mode="none"] .companion-dock.has-status .dock-text {
+    color: var(--text);
+    font-weight: 500;
+  }
+  html[data-duo-mode="none"] .companion-dock .dock-send {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-contrast);
+  }
+
+  /* Keep ordinary-mode menus, scrims and toasts above the sidebar and dock. */
+  html[data-duo-mode="none"] #app.app.panel-peek > .app-rail {
+    z-index: 80;
+  }
+  html[data-duo-mode="none"] #app.app.panel-peek::after {
+    z-index: 79;
+  }
+  html[data-duo-mode="none"] :is(.menu, .request-card, .model-pop, .popover) {
+    z-index: 81;
+  }
+  html[data-duo-mode="none"] .scrim {
+    z-index: 82;
+  }
+  html[data-duo-mode="none"] :is(.palette, .modal) {
+    z-index: 83;
+  }
+  html[data-duo-mode="none"] .toasts {
+    bottom: calc(var(--gutter) + var(--sp-4) + 52px + var(--sp-3));
+  }
+}
+
+@keyframes sidebar-list-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}

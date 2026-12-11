@@ -1,0 +1,80 @@
+/* Crew characters (LOOK L2.3): one grey picture blended over --crew-color and masked by itself. */
+
+.crew {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: var(--crew-size);
+  height: var(--crew-size);
+  isolation: isolate;
+}
+
+.crew-fig {
+  position: absolute;
+  inset: -33.334%;
+  pointer-events: none;
+  background: var(--crew-img) center / contain no-repeat, var(--crew-color);
+  background-blend-mode: hard-light;
+  -webkit-mask-image: var(--crew-mask, var(--crew-img));
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-image: var(--crew-mask, var(--crew-img));
+  mask-position: center;
+  mask-size: contain;
+  mask-repeat: no-repeat;
+}
+
+.crew.cube.needs { --crew-img: url("/web/crew/cube-needs.png"); }
+.crew.cube.working { --crew-img: url("/web/crew/cube-working.png"); }
+.crew.cube.replied { --crew-img: url("/web/crew/cube-replied.png"); }
+.crew.cube.quiet { --crew-img: url("/web/crew/cube-quiet.png"); }
+
+.crew.ball.needs { --crew-img: url("/web/crew/ball-needs.png"); }
+.crew.ball.working { --crew-img: url("/web/crew/ball-working.png"); }
+.crew.ball.replied { --crew-img: url("/web/crew/ball-replied.png"); }
+.crew.ball.quiet { --crew-img: url("/web/crew/ball-quiet.png"); }
+
+.crew.arch.needs { --crew-img: url("/web/crew/arch-needs.png"); }
+.crew.arch.working { --crew-img: url("/web/crew/arch-working.png"); }
+.crew.arch.replied { --crew-img: url("/web/crew/arch-replied.png"); }
+.crew.arch.quiet { --crew-img: url("/web/crew/arch-quiet.png"); }
+
+.crew.pebble.needs { --crew-img: url("/web/crew/pebble-needs.png"); }
+.crew.pebble.working { --crew-img: url("/web/crew/pebble-working.png"); }
+.crew.pebble.replied { --crew-img: url("/web/crew/pebble-replied.png"); }
+.crew.pebble.quiet { --crew-img: url("/web/crew/pebble-quiet.png"); }
+
+.crew.paused .crew-fig { opacity: 0.55; }
+
+.crew.grounded::before {
+  content: "";
+  position: absolute;
+  left: 6%;
+  right: 6%;
+  bottom: -9%;
+  height: 14%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--crew-shadow), transparent);
+}
+
+.crew-prop {
+  position: absolute;
+  background: center / contain no-repeat;
+}
+
+.crew.working .crew-prop {
+  right: -14%;
+  bottom: -4%;
+  width: 38%;
+  height: 38%;
+  background-image: var(--crew-prop-img, url("/web/crew/pencil.png"));
+}
+
+.crew.replied .crew-prop {
+  right: -16%;
+  top: -10%;
+  width: 38%;
+  height: 38%;
+  background-image: var(--crew-prop-img, url("/web/crew/speech.png"));
+}

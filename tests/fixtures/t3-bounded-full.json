@@ -1,0 +1,299 @@
+{
+  "projection": {
+    "thread": {
+      "id": "th-full-001",
+      "projectId": "proj-vault-001",
+      "title": "Budget review and tests",
+      "createdAt": "2026-11-06T10:00:00.000Z",
+      "updatedAt": "2026-11-06T10:02:30.000Z",
+      "modelSelection": {
+        "instanceId": "claudeAgent",
+        "model": "claude-sonnet-5-5",
+        "options": [{ "id": "effort", "value": "medium" }]
+      }
+    },
+    "runs": [
+      {
+        "id": "run:thread:th-full-001:ordinal:1",
+        "ordinal": 1,
+        "providerInstanceId": "claudeAgent",
+        "modelSelection": {
+          "instanceId": "claudeAgent",
+          "model": "claude-sonnet-5-5"
+        },
+        "status": "completed",
+        "requestedAt": "2026-11-06T10:00:00.000Z",
+        "startedAt": "2026-11-06T10:00:00.500Z",
+        "workStartedAt": "2026-11-06T10:00:01.000Z",
+        "completedAt": "2026-11-06T10:00:49.000Z"
+      },
+      {
+        "id": "run:thread:th-full-001:ordinal:2",
+        "ordinal": 2,
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-6-astra"
+        },
+        "status": "failed",
+        "requestedAt": "2026-11-06T10:01:00.000Z",
+        "startedAt": "2026-11-06T10:01:01.000Z",
+        "completedAt": "2026-11-06T10:01:13.000Z",
+        "failure": {
+          "class": "rate_limit",
+          "message": "Authorization: Bearer tok_err_secret_99 rejected by upstream",
+          "code": "429"
+        }
+      },
+      {
+        "id": "run:thread:th-full-001:ordinal:3",
+        "ordinal": 3,
+        "providerInstanceId": "claudeAgent",
+        "status": "running",
+        "requestedAt": "2026-11-06T10:02:00.000Z",
+        "startedAt": "2026-11-06T10:02:01.000Z",
+        "completedAt": null
+      }
+    ],
+    "providerTurns": [
+      {
+        "id": "turn-1a",
+        "runId": "run:thread:th-full-001:ordinal:1",
+        "providerInstanceId": "claudeAgent",
+        "model": "claude-sonnet-5-5",
+        "status": "completed",
+        "startedAt": "2026-11-06T10:00:01.000Z",
+        "completedAt": "2026-11-06T10:00:25.000Z",
+        "turnTokenUsage": {
+          "usageStatus": "complete",
+          "inputTokens": 12000,
+          "outputTokens": 1200,
+          "cachedInputTokens": 8000,
+          "cacheCreationTokens": 1500,
+          "reasoningTokens": 400,
+          "models": ["claude-sonnet-5-5"]
+        }
+      },
+      {
+        "id": "turn-1b",
+        "runId": "run:thread:th-full-001:ordinal:1",
+        "providerInstanceId": "claudeAgent",
+        "model": "claude-sonnet-5-5",
+        "status": "completed",
+        "startedAt": "2026-11-06T10:00:26.000Z",
+        "completedAt": "2026-11-06T10:00:49.000Z",
+        "turnTokenUsage": {
+          "usageStatus": "complete",
+          "inputTokens": 5000,
+          "outputTokens": 800,
+          "cachedInputTokens": 2500,
+          "cacheCreationTokens": 0,
+          "reasoningTokens": 200,
+          "models": ["claude-sonnet-5-5"]
+        }
+      },
+      {
+        "id": "turn-2a",
+        "runId": "run:thread:th-full-001:ordinal:2",
+        "providerInstanceId": "codex",
+        "model": "gpt-6-astra",
+        "status": "failed",
+        "startedAt": "2026-11-06T10:01:01.000Z",
+        "completedAt": "2026-11-06T10:01:13.000Z",
+        "turnTokenUsage": {
+          "usageStatus": "unavailable",
+          "inputTokens": 0,
+          "outputTokens": 0
+        }
+      }
+    ],
+    "turnItems": [
+      {
+        "id": "item-user-1",
+        "runId": "run:thread:th-full-001:ordinal:1",
+        "kind": "user_message",
+        "text": "PRIVATE_USER_MESSAGE_BODY",
+        "startedAt": "2026-11-06T10:00:00.000Z",
+        "completedAt": "2026-11-06T10:00:00.100Z"
+      },
+      {
+        "id": "item-reason-1",
+        "runId": "run:thread:th-full-001:ordinal:1",
+        "kind": "reasoning",
+        "text": "PRIVATE_CHAIN_OF_THOUGHT_REASONING",
+        "startedAt": "2026-11-06T10:00:01.000Z",
+        "completedAt": "2026-11-06T10:00:03.000Z"
+      },
+      {
+        "id": "item-plan-1",
+        "runId": "run:thread:th-full-001:ordinal:1",
+        "kind": "plan",
+        "text": "PRIVATE_PLAN_TEXT"
+      },
+      {
+        "id": "item-checkpoint-1",
+        "runId": "run:thread:th-full-001:ordinal:1",
+        "kind": "checkpoint"
+      },
+      {
+        "id": "item-compaction-1",
+        "runId": "run:thread:th-full-001:ordinal:1",
+        "kind": "compaction"
+      },
+      {
+        "id": "item-notice-1",
+        "runId": "run:thread:th-full-001:ordinal:1",
+        "kind": "system_notice",
+        "message": "PRIVATE_SYSTEM_NOTICE"
+      },
+      {
+        "id": "item-read-in",
+        "turnId": "turn-1a",
+        "kind": "dynamic_tool",
+        "toolName": "Read",
+        "input": { "file_path": "/vault/Areas/Finances/Income summary.pdf" },
+        "output": "SENSITIVE_TOOL_OUTPUT_PDF_TEXT",
+        "status": "completed",
+        "startedAt": "2026-11-06T10:00:03.000Z",
+        "completedAt": "2026-11-06T10:00:06.000Z"
+      },
+      {
+        "id": "item-read-out",
+        "turnId": "turn-1a",
+        "kind": "dynamic_tool",
+        "toolName": "Read",
+        "input": { "file_path": "/etc/private/secrets.conf" },
+        "output": "SENSITIVE_OUTSIDE_FILE_CONTENTS",
+        "status": "completed",
+        "startedAt": "2026-11-06T10:00:06.000Z",
+        "completedAt": "2026-11-06T10:00:08.000Z"
+      },
+      {
+        "id": "item-edit-1",
+        "turnId": "turn-1a",
+        "kind": "file_change",
+        "fileName": "/vault/Areas/Finances/Budget 2026.md",
+        "additions": 12,
+        "deletions": 3,
+        "diff": "--- a/Budget 2026.md\n+++ b/Budget 2026.md\n+SECRET_FILE_DIFF_CONTENT",
+        "changes": [
+          { "fileName": "/vault/Areas/Finances/Budget 2026.md", "additions": 12, "deletions": 3, "patch": "SECRET_PATCH_TEXT" }
+        ],
+        "status": "completed",
+        "startedAt": "2026-11-06T10:00:09.000Z",
+        "completedAt": "2026-11-06T10:00:15.000Z"
+      },
+      {
+        "id": "item-cmd-1",
+        "turnId": "turn-1a",
+        "kind": "command_execution",
+        "input": "API_KEY=sk_live_9999 curl -H 'Authorization: Bearer eyJsecretToken' --password \"my secret pass\" --auth-token tok_abc https://api.example.com/v1/export?client_secret=s3cr3t&format=json --extra-long-flag-to-push-command-well-past-one-hundred-twenty-characters-total",
+        "output": "SENSITIVE_COMMAND_STDOUT_LINES",
+        "exitCode": 0,
+        "status": "completed",
+        "startedAt": "2026-11-06T10:00:16.000Z",
+        "completedAt": "2026-11-06T10:00:22.000Z"
+      },
+      {
+        "id": "item-fsearch-1",
+        "turnId": "turn-1b",
+        "kind": "file_search",
+        "pattern": "Q1 tax",
+        "results": ["SECRET_FILE_SEARCH_RESULT_SNIPPET"],
+        "status": "completed",
+        "startedAt": "2026-11-06T10:00:26.000Z",
+        "completedAt": "2026-11-06T10:00:28.000Z"
+      },
+      {
+        "id": "item-wsearch-1",
+        "turnId": "turn-1b",
+        "kind": "web_search",
+        "query": "2026 filing deadline",
+        "status": "completed",
+        "startedAt": "2026-11-06T10:00:29.000Z",
+        "completedAt": "2026-11-06T10:00:33.000Z"
+      },
+      {
+        "id": "item-approval-1",
+        "turnId": "turn-1b",
+        "kind": "approval_request",
+        "question": "Allow running npm test?",
+        "status": "approved",
+        "startedAt": "2026-11-06T10:00:34.000Z",
+        "completedAt": "2026-11-06T10:00:38.000Z"
+      },
+      {
+        "id": "item-input-1",
+        "turnId": "turn-1b",
+        "kind": "user_input_request",
+        "question": "Keep the Wednesday date?",
+        "status": "completed",
+        "startedAt": "2026-11-06T10:00:39.000Z",
+        "completedAt": "2026-11-06T10:00:42.000Z"
+      },
+      {
+        "id": "item-subagent-1",
+        "turnId": "turn-1b",
+        "kind": "subagent",
+        "role": "Budget checker",
+        "status": "completed",
+        "startedAt": "2026-11-06T10:00:43.000Z",
+        "completedAt": "2026-11-06T10:00:47.000Z"
+      },
+      {
+        "id": "item-unknown-1",
+        "turnId": "turn-1b",
+        "kind": "future_widget",
+        "summary": "SHOULD_NOT_BE_STORED_FOR_UNKNOWN_KIND",
+        "status": "completed",
+        "startedAt": "2026-11-06T10:00:47.000Z",
+        "completedAt": "2026-11-06T10:00:48.000Z"
+      },
+      {
+        "id": "item-assistant-1",
+        "turnId": "turn-1b",
+        "kind": "assistant_message",
+        "text": "PRIVATE_ASSISTANT_MESSAGE_TEXT"
+      },
+      {
+        "id": "item-err-2",
+        "runId": "run:thread:th-full-001:ordinal:2",
+        "kind": "error",
+        "status": "failed",
+        "failure": {
+          "class": "rate_limit",
+          "message": "Authorization: Bearer tok_err_secret_99 rejected by upstream",
+          "code": "429"
+        },
+        "startedAt": "2026-11-06T10:01:12.000Z",
+        "completedAt": "2026-11-06T10:01:13.000Z"
+      }
+    ],
+    "runtimeRequests": [
+      {
+        "id": "item-approval-1",
+        "runId": "run:thread:th-full-001:ordinal:1",
+        "kind": "approval",
+        "question": "Allow running npm test?"
+      }
+    ],
+    "messages": [
+      {
+        "id": "msg-u-1",
+        "role": "user",
+        "text": "Review Budget 2026.md",
+        "streaming": false,
+        "createdAt": "2026-11-06T10:00:00.000Z",
+        "runId": "run:thread:th-full-001:ordinal:1"
+      },
+      {
+        "id": "msg-a-1",
+        "role": "assistant",
+        "text": "Updated Budget 2026.md and checked the filing date.",
+        "streaming": false,
+        "createdAt": "2026-11-06T10:00:49.000Z",
+        "runId": "run:thread:th-full-001:ordinal:1"
+      }
+    ]
+  }
+}

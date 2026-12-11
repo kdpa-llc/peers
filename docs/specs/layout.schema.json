@@ -38,9 +38,13 @@
       "$ref": "#/$defs/paths",
       "description": "Generated content agents must not edit."
     },
+    "sources": {
+      "$ref": "#/$defs/paths",
+      "description": "Sources (transcripts, mail, files) that agents read and cite, and never change."
+    },
     "hidden": {
       "$ref": "#/$defs/paths",
-      "description": "Kept out of the tree; still searchable and readable by agents."
+      "description": "Kept out of the tree and default search; still searchable on demand (hidden=1) and readable by agents."
     },
     "rules": {
       "$ref": "#/$defs/paths",

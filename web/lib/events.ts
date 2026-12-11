@@ -3,52 +3,143 @@
  * with the missed events or `resync` (TECHNICAL.md §11). Returning to the foreground also
  * resyncs, because a phone may have slept through anything.
  */
+import { api } from "./api.ts";
 
 export type LiveHandlers = {
   onEvent(type: string, data: any): void;
   onResync(): void;
   onStatus(status: "live" | "connecting" | "offline"): void;
+  onAuthLost?(): void;
 };
 
 const TYPES = [
   "file.changed", "tree.changed", "thread.updated", "bots.changed", "annotation.updated",
-  "seen.changed", "today.changed", "state.changed",
+  "seen.changed", "today.changed", "state.changed", "users.changed", "bot.activity", "bot.stream",
 ];
 
 export function connect(h: LiveHandlers): () => void {
   let source: EventSource | undefined;
+  let timer: number | undefined;
+  let authProbe: Promise<boolean> | undefined;
   let closed = false;
   let failures = 0;
+  let lastEventId = "";
+  let connectedOnce = false;
+
+  const clearReconnect = (): void => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+
+  const cleanup = (): void => {
+    closed = true;
+    clearReconnect();
+    source?.close();
+    source = undefined;
+    document.removeEventListener("visibilitychange", onVisible);
+    window.removeEventListener("online", onOnline);
+  };
+
+  const checkAuth = (): Promise<boolean> => {
+    if (closed) return Promise.resolve(false);
+    if (authProbe) return authProbe;
+    authProbe = api.get("/api/state").then(
+      () => true,
+      (err) => {
+        if ((err as { status?: number })?.status === 401) {
+          cleanup();
+          h.onAuthLost?.();
+          return false;
+        }
+        return true;
+      },
+    ).finally(() => { authProbe = undefined; });
+    return authProbe;
+  };
+
+  const scheduleReconnect = (): void => {
+    if (closed || timer !== undefined) return;
+    timer = window.setTimeout(() => {
+      timer = undefined;
+      open();
+    }, Math.min(15000, 1000 * Math.max(1, failures)));
+  };
+
+  const rememberId = (e: Event): void => {
+    const id = (e as MessageEvent).lastEventId;
+    if (typeof id === "string" && id) lastEventId = id;
+  };
+
   const open = (): void => {
     if (closed) return;
+    clearReconnect();
     h.onStatus("connecting");
-    source = new EventSource("/api/events");
-    source.addEventListener("hello", () => { failures = 0; h.onStatus("live"); });
-    source.addEventListener("resync", () => h.onResync());
+    const since = lastEventId;
+    const url = since ? `/api/events?since=${encodeURIComponent(since)}` : "/api/events";
+    const es = new EventSource(url);
+    source = es;
+    let resyncedOnThisOpen = false;
+    es.addEventListener("hello", (e) => {
+      if (closed || source !== es) return;
+      rememberId(e);
+      const wasReconnect = connectedOnce;
+      connectedOnce = true;
+      failures = 0;
+      h.onStatus("live");
+      // If we reopened without a Last-Event-ID / since token, pull fresh state once.
+      if (wasReconnect && !since && !resyncedOnThisOpen) {
+        resyncedOnThisOpen = true;
+        h.onResync();
+      }
+    });
+    es.addEventListener("resync", (e) => {
+      if (closed || source !== es) return;
+      rememberId(e);
+      resyncedOnThisOpen = true;
+      h.onResync();
+    });
     for (const t of TYPES) {
-      source.addEventListener(t, (e) => {
+      es.addEventListener(t, (e) => {
+        if (closed || source !== es) return;
+        rememberId(e);
         let data: any = {};
         try { data = JSON.parse((e as MessageEvent).data); } catch { /* ignore */ }
         h.onEvent(t, data);
       });
     }
-    source.onerror = () => {
+    es.onerror = () => {
+      if (closed || source !== es) return;
       failures++;
-      h.onStatus(failures > 2 ? "offline" : "connecting");
-      if (source?.readyState === EventSource.CLOSED) {
+      const wasClosed = es.readyState === EventSource.CLOSED;
+      if (wasClosed) {
+        es.close();
         source = undefined;
-        setTimeout(open, Math.min(15000, 1000 * failures));
       }
+      h.onStatus(failures > 2 ? "offline" : "connecting");
+      void checkAuth().then((authorized) => {
+        if (!authorized || closed) return;
+        if (wasClosed && !source) scheduleReconnect();
+      });
     };
   };
-  open();
+
+  const wakeAndResync = (): void => {
+    if (closed) return;
+    if (!source) {
+      failures = 0;
+      open();
+    }
+    h.onResync();
+  };
+
   const onVisible = (): void => {
-    if (document.visibilityState === "visible") h.onResync();
+    if (!closed && document.visibilityState === "visible") wakeAndResync();
+  };
+  const onOnline = (): void => {
+    if (!closed) wakeAndResync();
   };
   document.addEventListener("visibilitychange", onVisible);
-  return () => {
-    closed = true;
-    source?.close();
-    document.removeEventListener("visibilitychange", onVisible);
-  };
+  window.addEventListener("online", onOnline);
+  open();
+  return cleanup;
 }

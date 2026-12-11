@@ -8,17 +8,36 @@
  * frame never holds the session, and its CSP keeps it inside its token's path and the
  * origins the owner allowed (CONTRACT_TESTS #6–#8).
  */
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { dirname as pathDirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import { matches, within } from "./layout.ts";
 import { parseMarkdown, plainText, type MdBlock } from "./markdown.ts";
+import { compileOpenUiSpaceHtml, isOpenUiPath } from "./openui.ts";
 import { isOrgPath, parseOrg } from "./org.ts";
 import { basename, checkRead, dirname, extname, PolicyError, visibleName } from "./paths.ts";
 
+const HERE = pathDirname(fileURLToPath(import.meta.url));
+/** The space kit files (`web/kit`), resolved from src/vault/ or dist/vault/. */
+export const KIT_ROOT = join(resolve(HERE, "..", ".."), "web", "kit");
+const STYLES_ROOT = join(resolve(HERE, "..", ".."), "web", "styles");
+let kitCssCache: string | undefined;
+function kitCss(): string {
+  return (kitCssCache ??= readFileSync(join(KIT_ROOT, "kit.css"), "utf8"));
+}
+let openuiCssCache: string | undefined;
+function openuiCss(): string {
+  return (openuiCssCache ??= readFileSync(join(STYLES_ROOT, "openui.css"), "utf8"));
+}
+let kitJsCache: string | undefined;
+function kitJs(): string {
+  return (kitJsCache ??= readFileSync(join(KIT_ROOT, "kit.js"), "utf8"));
+}
+
 export const MANIFEST = "peers.app.json";
-export const APP_PAGE = /\.html?$/i;
+export const APP_PAGE = /\.(html?|openui)$/i;
 /** Tokens live this long without being reopened. */
 export const APP_TOKEN_HOURS = 12;
 const MAX_SESSIONS = 500;
@@ -34,6 +53,8 @@ export type AppManifest = {
   network?: string[];
   /** Server code Peers runs in a sandbox once the owner allows it (ADR 0007). */
   server?: string;
+  /** Whether this app folder is its agent's space (SPACES.md P1). */
+  space?: boolean;
 };
 
 /** An app as the server resolves it from a vault path. */
@@ -51,6 +72,8 @@ export type AppInfo = {
   network: string[];
   /** Its server file, relative to `root`, when it has one. */
   server?: string;
+  /** Whether this app is its agent's space. */
+  space: boolean;
 };
 
 export class AppError extends Error {
@@ -69,7 +92,7 @@ const ORIGIN = /^https:\/\/(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0
 export function validateManifest(raw: unknown): AppManifest {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new AppError("peers.app.json must be a JSON object");
   const m = raw as Record<string, unknown>;
-  const known = new Set(["name", "description", "entry", "reads", "network", "server"]);
+  const known = new Set(["name", "description", "entry", "reads", "network", "server", "space"]);
   for (const k of Object.keys(m)) if (!known.has(k)) throw new AppError(`peers.app.json has an unknown field "${k}"`);
   const out: AppManifest = {};
   if (m.name !== undefined) {
@@ -84,7 +107,7 @@ export function validateManifest(raw: unknown): AppManifest {
     const e = m.entry;
     if (typeof e !== "string" || !e || e.length > 200 || e.startsWith("/") || e.includes("\\") ||
       /(^|\/)\./.test(e) || /[\u0000-\u001f]/.test(e) || !APP_PAGE.test(e)) {
-      throw new AppError("entry must be an .html page inside the app folder");
+      throw new AppError("entry must be an .html or .openui page inside the app folder");
     }
     out.entry = e;
   }
@@ -112,15 +135,61 @@ export function validateManifest(raw: unknown): AppManifest {
       return o;
     });
   }
+  if (m.space !== undefined) {
+    if (typeof m.space !== "boolean") throw new AppError("space must be true or false");
+    out.space = m.space;
+  }
   return out;
 }
 
-function readManifest(root: string, folder: string): AppManifest {
+const MAX_MANIFEST_BYTES = 64 * 1024;
+
+function isNotFoundFileError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR" || code === "ELOOP" || code === "ENOTREG" || code === "ENXIO";
+}
+
+/**
+ * Read a regular file up to `maxBytes` without following symlinks or blocking on FIFOs.
+ * Throws `AppError` when the file exceeds `maxBytes`, and an errno-coded Error for missing,
+ * symlinked, or non-regular paths.
+ */
+export function readRegularFile(abs: string, maxBytes: number): Buffer {
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0);
+  const fd = openSync(abs, flags);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      const err = new Error("not a regular file") as NodeJS.ErrnoException;
+      err.code = "ENOTREG";
+      throw err;
+    }
+    if (st.size > maxBytes) throw new AppError("file is too large for an app to read");
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkSize = Math.min(64 * 1024, Math.max(1, Math.min(maxBytes + 1, st.size + 1)));
+    const buf = Buffer.allocUnsafe(chunkSize);
+    while (true) {
+      const want = Math.min(buf.length, maxBytes + 1 - total);
+      const n = readSync(fd, buf, 0, want, null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) throw new AppError("file is too large for an app to read");
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return total === 0 ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function readManifest(root: string, folder: string): AppManifest {
   const file = join(root, folder, MANIFEST);
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(file, "utf8"));
+    raw = JSON.parse(readRegularFile(file, MAX_MANIFEST_BYTES).toString("utf8"));
   } catch (err) {
+    if (err instanceof AppError) throw err;
     throw new AppError(`peers.app.json is not valid JSON: ${(err as Error).message}`);
   }
   return validateManifest(raw);
@@ -131,16 +200,25 @@ function isDir(abs: string): boolean {
 }
 
 /** The nearest folder at or above `folder` (never the vault root) with a peers.app.json. */
-function appFolderOf(root: string, folder: string): string | undefined {
+export function appFolderOf(root: string, folder: string): string | undefined {
   for (let f = folder; f; f = dirname(f)) {
     if (existsSync(join(root, f, MANIFEST))) return f;
   }
   return undefined;
 }
 
+function defaultEntry(root: string, folder: string, explicit?: string): string {
+  if (explicit) return explicit;
+  const dir = folder ? join(root, folder) : root;
+  if (!existsSync(join(dir, "index.html")) && existsSync(join(dir, "index.openui"))) {
+    return "index.openui";
+  }
+  return "index.html";
+}
+
 /**
  * Which app a vault path opens: a folder app (a folder with peers.app.json, or a page inside
- * one), or a single .html page. Undefined for anything else.
+ * one), or a single .html / .openui page. Undefined for anything else.
  */
 export function findApp(root: string, input: string): AppInfo | undefined {
   const path = checkRead(root, input);
@@ -149,7 +227,7 @@ export function findApp(root: string, input: string): AppInfo | undefined {
   const appFolder = appFolderOf(root, folder);
   if (appFolder !== undefined) {
     const m = readManifest(root, appFolder);
-    const entry = !isDir(abs) && APP_PAGE.test(path) ? path.slice(appFolder.length + 1) : m.entry ?? "index.html";
+    const entry = !isDir(abs) && APP_PAGE.test(path) ? path.slice(appFolder.length + 1) : defaultEntry(root, appFolder, m.entry);
     if (!existsSync(join(root, appFolder, entry))) throw new AppError(`${appFolder}/${entry} does not exist`);
     if (m.server && !existsSync(join(root, appFolder, m.server))) throw new AppError(`${appFolder}/${m.server} does not exist`);
     return {
@@ -157,17 +235,18 @@ export function findApp(root: string, input: string): AppInfo | undefined {
       ...(m.description ? { description: m.description } : {}),
       reads: m.reads ?? [], network: m.network ?? [],
       ...(m.server ? { server: m.server } : {}),
+      space: m.space ?? false,
     };
   }
   if (isDir(abs) || !APP_PAGE.test(path)) return undefined;
-  return { root: folder, entry: basename(path), manifest: false, name: basename(path).replace(APP_PAGE, ""), reads: [], network: [] };
+  return { root: folder, entry: basename(path), manifest: false, name: basename(path).replace(APP_PAGE, ""), reads: [], network: [], space: false };
 }
 
 /** Folders in the vault with a valid manifest, and the page each opens. */
 export function appEntry(root: string, folder: string): string | undefined {
   if (!folder || !existsSync(join(root, folder, MANIFEST))) return undefined;
   try {
-    const entry = readManifest(root, folder).entry ?? "index.html";
+    const entry = defaultEntry(root, folder, readManifest(root, folder).entry);
     return existsSync(join(root, folder, entry)) ? `${folder}/${entry}` : undefined;
   } catch {
     return undefined;
@@ -394,20 +473,32 @@ const json = (status: number, body: unknown): AppReply =>
   ({ status, type: "application/json; charset=utf-8", body: JSON.stringify(body) });
 
 function readLimited(abs: string): Buffer {
-  const st = statSync(abs);
-  if (st.size > MAX_FILE_BYTES) throw new AppError("file is too large for an app to read");
-  return readFileSync(abs);
+  return readRegularFile(abs, MAX_FILE_BYTES);
 }
 
-/** One of the app's own files: `sub` is relative to the app folder; a folder serves its index.html. */
+/** One of the app's own files: `sub` is relative to the app folder; a folder serves its index.html or index.openui. */
 export function appFile(root: string, session: AppSession, sub: string): AppReply {
   const app = session.app;
   let rel = checkRead(root, app.root ? `${app.root}/${sub}` : sub, { allowRoot: true });
   if (app.root && rel !== app.root && !rel.startsWith(`${app.root}/`)) return json(404, { error: "not found" });
-  if (isDir(join(root, rel))) rel = rel ? `${rel}/index.html` : "index.html";
+  if (isDir(join(root, rel))) {
+    const idx = rel === app.root ? app.entry : defaultEntry(root, rel);
+    rel = checkRead(root, rel ? `${rel}/${idx}` : idx);
+    if (app.root && rel !== app.root && !rel.startsWith(`${app.root}/`)) return json(404, { error: "not found" });
+  }
   const abs = join(root, rel);
-  if (!existsSync(abs) || !statSync(abs).isFile()) return json(404, { error: "not found" });
-  return { status: 200, type: contentType(rel), body: readLimited(abs) };
+  try {
+    const raw = readRegularFile(abs, MAX_FILE_BYTES);
+    if (isOpenUiPath(rel)) {
+      const html = compileOpenUiSpaceHtml(raw.toString("utf8"), { title: app.name });
+      return { status: 200, type: "text/html; charset=utf-8", body: html };
+    }
+    return { status: 200, type: contentType(rel), body: raw };
+  } catch (err) {
+    if (err instanceof AppError) return json(413, { error: err.message });
+    if (isNotFoundFileError(err)) return json(404, { error: "not found" });
+    throw err;
+  }
 }
 
 export type FileEntry = { path: string; name: string; type: "file" | "dir"; size?: number; mtime?: string };
@@ -439,7 +530,7 @@ function listFolder(root: string, app: AppInfo, folder: string, recursive: boole
 
 const PAGE = /\.(md|markdown|org)$/i;
 
-function parsePage(root: string, rel: string): { title?: string; blocks: MdBlock[]; tags?: string[] } {
+export function parsePage(root: string, rel: string): { title?: string; blocks: MdBlock[]; tags?: string[] } {
   const text = readLimited(join(root, rel)).toString("utf8");
   const doc = isOrgPath(rel) ? parseOrg(text) : parseMarkdown(text);
   let title = doc.title;
@@ -461,9 +552,21 @@ export type Task = {
   tags?: string[];
   deadline?: string;
   scheduled?: string;
+  closed?: string;
+  /** Org repeater cookie from SCHEDULED or DEADLINE (e.g. "+1w", "++1m", ".+3d"). */
+  repeater?: string;
+  /** Heading level (1–6) for Org task headings; absent for checkboxes. */
+  level?: number;
+  /** Key/value pairs from the Org heading's :PROPERTIES: drawer (e.g. TID, OWNER, NEEDS). */
+  properties?: Record<string, string>;
   /** The heading the task sits under, for Markdown checkboxes. */
   section?: string;
 };
+
+function orgRepeater(date?: string): string | undefined {
+  const m = date ? /(?:^|\s)((?:\+\+|\.\+|\+)\d+[hdwmy])(?:\s|$)/.exec(date) : null;
+  return m?.[1];
+}
 
 /** Tasks in one page: Org headings with a TODO keyword, and Markdown or Org checkboxes. */
 export function pageTasks(path: string, blocks: MdBlock[]): Task[] {
@@ -485,17 +588,28 @@ export function pageTasks(path: string, blocks: MdBlock[]): Task[] {
       if (b.t === "heading") {
         section = plainText(b.c);
         if (b.todo) {
-          const task: Task = { path, line: b.line[0], title: section, done: !!b.done, todo: b.todo };
+          const task: Task = { path, line: b.line[0], title: section, done: !!b.done, todo: b.todo, level: b.level };
           if (b.priority) task.priority = b.priority;
           if (b.tags?.length) task.tags = b.tags;
-          const next = list[i + 1];
-          if (next?.t === "planning") {
-            for (const p of next.items) {
-              const kind = p.kind.toLowerCase();
-              if (kind === "deadline") task.deadline = p.date;
-              else if (kind === "scheduled") task.scheduled = p.date;
+          const props: Record<string, string> = {};
+          let j = i + 1;
+          while (j < list.length && (list[j]!.t === "planning" || list[j]!.t === "drawer")) {
+            const sub = list[j]!;
+            if (sub.t === "planning") {
+              for (const p of sub.items) {
+                const kind = p.kind.toLowerCase();
+                if (kind === "deadline") task.deadline = p.date;
+                else if (kind === "scheduled") task.scheduled = p.date;
+                else if (kind === "closed") task.closed = p.date;
+              }
+            } else if (sub.t === "drawer" && sub.name === "PROPERTIES") {
+              for (const [k, v] of sub.props) if (k && k !== "__proto__") props[k] = v;
             }
+            j++;
           }
+          const rep = orgRepeater(task.scheduled) ?? orgRepeater(task.deadline);
+          if (rep) task.repeater = rep;
+          if (Object.keys(props).length) task.properties = props;
           out.push(task);
         }
       } else if (b.t === "list") {
@@ -515,15 +629,19 @@ export function appData(root: string, session: AppSession, name: string, params:
   try {
     if (name === "app") {
       return json(200, {
-        name: app.name, root: app.root, entry: app.entry, reads: app.reads, network: session.network, server: session.server,
+        name: app.name, root: app.root, entry: app.entry, reads: app.reads, network: session.network, server: session.server, space: app.space,
         ...(app.description ? { description: app.description } : {}),
       });
     }
     if (name === "file") {
       const rel = requireReadable(root, app, params.get("path") ?? "");
       const abs = join(root, rel);
-      if (!existsSync(abs) || !statSync(abs).isFile()) return json(404, { error: `no file ${rel}` });
-      return { status: 200, type: contentType(rel), body: readLimited(abs) };
+      try {
+        return { status: 200, type: contentType(rel), body: readRegularFile(abs, MAX_FILE_BYTES) };
+      } catch (err) {
+        if (isNotFoundFileError(err)) return json(404, { error: `no file ${rel}` });
+        throw err;
+      }
     }
     if (name === "list") {
       const rel = requireReadable(root, app, params.get("path") ?? "", { folder: true });
@@ -550,6 +668,9 @@ export function appData(root: string, session: AppSession, name: string, params:
       return json(200, { path: rel, tasks });
     }
     if (name === "peers.js") return { status: 200, type: "text/javascript; charset=utf-8", body: HELPER };
+    if (name === "kit.css") return { status: 200, type: "text/css; charset=utf-8", body: kitCss() };
+    if (name === "openui.css") return { status: 200, type: "text/css; charset=utf-8", body: openuiCss() };
+    if (name === "kit.js") return { status: 200, type: "text/javascript; charset=utf-8", body: kitJs() };
     return json(404, { error: "not found" });
   } catch (err) {
     if (err instanceof PolicyError) return json(403, { error: err.message });
@@ -624,7 +745,7 @@ export const HELPER = `/* Peers app helper (ADR 0006). Paths are vault paths, li
     },
     /** A Markdown or Org page parsed: { title, blocks, tags }. */
     page: function (path) { return get("page", { path: path }, "json"); },
-    /** Tasks in a page or a folder: [{ path, line, title, done, todo, priority, tags, deadline, scheduled, section }]. */
+    /** Tasks in a page or a folder: [{ path, line, title, done, todo, priority, tags, deadline, scheduled, closed, repeater, level, properties, section }]. */
     tasks: function (path) { return get("tasks", { path: path || "" }, "json").then(function (r) { return r.tasks; }); },
     /** Call fn(paths) whenever files this app can read change. Returns a function that stops it. */
     onChange: function (fn) {

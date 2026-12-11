@@ -1,0 +1,37 @@
+/* Styles for the crew specimen sheet (task C4). */
+
+body {
+  margin: 0;
+  padding: var(--sp-7);
+  background: var(--bg);
+}
+
+.row {
+  display: flex;
+  gap: var(--sp-8);
+  align-items: flex-end;
+  margin-bottom: var(--sp-8);
+}
+
+.c-teal { --crew-color: var(--hue-teal); }
+.c-indigo { --crew-color: var(--hue-indigo); }
+.c-amber { --crew-color: var(--hue-amber); }
+.c-rose { --crew-color: var(--hue-rose); }
+.c-green { --crew-color: var(--hue-green); }
+.c-violet { --crew-color: var(--hue-violet); }
+.c-slate { --crew-color: var(--hue-slate); }
+.c-orange { --crew-color: var(--hue-orange); }
+.c-red { --crew-color: var(--hue-red); }
+.c-sky { --crew-color: var(--hue-sky); }
+.c-brown { --crew-color: var(--hue-brown); }
+.c-yellow { --crew-color: var(--hue-yellow); }
+
+.s-200 { --crew-size: 200px; }
+.s-170 { --crew-size: 170px; }
+.s-110 { --crew-size: 110px; }
+.s-96 { --crew-size: 96px; }
+.s-72 { --crew-size: 72px; }
+.s-52 { --crew-size: 52px; }
+.s-40 { --crew-size: 40px; }
+.s-28 { --crew-size: 28px; }
+.s-22 { --crew-size: 22px; }

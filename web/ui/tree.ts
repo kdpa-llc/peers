@@ -5,93 +5,280 @@
  */
 import { h, replace } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
-import { api } from "../lib/api.ts";
+import { COMPACT_TREE_COLLAPSED_KEY, needsCount, sidebarScrollEventTop, stripPageExt } from "../lib/agents.ts";
 import {
-  botById, fail, go, isMobile, loadState, loadTree, openThread, persist, selectBot, setTheme, store, toast, toggleFolder,
+  botById, canDuoInlineTree, go, isDuoOpenRail, isMobile, isOrdinaryMode, isPanelPinnedNow, isPhoneTabMode, isTreeFloating, persist, selectBot, showTab, sidebarForm, store, toggleFolder, toggleTreePin,
 } from "../state.ts";
 import type { TreeNode } from "../types.ts";
-import { avatar, confirmDialog, openMenu, promptDialog, statusDot } from "./common.ts";
+import { agentStateMark } from "./common.ts";
+import { renderAgents } from "./agents.ts";
+import { crew } from "./crew.ts";
+import { renderRecentlyDeletedRow } from "./deleted.ts";
+import { attachFolderDrop, newFolder, openFileMenu, openFolderMenu, openVaultMenu } from "./menus.ts";
 import { openPalette } from "./palette.ts";
+import type { RailSlots } from "./rail.ts";
 
-export function mountTree(pane: HTMLElement): void {
+export function mountTree(pane: HTMLElement, rail: RailSlots): void {
   const scroll = h("div", { class: "tree-scroll" });
-  const rail = h("div", { class: "rail" },
-    h("button", { class: "icon-btn", title: "Show sidebar (⌘\\)", "aria-label": "Show sidebar", onclick: () => toggleTreePane() }, icon("sidebarLeft", 18)),
-    h("button", { class: "icon-btn", title: "Search (⌘K)", "aria-label": "Search", onclick: () => openPalette() }, icon("search", 18)),
-    h("button", { class: "icon-btn", title: "Today", "aria-label": "Today", onclick: () => go({ view: "today" }) }, icon("today", 18)));
-  const demoPill = h("span", { class: "demo-pill hidden", title: "Demo mode: the agents are scripted" }, "Demo");
-  const themeBtn = h("button", { class: "icon-btn", "aria-label": "Theme", title: "Theme: system, day, night" });
-  const phoneTheme = h("button", { class: "icon-btn phone-only", "aria-label": "Theme", title: "Theme: system, day, night" });
-  const top = h("div", { class: "tree-top" },
-    h("div", { class: "brand" }, h("span", { class: "brand-mark" }, icon("layers", 14)), h("span", { class: "brand-name" }, "Peers"), demoPill),
-    // On a phone the sidebar is the whole screen: its settings sit up here instead of at the foot.
-    h("button", { class: "icon-btn phone-only", title: "Settings", "aria-label": "Settings", onclick: () => { go({ view: "settings" }); store.set({ tab: "page" }); } }, icon("settings", 18)),
-    phoneTheme,
-    h("button", { class: "icon-btn desktop-only", title: "Hide sidebar (⌘\\)", "aria-label": "Hide sidebar", onclick: () => toggleTreePane() }, icon("sidebarLeft", 17)));
+  const demoPill = h("button", {
+    class: "tag demo-pill hidden",
+    type: "button",
+    dataset: { tap: "extended" },
+    title: "Demo mode: click to set up agents",
+    onclick: () => go({ view: "settings" }),
+  }, "Demo");
+  const vaultName = h("span", { class: "n" }, store.get().vault?.name || "Vault");
+  const vaultBtn = h("button", {
+    class: "vault-btn",
+    type: "button",
+    title: "Account and appearance",
+    "aria-haspopup": "menu",
+    dataset: { tap: "extended" },
+    onclick: () => openVaultMenu(vaultBtn),
+  },
+    h("span", { class: "mark" }, icon("layers", 14)),
+    vaultName);
+  const settingsBtn = h("button", {
+    class: "icon-btn side-settings-btn",
+    type: "button",
+    title: "Settings",
+    "aria-label": "Settings",
+    onclick: () => go({ view: "settings" }),
+  }, icon("settings", 17)) as HTMLButtonElement;
+  const pinBtn = h("button", {
+    class: "icon-btn tree-pin-btn desktop-only",
+    type: "button",
+    title: "Pin team panel",
+    "aria-label": "Pin team panel",
+    "aria-pressed": "false",
+    onclick: () => {
+      const wasPinned = isPanelPinnedNow();
+      toggleTreePin();
+      if (wasPinned) focusRailToggle();
+    },
+  }, icon("pin", 16)) as HTMLButtonElement;
+  const collapseBtn = h("button", {
+    class: "icon-btn tree-collapse-btn desktop-only",
+    type: "button",
+    onclick: () => toggleTreePane(),
+  }, icon("sidebarLeft", 17)) as HTMLButtonElement;
+  const top = h("div", { class: "side-top" });
+  const bigTitle = h("div", { class: "big-title" });
   const search = h("button", { class: "search-btn", onclick: () => openPalette() },
-    icon("search", 15), h("span", null, "Search vault"), h("span", { class: "kbd" }, "⌘K"));
-  const foot = h("div", { class: "tree-foot" },
-    h("button", { class: "icon-btn", title: "Settings", "aria-label": "Settings", onclick: () => go({ view: "settings" }) }, icon("settings", 17)),
-    themeBtn);
-  const cycleTheme = (): void => {
-    const order = ["system", "day", "night"] as const;
-    const next = order[(order.indexOf(store.get().theme) + 1) % order.length]!;
-    setTheme(next);
-    toast(`Theme: ${next === "system" ? "match the system" : next}`);
+    icon("search", 15), h("span", null, "Search or ask"), h("span", { class: "kbd" }, "⌘K"));
+  const nav = h("nav", { class: "side-nav", "aria-label": "Main" });
+  const setSideView = (value: "agents" | "files"): void => {
+    store.set({ sideView: value });
+    persist("sideView", value);
   };
-  themeBtn.addEventListener("click", cycleTheme);
-  phoneTheme.addEventListener("click", cycleTheme);
-  pane.append(rail, top, search, scroll, foot);
+  const onTabKey = (e: KeyboardEvent, other: HTMLButtonElement, value: "agents" | "files"): void => {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      setSideView(value);
+      other.focus();
+    }
+  };
+  const agentsTab = h("button", { role: "tab", dataset: { tap: "extended" }, onclick: () => setSideView("agents") }, "Agents") as HTMLButtonElement;
+  const filesTab = h("button", { role: "tab", dataset: { tap: "extended" }, onclick: () => setSideView("files") }, "Files") as HTMLButtonElement;
+  agentsTab.addEventListener("keydown", (e) => onTabKey(e, filesTab, "files"));
+  filesTab.addEventListener("keydown", (e) => onTabKey(e, agentsTab, "agents"));
+  const switcher = h("div", { class: "seg side-switch", role: "tablist", "aria-label": "Sidebar view" }, agentsTab, filesTab);
+  const foot = h("div", { class: "tree-foot hidden", role: "note" });
+  let mountedInRail: boolean | undefined;
+  let renderedView = store.get().sideView;
+  const scrollPositions = { agents: 0, files: 0 };
+  let pendingScroll: { view: typeof renderedView; top: number } | undefined;
+  const saveScroll = (): void => {
+    const top = sidebarScrollEventTop(scroll, Boolean(pendingScroll));
+    if (top !== undefined) scrollPositions[renderedView] = top;
+  };
+  scroll.addEventListener("scroll", saveScroll);
+  const restoreScroll = (): void => {
+    if (!pendingScroll) return;
+    // The shell updates visibility later in this store flush. Restore before it paints.
+    queueMicrotask(() => {
+      if (!pendingScroll || pendingScroll.view !== renderedView || !scroll.clientHeight) return;
+      scroll.scrollTop = pendingScroll.top;
+      scrollPositions[renderedView] = scroll.scrollTop;
+      pendingScroll = undefined;
+    });
+  };
+  const mountContents = (inRail: boolean): void => {
+    if (inRail === mountedInRail) return;
+    if (mountedInRail !== undefined && !pendingScroll) {
+      pendingScroll = { view: renderedView, top: scrollPositions[renderedView] };
+    }
+    mountedInRail = inRail;
+    if (inRail) {
+      rail.head.append(vaultBtn, demoPill);
+      rail.switchRow.append(switcher);
+      rail.content.append(scroll, foot);
+      pane.remove();
+    } else {
+      rail.rail.after(pane);
+      top.replaceChildren(vaultBtn, demoPill, settingsBtn, pinBtn, collapseBtn);
+      pane.append(top, bigTitle, search, nav, switcher, scroll, foot);
+    }
+  };
 
   const render = (): void => {
     const s = store.get();
-    const themeIcon = s.theme === "night" ? "moon" : s.theme === "day" ? "sun" : "contrast";
-    replace(themeBtn, icon(themeIcon, 17));
-    replace(phoneTheme, icon(themeIcon, 18));
-    demoPill.classList.toggle("hidden", !(s.demo && s.demoHidden));
-    replace(scroll, renderTree());
+    vaultName.textContent = s.vault?.name || "Vault";
+    demoPill.classList.toggle("hidden", !s.demo);
+    const ordinary = isOrdinaryMode(s);
+    const inRail = ordinary || isDuoOpenRail(s);
+    mountContents(inRail);
+    if (inRail && !ordinary) pinBtn.remove();
+    else if (ordinary && pinBtn.parentElement !== rail.head) rail.head.append(pinBtn);
+    if (renderedView !== s.sideView) {
+      saveScroll();
+      renderedView = s.sideView;
+      pendingScroll = { view: renderedView, top: scrollPositions[renderedView] };
+    }
+    const pinned = ordinary ? isPanelPinnedNow(s) : !isTreeFloating(s);
+    pinBtn.classList.toggle("hidden", s.duo.mode !== "none");
+    pinBtn.classList.toggle("active", pinned);
+    pinBtn.setAttribute("aria-pressed", pinned ? "true" : "false");
+    const paneName = ordinary ? "team panel" : "sidebar";
+    const pinLabel = `${pinned ? "Unpin" : "Pin"} ${paneName}`;
+    pinBtn.title = pinLabel;
+    pinBtn.setAttribute("aria-label", pinLabel);
+    if (!inRail) {
+      const inSettings = s.route.view === "settings";
+      settingsBtn.classList.toggle("active", inSettings);
+      if (inSettings) settingsBtn.setAttribute("aria-current", "page");
+      else settingsBtn.removeAttribute("aria-current");
+      const collapseLabel = pinned ? "Hide sidebar" : "Close sidebar";
+      collapseBtn.title = `${collapseLabel} (⌘\\)`;
+      collapseBtn.setAttribute("aria-label", collapseLabel);
+    }
+    const agentsOn = s.sideView === "agents";
+    (inRail ? rail.rail : pane).dataset.sideView = s.sideView;
+    agentsTab.setAttribute("aria-selected", agentsOn ? "true" : "false");
+    agentsTab.classList.toggle("on", agentsOn);
+    filesTab.setAttribute("aria-selected", agentsOn ? "false" : "true");
+    filesTab.classList.toggle("on", !agentsOn);
+    if (!inRail) {
+      replace(bigTitle,
+        h("h1", null, agentsOn ? "Your team" : "Files"),
+        !agentsOn
+          ? h("button", { class: "icon-btn", "aria-label": "New folder", title: "New folder", onclick: () => void newFolder("") }, icon("plus", 18))
+          : null);
+      replace(nav, renderNav(scroll));
+    }
+    if (agentsOn) renderAgents(scroll, { phoneTab: isPhoneTabMode(s) });
+    else replace(scroll, renderTree());
+    // A redraw can shorten the shown list all the way to no scroll range.
+    if (!pendingScroll && scrollPositions[renderedView] > 0 && scroll.clientHeight) {
+      scrollPositions[renderedView] = Math.min(scrollPositions[renderedView], scroll.scrollHeight - scroll.clientHeight);
+    }
+    foot.classList.add("hidden");
+    replace(foot);
+    restoreScroll();
   };
-  store.on(["tree", "bots", "expanded", "route", "changed", "theme", "today", "owners", "fronts", "apps", "demo", "demoHidden"], render);
+  store.on(["vault", "tree", "bots", "expanded", "agentExpanded", "route", "changed", "deletedCount", "theme", "today", "tasks", "owners", "fronts", "apps", "demo", "demoHidden", "sideView", "page", "botId", "layoutTick", "agentFilter", "layout", "treeMode", "botCollapsed", "homeChat", "duo"], render);
+  store.on(["tab", "screen", "treeOpen"], () => {
+    const s = store.get();
+    if (isMobile() && s.sideView === "agents" && s.screen === "root" && s.tab === "agents") render();
+    else restoreScroll();
+  });
   render();
 }
 
+function renderNav(scroll: HTMLElement): Node {
+  const s = store.get();
+  const route = s.route;
+  const current = route.view === "page" ? route.path : "";
+  const needs = needsCount(s.today);
+  const frag = document.createDocumentFragment();
+  frag.append(
+    h("button", {
+      class: ["nav-item", "nav-home", (route.view === "today" || route.view === "needs") && "selected"],
+      "aria-current": route.view === "needs" ? "page" : undefined,
+      onclick: () => { if (isMobile()) showTab("home"); else go({ view: "today" }); },
+    }, icon("home", 20), h("span", null, "Home"), needs > 0 ? h("span", { class: "count strong" }, String(needs)) : null),
+  );
+  const top = s.tree?.children ?? [];
+  const inbox = s.inbox ? top.find((c) => c.path === s.inbox) : undefined;
+  if (inbox?.type === "dir") {
+    const count = (inbox.children ?? []).filter((c) => c.type === "file").length;
+    const open = !!s.expanded[inbox.path];
+    frag.append(h("button", {
+      class: ["nav-item", "nav-inbox", current.startsWith(`${inbox.path}/`) && !open && "selected"],
+      onclick: () => {
+        if (!store.get().expanded[inbox.path]) {
+          const expanded = { ...store.get().expanded, [inbox.path]: true };
+          store.set({ expanded });
+          persist("expanded", JSON.stringify(expanded));
+        }
+        scroll.querySelector<HTMLElement>(`.tree-row[data-path="${CSS.escape(inbox.path)}"]`)?.scrollIntoView({ block: "nearest" });
+      },
+    }, icon("inbox", 20), h("span", null, inbox.name), count ? h("span", { class: "count" }, String(count)) : null));
+  } else if (inbox) {
+    frag.append(h("button", {
+      class: ["nav-item", "nav-inbox", current === inbox.path && "selected"],
+      onclick: () => go({ view: "page", path: inbox.path }),
+    }, icon("inbox", 20), h("span", null, stripPageExt(inbox.name))));
+  }
+  const tasksOpen = typeof s.today?.tasks_open === "number" ? s.today.tasks_open : (s.tasks?.total ?? 0);
+  frag.append(h("button", {
+    class: ["nav-item", "nav-tasks", route.view === "tasks" && "selected"],
+    onclick: () => go({ view: "tasks" }),
+  }, icon("tasks", 20), h("span", null, "Tasks"), tasksOpen > 0 ? h("span", { class: "count" }, String(tasksOpen)) : null));
+  return frag;
+}
+
+function focusRailToggle(): void {
+  document.querySelector<HTMLButtonElement>(".app-rail .ar-toggle")?.focus({ preventScroll: true });
+}
+
+export function closeTreePane(): void {
+  const form = sidebarForm();
+  if (form === "pinned") {
+    persist("treeMode", "floating");
+    store.set({ treeMode: "floating", treeOpen: false, treeCollapsed: false });
+  } else {
+    store.set({ treeOpen: false, ...(form === "column" ? { duoInlineTreeHidden: true } : {}) });
+  }
+  // A shortcut can close the sidebar while another overlay owns the focus.
+  if (form !== "legacy" && !document.activeElement?.closest(".palette, .menu, .modal, .popover")) {
+    focusRailToggle();
+  }
+}
+
 export function toggleTreePane(): void {
-  if (matchMedia("(max-width: 1180px) and (min-width: 820px)").matches) {
-    store.set({ treeOpen: !store.get().treeOpen });
+  const s = store.get();
+  const form = sidebarForm(s);
+  if (form !== "legacy") {
+    if (form !== "narrow") closeTreePane();
+    else if (canDuoInlineTree(s)) store.set({ duoInlineTreeHidden: false, treeOpen: false });
+    else store.set({ treeOpen: true });
     return;
   }
-  const v = !store.get().treeCollapsed;
+  if (isTreeFloating(s)) {
+    store.set({ treeOpen: !s.treeOpen });
+    return;
+  }
+  const v = !s.treeCollapsed;
   store.set({ treeCollapsed: v });
-  persist("treeCollapsed", v ? "1" : "0");
+  persist(COMPACT_TREE_COLLAPSED_KEY, v ? "1" : "0");
+}
+
+export function renderFilesPaneContent(): Node {
+  return renderTree();
 }
 
 function renderTree(): Node {
   const s = store.get();
   const tree = s.tree;
   const frag = document.createDocumentFragment();
+  if (!tree) return frag;
+  const card = h("div", { class: "list-card" });
   const route = s.route;
   const current = route.view === "page" ? route.path : "";
-  const needs = s.today ? countNeeds(s.today) : 0;
-  frag.append(
-    h("button", { class: ["nav-item", route.view === "today" && "selected"], onclick: () => { go({ view: "today" }); if (isMobile()) store.set({ tab: "page" }); } },
-      icon("today", 16), h("span", null, "Today"), needs ? h("span", { class: "count" }, String(needs)) : null),
-  );
-  if (!tree) return frag;
   const top = tree.children ?? [];
-  // The inbox: a folder (expandable, with a count) or a single page.
   const inbox = s.inbox ? top.find((c) => c.path === s.inbox) : undefined;
-  if (inbox?.type === "dir") {
-    const count = (inbox.children ?? []).filter((c) => c.type === "file").length;
-    const open = s.expanded[inbox.path];
-    frag.append(h("button", {
-      class: ["nav-item", current.startsWith(`${inbox.path}/`) && !open && "selected"],
-      onclick: () => toggleFolder(inbox.path),
-    }, icon("inbox", 16), h("span", null, inbox.name), count ? h("span", { class: "count" }, String(count)) : null));
-    if (open) frag.append(h("div", { class: "tree-children" }, (inbox.children ?? []).map((c) => node(c, current, 1))));
-  } else if (inbox) {
-    frag.append(h("button", { class: ["nav-item", current === inbox.path && "selected"], onclick: () => go({ view: "page", path: inbox.path }) },
-      icon("inbox", 16), h("span", null, inbox.name.replace(/\.(md|markdown|org)$/i, ""))));
-  }
+  if (inbox?.type === "dir") card.append(node(inbox, current, 0));
   // Top-level folders without an agent are sections; everything else is listed under the vault.
   const loose: TreeNode[] = [];
   for (const c of top) {
@@ -100,24 +287,29 @@ function renderTree(): Node {
       const isArchive = c.path === s.archive;
       const open = !isArchive || s.expanded[c.path];
       const front = s.fronts[c.path];
-      frag.append(h("div", { class: "section-head", oncontextmenu: (e: MouseEvent) => { e.preventDefault(); folderMenu(c, undefined, { x: e.clientX, y: e.clientY }); } },
+      const sectionHead = h("div", { class: "section-head", oncontextmenu: (e: MouseEvent) => { e.preventDefault(); openFolderMenu(c, undefined, { x: e.clientX, y: e.clientY }, { inFilesTree: true }); } },
         // A section with a front page (projects.org, README.md) opens it.
         front
           ? h("a", { href: "#", class: "section-link", title: `Open ${front}`, onclick: (e: Event) => { e.preventDefault(); go({ view: "page", path: front }); } }, c.name)
           : h("span", { title: c.path }, c.name),
         isArchive
           ? h("button", { "aria-label": open ? `Collapse ${c.name}` : `Expand ${c.name}`, onclick: () => toggleFolder(c.path) }, icon(open ? "chevronDown" : "chevronRight", 14))
-          : h("button", { title: `New folder in ${c.name}`, "aria-label": `New folder in ${c.name}`, onclick: () => newFolder(c.path) }, icon("plus", 14))));
-      if (open) for (const child of c.children ?? []) frag.append(node(child, current, 0));
+          : h("button", { title: `New folder in ${c.name}`, "aria-label": `New folder in ${c.name}`, onclick: () => newFolder(c.path) }, icon("plus", 14)));
+      attachFolderDrop(sectionHead, c.path);
+      card.append(sectionHead);
+      if (open) for (const child of c.children ?? []) card.append(node(child, current, 0));
     } else {
       loose.push(c);
     }
   }
   if (loose.length) {
-    frag.append(h("div", { class: "section-head" }, h("span", null, "Vault"),
+    card.append(h("div", { class: "section-head" }, h("span", null, "Vault"),
       h("button", { title: "New folder", "aria-label": "New folder", onclick: () => newFolder("") }, icon("plus", 14))));
-    for (const c of loose) frag.append(node(c, current, 0));
+    for (const c of loose) card.append(node(c, current, 0));
   }
+  if (card.childNodes.length) frag.append(card);
+  const deletedRow = renderRecentlyDeletedRow();
+  if (deletedRow) frag.append(deletedRow);
   return frag;
 }
 
@@ -125,16 +317,17 @@ function isReadonly(path: string): boolean {
   return store.get().readonly.some((r) => path === r || path.startsWith(`${r}/`));
 }
 
-function countNeeds(t: any): number {
-  const n = t.needs_you;
-  return (n.replies?.length ?? 0) + (n.waiting?.length ?? 0) + (n.notes?.length ?? 0) + (n.failures?.length ?? 0) +
-    (n.review?.length ?? 0) + (n.outside_scope?.length ?? 0) + (t.changes?.length ?? 0);
+function isSource(path: string): boolean {
+  return store.get().sources.some((r) => path === r || path.startsWith(`${r}/`));
 }
+
+export { node as treeNode };
 
 function node(n: TreeNode, current: string, depth: number): Node {
   const s = store.get();
   const botId = s.owners[n.path];
   const bot = botById(botId);
+  const botMark = bot ? agentStateMark(bot) : null;
   if (n.type === "file") {
     const changed = s.changed.includes(n.path);
     const fileRow = h("button", {
@@ -142,17 +335,22 @@ function node(n: TreeNode, current: string, depth: number): Node {
       dataset: { path: n.path },
       title: n.path,
       onclick: () => go({ view: "page", path: n.path }),
-      oncontextmenu: (e: MouseEvent) => { e.preventDefault(); fileMenu(n, botId, { x: e.clientX, y: e.clientY }); },
+      oncontextmenu: (e: MouseEvent) => { e.preventDefault(); openFileMenu(n, botId, { x: e.clientX, y: e.clientY }); },
     },
       h("span", { class: "twisty" }),
       // A page with its own agent shows the agent.
-      bot ? avatar(bot, 18) : h("span", { class: "file-icon" }, icon(n.kind === "pdf" ? "pdf" : n.kind === "image" || n.kind === "svg" ? "image" : n.kind === "app" ? "app" : "file", 15)),
+      bot ? crew(bot, 22) : h("span", { class: "file-icon" }, icon(n.kind === "pdf" ? "pdf" : n.kind === "image" || n.kind === "svg" ? "image" : n.kind === "audio" ? "audio" : n.kind === "video" ? "video" : n.kind === "app" ? "app" : "file", 15)),
       // A page agent is shown by its name ("Personal website"), not its file name.
-      h("span", { class: "label", title: n.path }, bot ? bot.name : n.name.replace(/\.(md|markdown|org|html?)$/i, "")),
-      isReadonly(n.path) ? h("span", { class: "tree-tag", title: "Generated: edit the source note" }, icon("lock", 11)) : null,
-      bot ? statusDot(bot) : null,
+      h("span", { class: "label", title: n.path }, bot ? bot.name : stripPageExt(n.name)),
+      isSource(n.path)
+        ? h("span", { class: "tree-tag", title: "A source: agents do not change it" }, icon("lock", 11))
+        : isReadonly(n.path)
+          ? h("span", { class: "tree-tag", title: "Generated: edit the source note" }, icon("lock", 11))
+          : null,
+      botMark,
       changed ? h("span", { class: "dot changed", title: "Changed since you last looked" }) : null);
-    return h("div", { class: "tree-item" }, fileRow, moreButton(n, (at) => fileMenu(n, botId, at)));
+    attachLongPress(fileRow, (pt) => openFileMenu(n, botId, pt));
+    return h("div", { class: "tree-item" }, fileRow, moreButton(n, (at) => openFileMenu(n, botId, at)));
   }
   const open = !!s.expanded[n.path];
   const row = h("button", {
@@ -167,33 +365,38 @@ function node(n: TreeNode, current: string, depth: number): Node {
       const front = s.fronts[n.path];
       if (!open && front) go({ view: "page", path: front });
     },
-    oncontextmenu: (e: MouseEvent) => { e.preventDefault(); folderMenu(n, botId, { x: e.clientX, y: e.clientY }); },
+    oncontextmenu: (e: MouseEvent) => { e.preventDefault(); openFolderMenu(n, botId, { x: e.clientX, y: e.clientY }, { inFilesTree: true }); },
   },
     h("span", { class: "twisty" }, icon(open ? "chevronDown" : "chevronRight", 12)),
-    bot ? avatar(bot, 18) : h("span", { class: "file-icon" }, icon(s.apps.includes(n.path) ? "app" : "folder", 15)),
+    bot ? crew(bot, 22) : h("span", { class: "file-icon" }, icon(s.apps.includes(n.path) ? "app" : "folder", 15)),
     h("span", { class: "label" }, n.name),
     bot && s.apps.includes(n.path) ? h("span", { class: "tree-tag", title: "An app: opening the folder opens it" }, icon("app", 11)) : null,
-    isReadonly(n.path) ? h("span", { class: "tree-tag", title: "Generated: edit the source note" }, icon("lock", 11)) : null,
-    statusDot(bot));
-  attachLongPress(row, (pt) => folderMenu(n, botId, pt));
-  return h("div", null, h("div", { class: "tree-item" }, row, moreButton(n, (at) => folderMenu(n, botId, at))),
+    isSource(n.path)
+      ? h("span", { class: "tree-tag", title: "A source: agents do not change it" }, icon("lock", 11))
+      : isReadonly(n.path)
+        ? h("span", { class: "tree-tag", title: "Generated: edit the source note" }, icon("lock", 11))
+        : null,
+    botMark);
+  attachLongPress(row, (pt) => openFolderMenu(n, botId, pt, { inFilesTree: true }));
+  attachFolderDrop(row, n.path);
+  return h("div", null, h("div", { class: "tree-item" }, row, moreButton(n, (at) => openFolderMenu(n, botId, at, { inFilesTree: true }))),
     open ? h("div", { class: "tree-children" }, (n.children ?? []).map((c) => node(c, current, depth + 1))) : null);
 }
 
 /** The row's menu, also on hover: right-click and long press are easy to miss. */
-function moreButton(n: TreeNode, open: (at: { x: number; y: number }) => void): HTMLElement {
+function moreButton(n: TreeNode, open: (at: { x: number; y: number; anchorX?: number; anchorY?: number }) => void): HTMLElement {
   const btn = h("button", {
-    class: "row-more", title: "More", "aria-label": `More for ${n.name}`,
+    class: "icon-btn row-more", title: "More", "aria-label": `More for ${n.name}`,
     onclick: (e: MouseEvent) => {
       e.stopPropagation();
       const r = btn.getBoundingClientRect();
-      open({ x: r.right - 190, y: r.bottom + 4 });
+      open({ x: r.right - 190, y: r.bottom + 4, anchorX: r.left + r.width / 2, anchorY: r.top + r.height / 2 });
     },
   }, icon("more", 15));
   return btn;
 }
 
-function attachLongPress(el: HTMLElement, fn: (pt: { x: number; y: number }) => void): void {
+export function attachLongPress(el: HTMLElement, fn: (pt: { x: number; y: number }) => void): void {
   let timer: number | undefined;
   el.addEventListener("touchstart", (e) => {
     const t = e.touches[0]!;
@@ -202,126 +405,8 @@ function attachLongPress(el: HTMLElement, fn: (pt: { x: number; y: number }) => 
   for (const ev of ["touchend", "touchmove", "touchcancel"]) el.addEventListener(ev, () => clearTimeout(timer), { passive: true });
 }
 
-function agentItems(n: TreeNode, botId: string | undefined): import("./common.ts").MenuItem[] {
+export function sectionFolders(): TreeNode[] {
   const s = store.get();
-  const bot = botById(botId);
-  if (!bot) {
-    return [{ label: n.type === "dir" ? "Give this folder an agent" : "Give this page an agent", icon: "bot", run: () => addAgent(n.path) }];
-  }
-  return [
-    { label: `Chat with ${bot.name}`, icon: "comment", run: () => { selectBot(bot.id, { pin: true }); store.set({ tab: "bot", botCollapsed: false }); } },
-    { label: "Run now", icon: "play", run: () => { api.post<{ thread_id: string }>(`/api/bots/${bot.id}/run`).then((r) => { toast(`${bot.name} is on it`); openThread(bot.id, r.thread_id); }).catch(fail); } },
-    { label: "Agent settings", icon: "sliders", run: () => go({ view: "bot", id: bot.id }) },
-    ...(s.archive && !bot.archived ? [{ label: `Move to ${s.archive}`, icon: "archive", run: () => archive(n.path) }] : []),
-    ...(bot.archived ? [{ label: "Restore", icon: "restore", run: () => restore(n.path) }] : []),
-    { label: "Remove agent", icon: "x", run: () => removeAgent(bot.id, bot.name) },
-  ];
-}
-
-function folderMenu(n: TreeNode, botId: string | undefined, at: { x: number; y: number }): void {
-  const bot = botById(botId);
-  openMenu([
-    ...(bot ? [{ label: "New page…", icon: "plus", run: () => newPage(bot.id, n.path) }] : []),
-    { label: "New folder…", icon: "folder", run: () => newFolder(n.path) },
-    "divider" as const,
-    ...agentItems(n, botId),
-  ], at);
-}
-
-function fileMenu(n: TreeNode, botId: string | undefined, at: { x: number; y: number }): void {
-  openMenu([
-    { label: "Open", icon: "file", run: () => go({ view: "page", path: n.path }) },
-    ...(/\.(md|markdown|org)$/i.test(n.path) ? ["divider" as const, ...agentItems(n, botId)] : []),
-    "divider",
-    { label: "Move to…", icon: "external", run: () => moveFile(n.path) },
-    { label: "Delete", icon: "trash", danger: true, run: () => deleteFile(n.path) },
-  ], at);
-}
-
-async function addAgent(path: string): Promise<void> {
-  try {
-    const bot = await api.post<{ id: string; name: string }>("/api/bots", { path });
-    await Promise.all([loadTree(), loadState()]);
-    selectBot(bot.id, { pin: false });
-    store.set({ tab: "bot", botCollapsed: false });
-    toast(`${bot.name} now looks after ${path}`);
-  } catch (err) { fail(err); }
-}
-
-async function removeAgent(id: string, name: string): Promise<void> {
-  if (!(await confirmDialog(`Remove ${name}?`, "The folder stays as it is. Its conversations and memory are kept, and come back if you give it an agent again.", "Remove"))) return;
-  try {
-    await api.del(`/api/bots/${id}`);
-    await Promise.all([loadTree(), loadState()]);
-    // The pane was showing the agent that is gone: show the vault agent instead.
-    if (store.get().botId === id) {
-      const vault = store.get().bots.find((b) => b.kind === "vault");
-      if (vault) selectBot(vault.id, { pin: false });
-    }
-    toast(`${name} removed`);
-  } catch (err) { fail(err); }
-}
-
-async function newFolder(parent: string): Promise<void> {
-  const v = await promptDialog(parent ? `New folder in ${parent.split("/").pop()}` : "New folder", "A folder with its own agent. The agent writes its front page from your sentence.", [
-    { name: "name", label: "Name", placeholder: "Garden beds" },
-    { name: "brief", label: "What is it about?", placeholder: "One sentence is enough", multiline: true },
-  ], "Create");
-  if (!v?.name?.trim()) return;
-  try {
-    const r = await api.post("/api/folders", { parent, name: v.name, brief: v.brief });
-    await Promise.all([loadTree(), loadState()]);
-    if (r.bot_id) {
-      selectBot(r.bot_id, { pin: false });
-      store.set({ tab: "bot", botCollapsed: false });
-    }
-    toast(`${v.name} created`);
-  } catch (err) { fail(err); }
-}
-
-async function newPage(botId: string, folder: string): Promise<void> {
-  const v = await promptDialog("New page", "Describe the page; the agent writes it.", [
-    { name: "brief", label: "What should this page be?", placeholder: "A packing list for the trip", multiline: true },
-  ], "Ask the agent");
-  if (!v?.brief?.trim()) return;
-  const { sendMessage } = await import("../state.ts");
-  await sendMessage(botId, `Create a new page in ${folder}: ${v.brief.trim()}`, { path: folder }).catch(fail);
-  selectBot(botId);
-  store.set({ tab: "bot" });
-}
-
-async function archive(path: string): Promise<void> {
-  if (!(await confirmDialog("Archive this?", `It moves to ${store.get().archive ?? "the archive"} and its agent pauses. You can restore it later.`, "Archive"))) return;
-  try {
-    await api.post("/api/folders/archive", { path });
-    await loadTree();
-    toast("Archived");
-  } catch (err) { fail(err); }
-}
-
-async function restore(path: string): Promise<void> {
-  try {
-    const r = await api.post("/api/folders/restore", { path });
-    await loadTree();
-    toast(`Restored to ${r.folder}`);
-  } catch (err) { fail(err); }
-}
-
-async function moveFile(path: string): Promise<void> {
-  const v = await promptDialog("Move file", `Move ${path} to a new path.`, [{ name: "to", label: "New path", placeholder: path }], "Move");
-  if (!v?.to?.trim()) return;
-  try {
-    await api.post("/api/files/move", { from: path, to: v.to.trim() });
-    await loadTree();
-    go({ view: "page", path: v.to.trim() });
-  } catch (err) { fail(err); }
-}
-
-async function deleteFile(path: string): Promise<void> {
-  if (!(await confirmDialog("Delete this file?", `${path} is deleted from the vault folder. Peers keeps no copy.`, "Delete", true))) return;
-  try {
-    await api.post("/api/files/delete", { path });
-    await loadTree();
-    go({ view: "today" });
-  } catch (err) { fail(err); }
+  const top = s.tree?.children ?? [];
+  return top.filter((c) => c.type === "dir" && !s.owners[c.path] && c.path !== s.inbox && c.path !== s.archive);
 }

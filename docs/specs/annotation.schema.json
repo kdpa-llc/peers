@@ -23,7 +23,8 @@
       "properties": {
         "lines": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2},
         "quote": {"$ref": "#/$defs/quote"},
-        "label": {"type": "string", "maxLength": 200}
+        "label": {"type": "string", "maxLength": 200},
+        "card": {"type": "string", "pattern": "^[a-z0-9-]{1,60}$", "description": "Space card ID. A quote on this target is matched within its card."}
       }
     }
   },
@@ -40,6 +41,7 @@
         "lines": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2},
         "quote": {"$ref": "#/$defs/quote"},
         "label": {"type": "string", "maxLength": 200},
+        "card": {"type": "string", "pattern": "^[a-z0-9-]{1,60}$", "description": "Space card ID. A quote on this target is matched within its card."},
         "to": {"$ref": "#/$defs/target"},
         "page": {"type": "integer", "minimum": 1},
         "region": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "minItems": 4, "maxItems": 4}
@@ -54,7 +56,15 @@
           "type": "object",
           "required": ["width", "height"],
           "additionalProperties": false,
-          "properties": {"width": {"type": "number"}, "height": {"type": "number"}}
+          "properties": {
+            "width": {"type": "number"},
+            "height": {"type": "number"},
+            "tip": {
+              "description": "Space arrow tip as a fraction of the destination card.",
+              "type": "array", "minItems": 2, "maxItems": 2,
+              "items": {"type": "number", "minimum": 0, "maximum": 1}
+            }
+          }
         }
       }
     },
@@ -66,6 +76,9 @@
     "bot_id": {"type": ["string", "null"]},
     "sent_at": {"type": ["string", "null"], "format": "date-time"},
     "sent_blob": {"type": ["string", "null"], "description": "sha256 of the page when the note was sent; its outcome compares the page after the run with this version."},
+    "space_hash": {"type": ["string", "null"], "description": "sha256 of the space folder (without its data folder) when a card comment was sent; its outcome compares the space after the run with this hash."},
+    "user_id": {"type": "string"},
+    "author_name": {"type": "string"},
     "created_at": {"type": "string", "format": "date-time"},
     "updated_at": {"type": "string", "format": "date-time"}
   }

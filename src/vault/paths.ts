@@ -7,7 +7,7 @@
  * because a link inside the vault can alias another bot's folder or app state while every
  * lexical check still passes.
  */
-import { lstatSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, type Stats } from "node:fs";
 import { join } from "node:path";
 
 export class PolicyError extends Error {
@@ -83,10 +83,48 @@ export function assertNoSymlink(root: string, rel: string): void {
     try {
       st = lstatSync(current);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return; // the rest does not exist yet
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return; // the rest does not exist yet
       throw err;
     }
     if (st.isSymbolicLink()) throw new PolicyError(`'${rel}' goes through a symbolic link and is not available`);
+  }
+}
+
+/**
+ * Read a regular vault file without following symbolic links at any path component.
+ * Throws `PolicyError` when the path traverses or ends at a symbolic link, and
+ * returns `undefined` when `maxBytes` is exceeded (without reading the file).
+ */
+export function readVaultFileNoFollow(
+  root: string,
+  rel: string,
+  opts: { trustAncestors?: boolean; maxBytes?: number } = {},
+): { data: Buffer; stat: Stats } | undefined {
+  if (!opts.trustAncestors) assertNoSymlink(root, rel);
+  const abs = join(root, rel);
+  let fd: number;
+  try {
+    fd = openSync(abs, constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ELOOP") {
+      throw new PolicyError(`'${rel}' goes through a symbolic link and is not available`);
+    }
+    throw err;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) {
+      const err = new Error(`'${rel}' is not a regular file`) as NodeJS.ErrnoException;
+      err.code = stat.isDirectory() ? "EISDIR" : "ENOENT";
+      throw err;
+    }
+    if (opts.maxBytes !== undefined && stat.size > opts.maxBytes) return undefined;
+    const data = readFileSync(fd);
+    if (opts.maxBytes !== undefined && data.length > opts.maxBytes) return undefined;
+    return { data, stat };
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -106,7 +144,10 @@ export function checkBotWrite(root: string, input: string): string {
   return rel;
 }
 
+const IGNORED_NAMES = new Set(["node_modules", "__pycache__"]);
+const IGNORED_EXTS = /\.(pyc|pyo)$/i;
+
 /** Whether a vault path should appear in listings at all. */
 export function visibleName(name: string): boolean {
-  return !name.startsWith(".") && !SENSITIVE.test(name) && name !== "node_modules";
+  return !name.startsWith(".") && !SENSITIVE.test(name) && !IGNORED_NAMES.has(name) && !IGNORED_EXTS.test(name);
 }

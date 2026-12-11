@@ -228,10 +228,11 @@ class Parser {
     const rows = this.lines.slice(from, to);
     const cells = (l: string): string[] => l.trim().replace(/^\|/, "").replace(/\|\s*$/, "").split("|").map((c) => c.trim());
     const isRule = (l: string): boolean => /^\s*\|[-+:\s|]*$/.test(l) && l.includes("-");
-    const dataRows = rows.filter((l) => !isRule(l));
-    const hasHead = rows.length > 1 && isRule(rows[1]!);
+    const dataRows = rows.map((text, i) => ({ text, line: from + i + 1 })).filter((row) => !isRule(row.text));
+    const hasHead = rows.length > 1 && !isRule(rows[0]!) && isRule(rows[1]!);
     const head = hasHead ? cells(rows[0]!) : [];
-    const body = (hasHead ? dataRows.slice(1) : dataRows).map(cells);
+    const bodyRows = hasHead ? dataRows.slice(1) : dataRows;
+    const body = bodyRows.map((row) => cells(row.text));
     const width = Math.max(head.length, ...body.map((r) => r.length));
     const pad = (r: string[]): string[] => [...r, ...Array(Math.max(0, width - r.length)).fill("")];
     return {
@@ -239,6 +240,8 @@ class Parser {
       align: Array(width).fill(null),
       head: hasHead ? pad(head).map(parseOrgInline) : [],
       rows: body.map((r) => pad(r).map(parseOrgInline)),
+      ...(hasHead ? { headLine: from + 1 } : {}),
+      rowLines: bodyRows.map((row) => row.line),
       line: [from + 1, to],
     };
   }
@@ -333,14 +336,20 @@ const PRE = /[\s('"{\-]/;
 const POST = /[\s\-.,;:!?'")}\]]/;
 
 /** A link target as the page view understands it. */
-export function orgLinkTarget(raw: string): { href: string; kind: "url" | "vault" | "anchor" } | undefined {
+export function orgLinkTarget(raw: string): { href: string; kind: "url" | "vault" | "anchor"; heading?: string } | undefined {
   const t = raw.trim();
   if (/^(https?|mailto):/i.test(t)) return { href: t, kind: "url" };
   if (/^file:/i.test(t)) {
-    const path = t.slice(5).replace(/::.*$/, "");
+    const body = t.slice(5);
+    const sep = body.indexOf("::");
+    const path = sep >= 0 ? body.slice(0, sep) : body;
+    const spec = sep >= 0 ? body.slice(sep + 2).trim() : "";
+    const heading = spec ? spec.replace(/^[*#]\s*/, "").trim() || undefined : undefined;
     // Absolute and home paths point outside the vault.
     if (/^[/~]/.test(path)) return undefined;
-    return classifyHref(path) === "vault" ? { href: path, kind: "vault" } : undefined;
+    return classifyHref(path) === "vault"
+      ? { href: path, kind: "vault", ...(heading ? { heading } : {}) }
+      : undefined;
   }
   if (t.startsWith("*") || t.startsWith("#")) return { href: `#${slugify(t.replace(/^[*#]\s*/, ""))}`, kind: "anchor" };
   if (/^[a-z][\w+.-]*:/i.test(t)) return undefined; // id:, elisp:, shell: and other schemes are not followed
@@ -370,8 +379,14 @@ export function parseOrgInline(src: string): MdInline[] {
         if (link && !label && link.kind !== "anchor" && IMAGE_EXT.test(link.href)) {
           out.push({ t: "img", src: link.href, kind: link.kind, alt: link.href.split("/").pop()! });
         } else if (link) {
-          const shown = label || target.replace(/^file:/i, "").replace(/^[*#]\s*/, "");
-          out.push({ t: "link", href: link.href, kind: link.kind, c: label ? parseOrgInline(label) : [{ t: "text", v: shown }] });
+          const shown = label || target.replace(/^file:/i, "").replace(/::.*$/, "").replace(/^[*#]\s*/, "");
+          out.push({
+            t: "link",
+            href: link.href,
+            kind: link.kind,
+            ...(link.heading ? { heading: link.heading } : {}),
+            c: label ? parseOrgInline(label) : [{ t: "text", v: shown }],
+          });
         } else {
           out.push({ t: "text", v: label || target });
         }

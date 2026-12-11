@@ -70,6 +70,24 @@ CASES: list[tuple[str, str, dict, bool]] = [
             {"id": "t2", "kind": "file_change", "path": "Inbox", "prompt": "Triage", "enabled": True},
         ],
     }, True),
+    ("Agent definition with a new colour", "Bot", {
+        "id": "bot-website-relaunch-7k2p", "name": "Website Relaunch", "color": "yellow",
+        "instructions": "Summaries under 5 bullets.", "model": {"provider": "codex", "model": "gpt-6-astra", "thinking": "low"},
+        "write_scope": "folder", "paused": False, "archived_from": None,
+        "triggers": [
+            {"id": "t1", "kind": "schedule", "every": "weekday", "at": "08:00", "prompt": "Brief", "enabled": False},
+            {"id": "t2", "kind": "file_change", "path": "Inbox", "prompt": "Triage", "enabled": True},
+        ],
+    }, True),
+    ("Agent definition with an unknown colour", "Bot", {
+        "id": "bot-website-relaunch-7k2p", "name": "Website Relaunch", "color": "purple",
+        "instructions": "Summaries under 5 bullets.", "model": {"provider": "codex", "model": "gpt-6-astra", "thinking": "low"},
+        "write_scope": "folder", "paused": False, "archived_from": None,
+        "triggers": [
+            {"id": "t1", "kind": "schedule", "every": "weekday", "at": "08:00", "prompt": "Brief", "enabled": False},
+            {"id": "t2", "kind": "file_change", "path": "Inbox", "prompt": "Triage", "enabled": True},
+        ],
+    }, False),
     ("Agent for a single Org page (ADR 0005)", "Bot", {
         "id": "bot-job-search-a1b2c3", "name": "Job search", "path": "projects/job-search.org",
         "archived_from": "projects/job-search.org", "triggers": [],
@@ -81,6 +99,8 @@ CASES: list[tuple[str, str, dict, bool]] = [
     }, True),
     ("Layout with a parent-folder path", "Layout", {"agents": ["../outside"]}, False),
     ("Layout with an unknown field", "Layout", {"agents": [], "roots": {}}, False),
+    ("Layout with sources", "Layout", {"agents": ["Projects/*"], "sources": ["Inbox/**", "Sources/**"]}, True),
+    ("Layout with a bad source path", "Layout", {"agents": ["Projects/*"], "sources": ["../outside"]}, False),
     ("App (peers.app.json) for a dashboard", "App", {
         "name": "Projects board", "entry": "index.html", "reads": ["Projects/**", "Areas/*/README.md"],
         "network": ["https://cdn.jsdelivr.net", "https://*.example.com:8443"],
@@ -96,12 +116,30 @@ CASES: list[tuple[str, str, dict, bool]] = [
     ("App with a TypeScript server in a subfolder", "App", {"server": "api/main.ts"}, True),
     ("App server that is not Node or Python", "App", {"server": "run.sh"}, False),
     ("App server outside its folder", "App", {"server": "../server.py"}, False),
+    ("App marked as a space", "App", {"name": "Launch space", "reads": ["Projects/Launch/**"], "space": True}, True),
+    ("App with a non-boolean space flag", "App", {"space": "yes"}, False),
+    ("Demo project space manifest (Projects/Website Relaunch/Space/peers.app.json)", "App",
+     load_json(os.path.join(ROOT, "examples", "vault", "Projects", "Website Relaunch", "Space", "peers.app.json")), True),
+    ("Demo area space manifest (Areas/Finances/Space/peers.app.json)", "App",
+     load_json(os.path.join(ROOT, "examples", "vault", "Areas", "Finances", "Space", "peers.app.json")), True),
     ("Agent definition from an older version", "Bot", {
         "id": "bot-x-123", "name": "X", "model": {"provider": "claude-code", "thinking": "low"}, "daily_budget_usd": 5,
+    }, True),
+    ("Agent definition using Antigravity (ADR 0015)", "Bot", {
+        "id": "bot-agy-123", "name": "Research",
+        "model": {"provider": "antigravity", "model": "gemini-4-neon", "thinking": "high"},
     }, True),
     ("Agent definition with an unknown field", "Bot", {"id": "bot-x-123", "name": "X", "admin": True}, False),
     ("Agent definition with a schedule at an invalid time", "Bot", {
         "id": "bot-x-123", "name": "X", "triggers": [{"id": "t1", "kind": "schedule", "every": "day", "at": "25:00", "prompt": "p"}],
+    }, False),
+    ("Agent definition with a fresh_thread schedule", "Bot", {
+        "id": "bot-x-123", "name": "X", "triggers": [
+            {"id": "t1", "kind": "schedule", "every": "week", "day": "sun", "at": "09:00", "fresh_thread": True, "prompt": "p"},
+        ],
+    }, True),
+    ("Agent definition with an invalid fresh_thread value", "Bot", {
+        "id": "bot-x-123", "name": "X", "triggers": [{"id": "t1", "kind": "schedule", "every": "day", "fresh_thread": "yes", "prompt": "p"}],
     }, False),
     ("Annotation (note)", "Annotation", {
         "annotation_id": "ann-0042", "client_key": "note-0123456789", "path": "Projects/A/Launch plan.md",
@@ -117,6 +155,27 @@ CASES: list[tuple[str, str, dict, bool]] = [
         "annotation_id": "a", "client_key": "note-0123456789", "path": "x.md", "tool": "pen",
         "status": "maybe", "created_at": NOW,
     }, False),
+    ("Annotation for a space card comment", "Annotation", {
+        "annotation_id": "ann-card-1", "client_key": "note-card12345",
+        "path": "Projects/Website Relaunch/Space/index.html",
+        "tool": "select", "anchor": {"card": "timeline", "label": "Timeline"},
+        "instruction": "Show dates as weeks", "status": "applied",
+        "sent_at": NOW, "sent_blob": "1" * 64, "space_hash": "2" * 64,
+        "created_at": NOW,
+    }, True),
+    ("Annotation with an invalid card id", "Annotation", {
+        "annotation_id": "ann-card-bad", "client_key": "note-card12345",
+        "path": "Projects/Website Relaunch/Space/index.html",
+        "tool": "select", "anchor": {"card": "Bad Card!"},
+        "instruction": "fix", "status": "draft", "created_at": NOW,
+    }, False),
+    ("Annotation with multi-user attribution (ADR 0014)", "Annotation", {
+        "annotation_id": "ann-usr-1", "client_key": "note-user12345",
+        "path": "Projects/A/Launch plan.md", "tool": "select",
+        "instruction": "tighten intro", "status": "draft",
+        "user_id": "usr-alice1", "author_name": "Alice",
+        "created_at": NOW,
+    }, True),
 ]
 
 

@@ -1,17 +1,22 @@
-/**
- * Marking pages (PRODUCT.md §4.2, TECHNICAL.md §8): the ink layer, what a mark points at,
- * snapshots of marked regions, the note popover, numbered pins, the tool pill, and the
- * phone's bot sheet.
- *
- * One sending rule everywhere: Enter sends this note with the queued ones; ⌥Enter (or "Add
- * to batch") queues it. Drafts live on the server from the moment a mark exists.
- */
-import { h, isTyping, onOutside, replace, s as svgEl } from "../lib/dom.ts";
+/** Page ink, comment pins and dock controls (PRODUCT.md §4.2, TECHNICAL.md §8). */
+import { commentPlace, finalComment, groupCommentPins, pinOpensDraft } from "../lib/comment-places.ts";
+import { isCommenting } from "../lib/comments.ts";
+import { dockLine, levelFor } from "../lib/agents.ts";
+import { h, watchKeyboard, isTyping, replace, s as svgEl } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { api, newKey } from "../lib/api.ts";
-import { botById, fail, isMobile, loadNotes, openThread, selectBot, sendMessage, store, toast, type Tool } from "../state.ts";
+import { blockQuote, commentLine, POINT_BLOCK, pointedBlock, pointedLabel, selectionQuote } from "../lib/point.ts";
+import { botById, currentCommentTools, isMobile, isPhoneTabMode, selectBot, showChat, store, toast, type Tool } from "../state.ts";
 import type { Note, PageData, Quote, Target } from "../types.ts";
-import { avatar } from "./common.ts";
+import { commentButton, commentTray, closeComment, handleCommentShortcut, matchingCommentDraft, openComment, openCommentKey } from "./comments.ts";
+import { onCommentDraftsChanged, pendingCommentDrafts, removeCommentDraft } from "./comment-drafts.ts";
+import { openPageCommentsAt, openPhonePageChat } from "./bot.ts";
+import { canMarkCurrentPage, draftNoteCount, MARK_TOOLS, markToolsFor } from "./common.ts";
+import { openCommentCount, pageComments } from "./comment-places.ts";
+import { flashPageTarget, pageBlockAtLine } from "./page.ts";
+import { crew } from "./crew.ts";
+import { unreadReplyText } from "./dock.ts";
+import { readKeyboardViewport } from "../lib/viewport.ts";
 
 type Pt = { x: number; y: number };
 type Rect = { x: number; y: number; w: number; h: number };
@@ -23,55 +28,140 @@ type Ctx = {
   svg: SVGSVGElement;
   pins: HTMLElement;
   hl: HTMLElement;
+  pointed?: HTMLElement;
+  press?: { id: number; block: HTMLElement; x: number; y: number; moved: boolean; released: boolean };
 };
 
 let ctx: Ctx | undefined;
 
 /** True while a mark is being drawn or its note is open; page refreshes wait for it. */
 export function markingBusy(): boolean {
-  return !!collecting || !!popover || !!bubble;
+  return !!collecting || !!openCommentKey(true);
 }
-let popover: { el: HTMLElement; key: string; close: () => void } | undefined;
-let collecting: { strokes: Pt[][]; paths: SVGPathElement[]; group: SVGGElement; timer?: number } | undefined;
-
-const FINAL = new Set(["applied", "answered", "declined", "done"]);
-const QUICK = ["Rewrite", "Shorten", "Expand", "Make a table", "Delete this", "Check facts"];
-const QUICK_BINARY = ["What is this?", "Summarize", "Extract to notes"];
+let collecting: { surface?: HTMLElement; strokes: Pt[][]; paths: SVGPathElement[]; group: SVGGElement; timer?: number } | undefined;
 
 // ------------------------------------------------------------------ attach to a rendered page
 
-export function attachInk(frame: HTMLElement, body: HTMLElement, page: PageData): void {
-  closePopover();
+/** Build the hit layer now and return the layout to run once the frame is connected. */
+export function attachInk(frame: HTMLElement, body: HTMLElement, page: PageData): () => void {
+  if (openCommentKey(true)) closeComment();
   const svg = svgEl("svg", { class: "ink-layer", "aria-hidden": "true" });
   const pins = h("div", { class: "pins" });
   const hl = h("div", { class: "target-hl hidden" });
   frame.append(svg, pins, hl);
-  ctx = { frame, body, page, svg, pins, hl };
-  const size = (): void => {
-    svg.setAttribute("width", String(frame.scrollWidth));
-    svg.setAttribute("height", String(frame.scrollHeight));
-  };
-  new ResizeObserver(() => { size(); renderMarks(); }).observe(frame);
-  size();
+  const view = { frame, body, page, svg, pins, hl } satisfies Ctx;
+  ctx = view;
   applyTool(store.get().tool);
 
   svg.addEventListener("pointerdown", onPointerDown);
-  body.addEventListener("pointerup", () => setTimeout(onSelection, 10));
+  bindPoint(view);
   body.addEventListener("keyup", (e) => { if (e.shiftKey || e.key.startsWith("Arrow")) setTimeout(onSelection, 10); });
-  // Images and PDF pages draw lazily; marks are positioned once they have a size.
-  body.querySelectorAll("img").forEach((img) => img.addEventListener("load", () => { size(); renderMarks(); }, { once: true }));
-  requestAnimationFrame(() => renderMarks());
+  // Images and PDF pages draw lazily. Update positions as their layout changes.
+  new ResizeObserver(renderMarks).observe(frame);
+  body.querySelectorAll("img").forEach((img) => {
+    const loaded = () => {
+      if (img.matches(".image-target") && img.complete && img.naturalWidth) img.dataset.inkReady = "";
+      if (ctx === view) renderMarks();
+    };
+    if (img.complete && img.naturalWidth) loaded();
+    else img.addEventListener("load", loaded, { once: true });
+  });
+  return renderMarks;
 }
 
-store.on(["notes"], () => renderMarks());
+export function detachInk(): void {
+  if (openCommentKey(true)) closeComment();
+  ctx = undefined;
+}
+
+store.on(["notes", "users"], () => renderMarks());
+onCommentDraftsChanged(renderMarks);
 store.on(["tool"], (s) => applyTool(s.tool));
 
 function applyTool(tool: Tool): void {
   if (!ctx) return;
   ctx.frame.classList.toggle("drawing", tool === "pen" || tool === "arrow");
   ctx.frame.classList.toggle("erasing", tool === "eraser");
-  if (tool !== "read") { window.getSelection()?.removeAllRanges(); closeBubble(); }
+  if (tool !== "point") {
+    hoverPoint(ctx);
+    ctx.press = undefined;
+  }
+  if (tool !== "read" && tool !== "point") window.getSelection()?.removeAllRanges();
   renderPill();
+}
+
+// ------------------------------------------------------------------ pointing
+
+function hoverPoint(view: Ctx, block?: HTMLElement): void {
+  if (view.pointed === block) return;
+  view.pointed?.classList.remove("point-hover");
+  view.pointed = block;
+  block?.classList.add("point-hover");
+}
+
+function bindPoint(view: Ctx): void {
+  const { body } = view;
+  const active = () => ctx === view && store.get().tool === "point";
+  const blockAt = (event: Event) => (event.target as Element | null)?.closest<HTMLElement>(POINT_BLOCK) ?? undefined;
+  const linkAt = (event: Event) => (event.target as Element | null)?.closest("a");
+  const plainPress = (e: MouseEvent) => e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+  const moved = (press: NonNullable<Ctx["press"]>, e: PointerEvent) => Math.hypot(e.clientX - press.x, e.clientY - press.y) > 5;
+  const hover = (e: PointerEvent) => {
+    if (active() && e.pointerType !== "touch") hoverPoint(view, blockAt(e));
+  };
+  body.addEventListener("pointerover", hover);
+  body.addEventListener("pointerdown", (e) => {
+    if (!active() || !e.isPrimary) return;
+    const block = plainPress(e) && blockAt(e);
+    view.press = block ? { id: e.pointerId, block, x: e.clientX, y: e.clientY, moved: false, released: false } : undefined;
+  });
+  body.addEventListener("pointermove", (e) => {
+    if (view.press?.id === e.pointerId && moved(view.press, e)) view.press.moved = true;
+    hover(e);
+  });
+  body.addEventListener("pointerleave", () => hoverPoint(view));
+  body.addEventListener("pointercancel", (e) => {
+    if (view.press?.id === e.pointerId) view.press = undefined;
+  });
+  body.addEventListener("pointerup", (e) => {
+    const press = view.press;
+    if (press?.id === e.pointerId) {
+      press.moved ||= moved(press, e) || blockAt(e) !== press.block;
+      press.released = true;
+    }
+    if (!active() || (plainPress(e) && (press?.moved || !press))) setTimeout(onSelection, 10);
+  });
+  body.addEventListener("click", (e) => {
+    const block = blockAt(e);
+    if (!active() || e.detail === 0 || (!block && !linkAt(e))) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const press = view.press;
+    view.press = undefined;
+    if (!plainPress(e) || !press?.released || press.moved || press.block !== block) return;
+    openPoint(view, block);
+  }, true);
+  body.addEventListener("auxclick", (e) => {
+    if (!active() || !linkAt(e)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+}
+
+function openPoint(view: Ctx, block: HTMLElement): void {
+  const { page, frame } = view;
+  const lines = block.dataset.line!.split("-").map(Number) as [number, number];
+  const quote = blockQuote(page.content ?? "", page.path, lines);
+  const words = block.innerText.replace(/\s+/g, " ").trim() || quote.exact || "Block";
+  const label = words.length > 60 ? `${words.slice(0, 57).trimEnd()}…` : words;
+  const anchor = { lines, quote, label };
+  const draft = matchingCommentDraft(page.path, (item) => pointedBlock(view.body, page, item) === block);
+  window.getSelection()?.removeAllRanges();
+  store.set({ selection: null });
+  openComment({
+    page, frame, rect: rectOf(block), label, block,
+    draft: draft ?? { path: page.path, doc_blob: page.hash, client_key: newKey("note"), tool: "select", anchor },
+  });
 }
 
 function local(e: { clientX: number; clientY: number }): Pt {
@@ -93,9 +183,21 @@ function bbox(points: Pt[]): Rect {
 
 // ------------------------------------------------------------------ drawing
 
+function inkSurfaceAt(view: Ctx, point: Pt): HTMLElement | undefined {
+  const surfaces = view.body.querySelectorAll<HTMLElement>(".image-target[data-ink-ready], .pdf-page[data-ink-ready]");
+  return [...surfaces].find((el) => {
+    const r = rectOf(el);
+    return r.w > 0 && r.h > 0 && point.x >= r.x && point.x < r.x + r.w && point.y >= r.y && point.y < r.y + r.h;
+  });
+}
+
 function onPointerDown(e: PointerEvent): void {
-  if (!ctx || e.button > 0) return;
+  if (!ctx || e.currentTarget !== ctx.svg || e.button > 0) return;
   const tool = store.get().tool;
+  const start = local(e);
+  const media = ctx.frame.classList.contains("on-paper");
+  const surface = media ? inkSurfaceAt(ctx, start) : undefined;
+  if (media && !surface) return;
   if (tool === "eraser") {
     const mark = (e.target as Element).closest?.("[data-key]") as SVGGElement | null;
     if (mark) void erase(mark.dataset.key!);
@@ -103,11 +205,10 @@ function onPointerDown(e: PointerEvent): void {
   }
   if (tool !== "pen" && tool !== "arrow") return;
   e.preventDefault();
-  closePopover();
+  if (openCommentKey(true)) closeComment();
   const svg = ctx.svg;
   svg.setPointerCapture(e.pointerId);
   store.set({ marking: true });
-  const start = local(e);
   const width = e.pointerType === "pen" && e.pressure > 0 ? 1.6 + e.pressure * 2.4 : 2.6;
 
   if (tool === "arrow") {
@@ -127,8 +228,9 @@ function onPointerDown(e: PointerEvent): void {
       svg.removeEventListener("pointerup", up);
       svg.removeEventListener("pointercancel", up);
       store.set({ marking: false });
+      const destination = ctx && media ? inkSurfaceAt(ctx, end) : undefined;
       if (Math.hypot(end.x - start.x, end.y - start.y) < 14) { group.remove(); return; }
-      void finishArrow(group, start, end);
+      finishArrow(group, start, end, surface, destination ?? surface);
     };
     svg.addEventListener("pointermove", move);
     svg.addEventListener("pointerup", up);
@@ -140,7 +242,7 @@ function onPointerDown(e: PointerEvent): void {
   if (!collecting) {
     const group = svgEl("g", { class: "mark draft" });
     svg.append(group);
-    collecting = { strokes: [], paths: [], group };
+    collecting = { surface, strokes: [], paths: [], group };
   }
   const points: Pt[] = [start];
   const path = svgEl("path", { d: `M${start.x} ${start.y}`, style: { strokeWidth: String(width) } });
@@ -302,20 +404,12 @@ function targetLabel(t: Target): string {
   return [where, q ? `"${q.length > 50 ? `${q.slice(0, 47)}…` : q}"` : ""].filter(Boolean).join(" · ");
 }
 
-function targetForRegion(region: Rect): Target & { page?: number; region?: [number, number, number, number] } {
-  const page = ctx!.page;
-  if (page.kind === "image" || page.kind === "svg") {
-    const img = ctx!.body.querySelector("img");
-    if (img) return { region: normalized(region, rectOf(img)), label: "Region of the image" };
-  }
-  if (page.kind === "pdf") {
-    const cy = region.y + region.h / 2;
-    const pages = [...ctx!.body.querySelectorAll<HTMLElement>(".pdf-page")];
-    const box = pages.find((p) => { const r = rectOf(p); return cy >= r.y && cy <= r.y + r.h; }) ?? pages[0];
-    if (box) {
-      const n = Number(box.dataset.page);
-      return { page: n, region: normalized(region, rectOf(box)), label: `Page ${n}` };
-    }
+function targetForRegion(region: Rect, surface?: HTMLElement): Target & { page?: number; region?: [number, number, number, number] } {
+  if (surface) {
+    const page = surface.dataset.page;
+    const area = normalized(region, rectOf(surface));
+    return page ? { page: Number(page), region: area, label: `Page ${page}` }
+      : { region: area, label: "Region of the image" };
   }
   const small = region.h < 70 && region.w < 520;
   if (small) {
@@ -404,7 +498,7 @@ async function snapshot(region: Rect, inkPaths: string[]): Promise<Blob | undefi
       g.fillText(mm[0], wr.x, wr.y + wr.h * 0.78);
     }
   }
-  g.strokeStyle = css.getPropertyValue("--ink").trim() || "#0E7C7B";
+  g.strokeStyle = css.getPropertyValue("--ink").trim() || "#1F5FD1";
   g.lineWidth = 2.6;
   g.lineCap = "round";
   g.lineJoin = "round";
@@ -416,7 +510,7 @@ async function uploadSnapshot(region: Rect, paths: string[]): Promise<string | n
   try {
     const blob = await snapshot(region, paths);
     if (!blob) return null;
-    const r = await api.upload<{ attachment_id: string }>("/api/attachments", new Blob([blob], { type: "image/png" }));
+    const r = await api.upload<{ attachment_id: string }>("/api/attachments", new Blob([blob], { type: "image/png" }), { timeoutMs: 8_000 });
     return r.attachment_id;
   } catch {
     return null; // a note without a picture is still a note
@@ -425,390 +519,474 @@ async function uploadSnapshot(region: Rect, paths: string[]): Promise<string | n
 
 // ------------------------------------------------------------------ finishing marks
 
-async function finishPen(): Promise<void> {
+function finishPen(): void {
   const c = collecting;
   collecting = undefined;
-  if (!c || !ctx || !c.strokes.length) { c?.group.remove(); return; }
-  const all = c.strokes.flat();
-  const region = bbox(all);
-  const target = targetForRegion(region);
+  if (!c || !ctx?.frame.contains(c.group) || !c.strokes.length) { c?.group.remove(); return; }
+  const rect = bbox(c.strokes.flat());
   const paths = c.paths.map((p) => p.getAttribute("d") ?? "");
-  const key = newKey("note");
-  c.group.dataset.key = key;
-  showTarget(region);
-  openPopover({ key, region, label: target.label ?? "", binary: ctx.page.kind !== "page" });
-  const attachment = await uploadSnapshot(region, paths);
-  await saveDraft({
-    client_key: key, tool: "pen", anchor: stripLabel(target), attachment_id: attachment,
-    ink: { paths, frame: { width: ctx.frame.scrollWidth, height: ctx.frame.scrollHeight } },
-  });
+  const surface = c.surface && (inkSurfaceAt(ctx, { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 }) ?? c.surface);
+  openDrawing(c.group, "pen", rect, targetForRegion(rect, surface), paths);
 }
 
-async function finishArrow(group: SVGGElement, a: Pt, b: Pt): Promise<void> {
+function finishArrow(group: SVGGElement, a: Pt, b: Pt, surface?: HTMLElement, destination?: HTMLElement): void {
+  if (!ctx?.frame.contains(group)) return;
+  const from = targetForRegion({ x: a.x - 20, y: a.y - 10, w: 40, h: 40 }, surface);
+  const to = targetForRegion({ x: b.x - 20, y: b.y - 10, w: 40, h: 40 }, destination);
+  const label = `${from.label ?? "here"} → ${to.label ?? "there"}`;
+  const paths = [...group.querySelectorAll("path")].map((p) => p.getAttribute("d") ?? "");
+  openDrawing(group, "arrow", bbox([a, b]), { ...from, to, label }, paths);
+}
+
+function openDrawing(group: SVGGElement, tool: "pen" | "arrow", rect: Rect, anchor: Note["anchor"], paths: string[]): void {
   if (!ctx) return;
-  const from = targetForRegion({ x: a.x - 20, y: a.y - 10, w: 40, h: 20 });
-  const to = targetForRegion({ x: b.x - 20, y: b.y - 10, w: 40, h: 20 });
+  const { frame, page } = ctx;
   const key = newKey("note");
   group.dataset.key = key;
-  const region = bbox([a, b]);
-  const label = `${from.label ?? "here"} → ${to.label ?? "there"}`;
-  openPopover({ key, region, label, binary: ctx.page.kind !== "page" });
-  const paths = [...group.querySelectorAll("path")].map((p) => p.getAttribute("d") ?? "");
-  const attachment = await uploadSnapshot(region, paths);
-  const fromT = stripLabel(from);
-  await saveDraft({
-    client_key: key, tool: "arrow",
-    anchor: { ...fromT, to: stripLabel(to) as Target },
-    attachment_id: attachment,
-    ink: { paths, frame: { width: ctx.frame.scrollWidth, height: ctx.frame.scrollHeight } },
+  closeComment();
+  showTarget(rect);
+  openComment({
+    page, frame, rect, label: anchor?.label ? `Drawing · ${anchor.label}` : "Drawing",
+    draft: {
+      path: page.path, doc_blob: page.hash, client_key: key, tool, anchor,
+      ink: { paths, frame: { width: frame.scrollWidth, height: frame.scrollHeight } },
+    },
+    picture: () => uploadSnapshot(rect, paths),
+    cancelDrawing: () => group.remove(),
+    cleanup: () => showTarget(undefined),
   });
-}
-
-function stripLabel<T extends { label?: string }>(t: T): T {
-  return { ...t };
-}
-
-async function saveDraft(fields: Partial<Note> & { client_key: string }): Promise<Note | undefined> {
-  if (!ctx) return undefined;
-  try {
-    const note = await api.post<Note>("/api/annotations", { path: ctx.page.path, doc_blob: ctx.page.hash, ...fields });
-    const notes = store.get().notes.filter((n) => n.client_key !== note.client_key);
-    store.set({ notes: [...notes, note] });
-    return note;
-  } catch (err) {
-    fail(err);
-    return undefined;
-  }
 }
 
 async function erase(key: string): Promise<void> {
   const note = store.get().notes.find((n) => n.client_key === key);
-  if (note && !["draft", "unresolved", ...FINAL, "failed"].includes(note.status)) {
-    toast("That note was already sent");
+  if (note && !finalComment(note) && !["draft", "unresolved", "failed"].includes(note.status)) {
+    toast("That comment was already sent");
     return;
   }
   ctx?.svg.querySelector(`[data-key="${CSS.escape(key)}"]`)?.remove();
-  if (note) {
-    await api.del(`/api/annotations/${note.annotation_id}`).catch(fail);
-    store.set({ notes: store.get().notes.filter((n) => n.client_key !== key) });
-  }
+  const draft = note ?? (ctx && pendingCommentDrafts(ctx.page.path).find((item) => item.client_key === key));
+  if (draft) await removeCommentDraft(draft, note?.annotation_id, Boolean(note && note.status !== "draft" && note.status !== "unresolved"));
 }
 
-// ------------------------------------------------------------------ popover and bubble
+// ------------------------------------------------------------------ text selection
 
-function openPopover(args: { key: string; region: Rect; label: string; binary: boolean; text?: string; fromSelection?: { quote: Quote; lines: [number, number] } }): void {
-  if (!ctx) return;
-  closePopover();
-  closeBubble();
-  const bot = botById(ctx.page.owner);
-  const area = h("textarea", {
-    rows: 2, placeholder: `Tell ${bot?.name ?? "the agent"} what to change…`, "aria-label": "Instruction",
-  }) as HTMLTextAreaElement;
-  area.value = args.text ?? "";
-  let saveTimer: number | undefined;
-  const persistText = (): void => {
-    clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(() => {
-      if (!args.fromSelection) void saveDraft({ client_key: args.key, instruction: area.value });
-    }, 350);
-  };
-  const grow = (): void => { area.style.height = "auto"; area.style.height = `${Math.min(180, area.scrollHeight)}px`; };
-  area.addEventListener("input", () => { grow(); persistText(); });
-  const queue = async (): Promise<void> => {
-    clearTimeout(saveTimer);
-    const text = area.value;
-    // Close this popover now, not after the save: a mark started meanwhile must keep its own.
-    if (popover?.key === args.key) closePopover();
-    if (args.fromSelection) await saveSelection(args.key, args.fromSelection, text);
-    else await saveDraft({ client_key: args.key, instruction: text });
-  };
-  const send = async (): Promise<void> => {
-    await queue();
-    await sendDrafts();
-  };
-  area.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      void (e.altKey ? queue() : send());
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      cancelMark(args.key);
-    }
-  });
-  const chips = (args.binary ? QUICK_BINARY : QUICK).map((c) => h("button", {
-    class: "chip", type: "button",
-    onclick: () => { area.value = area.value ? `${area.value} ${c.toLowerCase()}` : c; grow(); persistText(); area.focus(); },
-  }, c));
-  const el = h("div", { class: "popover", role: "dialog", "aria-label": "Note" },
-    h("div", { class: "target" }, icon("pin", 13), h("strong", null, args.label || "Mark"),
-      h("span", null, `→ ${bot?.name ?? "owner"}`)),
-    area,
-    h("div", { class: "chips" }, chips),
-    h("div", { class: "actions" },
-      h("button", { class: "btn", type: "button", title: "⌥Enter", onclick: () => void queue() }, "Add to batch"),
-      h("button", { class: "btn primary", type: "button", title: "Enter", onclick: () => void send() }, icon("send", 14), "Send")));
-  // On a phone the note is a bottom sheet; it lives on <body> so no scroll container can
-  // layer it under the tool pill or the tab bar (WebKit composites scrollers separately).
-  if (isMobile()) { document.body.append(el); document.body.classList.add("note-open"); }
-  else ctx.frame.append(el);
-  const x = Math.min(args.region.x + args.region.w + 12, ctx.frame.clientWidth - 352);
-  const y = args.region.y + args.region.h + 10;
-  el.style.left = `${Math.max(8, x)}px`;
-  el.style.top = `${y}px`;
-  const stopOutside = onOutside(el, () => { void queue(); });
-  popover = {
-    el, key: args.key,
-    close: () => {
-      stopOutside();
-      clearTimeout(saveTimer);
-      el.remove();
-      document.body.classList.remove("note-open");
-      showTarget(undefined);
-    },
-  };
-  requestAnimationFrame(() => { area.focus({ preventScroll: true }); grow(); });
-}
-
-function closePopover(): void {
-  popover?.close();
-  popover = undefined;
-}
-
-function cancelMark(key: string): void {
-  closePopover();
-  void erase(key);
-}
-
-let bubble: HTMLElement | undefined;
-
-function closeBubble(): void {
-  bubble?.remove();
-  bubble = undefined;
-}
-
-/** Text selected in Read mode: offer the Ask bubble and share it with the chat composer. */
+/** Offer a comment about the selected words and share them with chat. */
 function onSelection(): void {
-  if (!ctx || store.get().tool !== "read") return;
+  if (!ctx || (store.get().tool !== "read" && store.get().tool !== "point")) return;
   const sel = window.getSelection();
-  if (!sel || sel.isCollapsed || !sel.rangeCount) { store.set({ selection: null }); closeBubble(); return; }
+  if (!sel || sel.isCollapsed || !sel.rangeCount) { store.set({ selection: null }); return; }
   const range = sel.getRangeAt(0);
   if (!ctx.body.contains(range.commonAncestorContainer)) return;
   const text = sel.toString().trim();
   if (text.length < 2) return;
-  const startBlock = (range.startContainer.parentElement?.closest("[data-line]") ?? null) as HTMLElement | null;
-  const endBlock = (range.endContainer.parentElement?.closest("[data-line]") ?? null) as HTMLElement | null;
+  const blockOf = (node: Node): HTMLElement | null => (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>("[data-line]") ?? null;
+  const startBlock = blockOf(range.startContainer);
+  const endBlock = blockOf(lastSelectedNode(range, ctx.body));
   if (!startBlock || !endBlock) return;
   const a = Number((startBlock.dataset.line ?? "1-1").split("-")[0]);
   const b = Number((endBlock.dataset.line ?? "1-1").split("-")[1]);
   const lines: [number, number] = [Math.min(a, b), Math.max(a, b)];
-  const quote = startBlock === endBlock ? quoteIn(startBlock, text) : { exact: text.replace(/\s+/g, " ").slice(0, 4000) };
+  const before = document.createRange();
+  before.selectNodeContents(startBlock);
+  before.setEnd(range.startContainer, range.startOffset);
+  const previousQuote = startBlock === endBlock ? quoteIn(startBlock, text) : { exact: text.replace(/\s+/g, " ").slice(0, 4000) };
+  const quote = selectionQuote(ctx.page, lines, text, before.toString()) ?? previousQuote;
   store.set({ selection: { text: text.slice(0, 4000), path: ctx.page.path } });
   const rect = range.getBoundingClientRect();
   const f = ctx.frame.getBoundingClientRect();
   const region: Rect = { x: rect.left - f.left, y: rect.top - f.top, w: rect.width, h: rect.height };
-  closeBubble();
-  const bot = botById(ctx.page.owner);
-  const input = h("textarea", { rows: 1, placeholder: `Ask ${bot?.name ?? "the agent"} to…`, "aria-label": "Ask about the selection" }) as HTMLTextAreaElement;
-  const key = newKey("note");
-  const target = { quote, lines };
-  const go = async (queueOnly: boolean): Promise<void> => {
-    const instruction = input.value.trim();
-    if (!instruction) return;
-    await saveSelection(key, target, instruction);
-    closeBubble();
-    window.getSelection()?.removeAllRanges();
-    if (!queueOnly) await sendDrafts();
-  };
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void go(e.altKey); }
-    if (e.key === "Escape") closeBubble();
+  const { page, frame } = ctx;
+  const draft = matchingCommentDraft(page.path, (item) =>
+    item.tool === "select" && !pointedLabel(item) && item.anchor?.lines?.[0] === lines[0] && item.anchor?.lines?.[1] === lines[1]
+      && [quote, previousQuote].some((q) => item.anchor?.quote?.exact === q.exact && item.anchor.quote.prefix === q.prefix
+        && item.anchor.quote.suffix === q.suffix),
+  );
+  openComment({
+    page, frame, rect: region, label: "Selection", fromSelection: true,
+    draft: draft ?? { path: page.path, doc_blob: page.hash, client_key: newKey("note"), tool: "select", anchor: { quote, lines } },
   });
-  bubble = h("div", { class: "popover ask-bubble", role: "dialog", "aria-label": "Ask about the selection" },
-    h("div", { class: "target" }, icon("comment", 13), h("strong", null, targetLabel(target))),
-    input,
-    h("div", { class: "chips" }, ["Rewrite", "Shorten", "Explain"].map((c) => h("button", {
-      class: "chip", type: "button", onclick: () => { input.value = c; void go(false); },
-    }, c))),
-    h("div", { class: "actions" },
-      h("button", { class: "btn small", type: "button", onclick: () => void go(true) }, "Add to batch"),
-      h("button", { class: "btn small primary", type: "button", onclick: () => void go(false) }, "Send")));
-  if (isMobile()) document.body.append(bubble);
-  else ctx.frame.append(bubble);
-  bubble.style.left = `${Math.max(8, Math.min(region.x, ctx.frame.clientWidth - 330))}px`;
-  bubble.style.top = `${region.y + region.h + 8}px`;
-  bubble.addEventListener("pointerdown", (e) => e.stopPropagation());
 }
 
-async function saveSelection(key: string, target: { quote: Quote; lines: [number, number] }, instruction: string): Promise<void> {
-  await saveDraft({ client_key: key, tool: "select", anchor: { lines: target.lines, quote: target.quote }, instruction });
-}
-
-// ------------------------------------------------------------------ sending
-
-export async function sendDrafts(): Promise<void> {
-  if (!ctx) return;
-  const page = ctx.page;
-  const drafts = store.get().notes.filter((n) => n.status === "draft" || n.status === "unresolved");
-  if (!drafts.length) return;
-  try {
-    const r = await api.post<{ thread_id?: string; recipient: string; sent: Note[]; unresolved: Note[] }>("/api/annotations/send", {
-      path: page.path, keys: drafts.map((n) => n.client_key), idempotency_key: newKey("send"),
-    });
-    const bot = botById(r.recipient);
-    if (r.sent.length) {
-      toast(`Sent ${r.sent.length} note${r.sent.length === 1 ? "" : "s"} to ${bot?.name ?? "the agent"}`);
-      // The notes start a conversation of their own: show it.
-      if (!store.get().pinned && r.thread_id) openThread(r.recipient, r.thread_id);
-    }
-    if (r.unresolved.length) {
-      toast(`${r.unresolved.length} note${r.unresolved.length === 1 ? "" : "s"} no longer point at one place; redraw ${r.unresolved.length === 1 ? "it" : "them"}`, { error: true });
-    }
-    store.set({ tool: "read" });
-    await loadNotes();
-  } catch (err) {
-    fail(err);
+// A browser may end a triple click at offset zero of the following paragraph.
+function lastSelectedNode(range: Range, body: HTMLElement): Node {
+  let node = range.endContainer;
+  if (range.endOffset > 0) {
+    if (!(node instanceof Element)) return node;
+    node = node.childNodes[range.endOffset - 1] ?? node;
+  } else {
+    while (node !== body && !node.previousSibling && node.parentNode) node = node.parentNode;
+    if (!node.previousSibling || node === body) return range.endContainer;
+    node = node.previousSibling;
   }
-}
-
-async function discardDrafts(): Promise<void> {
-  const drafts = store.get().notes.filter((n) => n.status === "draft");
-  for (const n of drafts) await api.del(`/api/annotations/${n.annotation_id}`).catch(() => {});
-  store.set({ notes: store.get().notes.filter((n) => n.status !== "draft") });
+  while (node.lastChild) node = node.lastChild;
+  return node;
 }
 
 // ------------------------------------------------------------------ marks and pins
 
+function regionRect(note: Note, body: HTMLElement): Rect | undefined {
+  const region = note.anchor?.region;
+  if (!region) return undefined;
+  const page = note.anchor?.page;
+  const element = page === undefined ? body.querySelector(".image-view img")
+    : [...body.querySelectorAll<HTMLElement>(".pdf-page")].find((box) => Number(box.dataset.page) === page);
+  if (!element) return undefined;
+  const [x, y, w, h] = region;
+  const box = rectOf(element);
+  return { x: box.x + x * box.w, y: box.y + y * box.h, w: w * box.w, h: h * box.h };
+}
+
+function noteBlock(note: Note, body: HTMLElement, page: PageData): HTMLElement | undefined {
+  const pointed = pointedBlock(body, page, note);
+  if (pointed) return pointed;
+  const line = commentLine(page, note);
+  return line === undefined ? undefined : pageBlockAtLine(body, line);
+}
+
+export function showNoteCommentPlace(note: Note): void {
+  if (!ctx || !ctx.frame.isConnected || ctx.page.path !== note.path || note.status === "unresolved") return;
+  const { body, frame, page, svg } = ctx;
+  const stale = note.doc_blob && page.hash && note.doc_blob !== page.hash;
+  if (note.anchor?.lines) {
+    const block = noteBlock(note, body, page);
+    if (block) {
+      block.scrollIntoView({ block: "center" });
+      flashPageTarget(block);
+    }
+    return;
+  }
+  const region = !stale ? regionRect(note, body) : undefined;
+  const drawing = [...svg.querySelectorAll<SVGGElement>("g.mark")].find((mark) => mark.dataset.key === note.client_key);
+  const rect = region ?? (drawing ? rectOf(drawing) : undefined);
+  if (!rect) {
+    const text = !stale && !note.anchor?.region && !note.ink ? body.querySelector<HTMLElement>(".plain-text") : null;
+    if (text) { text.scrollIntoView({ block: "center" }); flashPageTarget(text); }
+    return;
+  }
+  frame.querySelector(".comment-region-flash")?.remove();
+  const target = h("span", {
+    class: "comment-region-flash",
+    "aria-hidden": "true",
+    style: { left: rect.x, top: rect.y, width: Math.max(4, rect.w), height: Math.max(4, rect.h) },
+  });
+  // Coordinates are relative to the page frame. The overlay does not take part in layout.
+  frame.append(target);
+  target.scrollIntoView({ block: "center", inline: "nearest" });
+  flashPageTarget(target, () => target.remove());
+}
+
+export function editNoteComment(note: Note, restoreFocus: () => HTMLElement | null): void {
+  if (!ctx || !ctx.frame.isConnected || ctx.page.path !== note.path) return;
+  const { body, frame, page, svg } = ctx;
+  showNoteCommentPlace(note);
+  const block = noteBlock(note, body, page);
+  const drawing = [...svg.querySelectorAll<SVGGElement>("g.mark")].find((mark) => mark.dataset.key === note.client_key);
+  const rect = (block ? rectOf(block) : regionRect(note, body))
+    ?? (drawing ? rectOf(drawing) : { x: 8, y: body.offsetTop, w: 1, h: 1 });
+  const label = note.tool === "select" ? "Selection" : note.anchor?.label ? `Drawing · ${note.anchor.label}` : "Drawing";
+  openComment({ page, frame, rect, label, draft: note, block, restoreFocus });
+}
+
 function renderMarks(): void {
   if (!ctx) return;
-  const { svg, pins, page, frame } = ctx;
-  const notes = store.get().notes.filter((n) => n.path === page.path);
+  const active = ctx;
+  const { svg, pins, page, frame, body } = active;
+  const s = store.get();
+  const { all, open } = pageComments({ ...s, page });
+  const blocks = new Map(open.map((note) => [note, noteBlock(note, body, page)]));
+  const places = groupCommentPins(open, (note) => {
+    const line = blocks.get(note)?.dataset.line;
+    return line ? `block:${line}` : commentPlace(note);
+  });
+  const oldPins = new Map([...pins.querySelectorAll<HTMLButtonElement>(".pin")].map((button) => [button.dataset.commentPlace, button]));
   // Keep the strokes of a mark still being drawn.
   for (const g of [...svg.querySelectorAll<SVGGElement>("g.mark")]) {
     if (collecting?.group === g) continue;
-    if (popover && g.dataset.key === popover.key && !notes.some((n) => n.client_key === g.dataset.key)) continue;
+    if (g.dataset.key && g.dataset.key === openCommentKey(true) && !all.some((n) => n.client_key === g.dataset.key)) continue;
     g.remove();
   }
-  replace(pins);
   const width = frame.scrollWidth || 1;
-  let index = 0;
-  for (const n of notes) {
+  const drawingTops = new Map<string, number>();
+  for (const n of open) {
     const stale = n.doc_blob && page.hash && n.doc_blob !== page.hash;
-    // Outcomes stay visible while the change they caused is on screen; older ones are done.
-    const ofThisChange = !!page.change && !!n.updated_at && n.updated_at >= page.change.at;
-    if (FINAL.has(n.status) && stale && !ofThisChange) continue;
-    index++;
-    let top: number | undefined;
-    if (n.ink?.paths?.length && !stale) {
-      const k = n.ink.frame.width ? width / n.ink.frame.width : 1;
-      const g = svgEl("g", { class: ["mark", n.status === "draft" ? "draft" : FINAL.has(n.status) ? "final" : n.status], dataset: { key: n.client_key } });
-      if (k !== 1) g.setAttribute("transform", `scale(${k})`);
-      for (const d of n.ink.paths) {
-        g.append(svgEl("path", { d, class: n.tool === "arrow" && d.includes("Z") ? "arrowhead" : undefined }));
+    if (!n.ink?.paths?.length || stale) continue;
+    const scale = n.ink.frame.width ? width / n.ink.frame.width : 1;
+    const g = svgEl("g", { class: ["mark", finalComment(n) ? "final" : n.status], dataset: { key: n.client_key } });
+    if (scale !== 1) g.setAttribute("transform", `scale(${scale})`);
+    for (const d of n.ink.paths) {
+      g.append(svgEl("path", { d, class: n.tool === "arrow" && d.includes("Z") ? "arrowhead" : undefined }));
+    }
+    svg.append(g);
+    try { drawingTops.set(n.client_key, g.getBBox().y * scale); } catch { /* The SVG is still attaching. */ }
+  }
+  const buttons = places.map((pin) => {
+    const note = pin.notes[0]!;
+    const block = blocks.get(note);
+    const top = block ? rectOf(block).y : (regionRect(note, body)?.y ?? drawingTops.get(note.client_key) ?? 0);
+    const button = oldPins.get(pin.key) ?? h("button", {
+      type: "button", dataset: { commentPlace: pin.key },
+    }, h("span", { class: "pin-mark", "aria-hidden": "true" }));
+    button.className = `pin ${pin.state}`;
+    button.title = pin.label;
+    button.setAttribute("aria-label", pin.label);
+    if (button.dataset.mark !== pin.mark) {
+      button.dataset.mark = pin.mark;
+      replace(button.firstElementChild!, pin.mark === "✓" ? icon("check", 12) : pin.mark);
+    }
+    button.onclick = () => {
+      if (pinOpensDraft(pin, store.get().user?.id)) {
+        const rect = { x: frame.clientWidth - 360, y: top, w: 1, h: 1 };
+        const target = note.anchor?.label ?? targetLabel(note.anchor ?? {});
+        const label = note.tool === "select" ? "Selection" : target ? `Drawing · ${target}` : "Drawing";
+        openComment({ page, frame, rect, label, draft: note, block });
+        return;
       }
-      svg.append(g);
-      try { top = g.getBBox().y * k; } catch { top = undefined; }
-    }
-    if (top === undefined && n.anchor?.lines) {
-      const el = ctx.body.querySelector<HTMLElement>(`[data-line^="${n.anchor.lines[0]}-"]`);
-      if (el) top = rectOf(el).y;
-    }
-    if (top === undefined) top = 0;
-    const label = `${index}`;
-    pins.append(h("button", {
-      class: ["pin", n.status],
-      style: { top: `${top}px` },
-      title: `${statusWord(n)}${n.instruction ? `: ${n.instruction}` : ""}${n.reason ? ` (${n.reason})` : ""}`,
-      "aria-label": `Note ${label}, ${statusWord(n)}`,
-      onclick: () => {
-        if (n.status === "draft" || n.status === "unresolved") {
-          openPopover({ key: n.client_key, region: { x: frame.clientWidth - 360, y: top!, w: 1, h: 1 }, label: n.anchor?.label ?? targetLabel(n.anchor ?? {}), binary: page.kind !== "page", text: n.instruction });
-        } else {
-          toast(`${statusWord(n)}${n.reason ? `: ${n.reason}` : ""}`);
-        }
-      },
-    }, n.status === "applied" || n.status === "done" ? icon("check", 12) : label));
+      const before = block?.getBoundingClientRect().top;
+      const scroll = frame.closest<HTMLElement>(".page-scroll");
+      const beforeWidth = scroll?.clientWidth;
+      const beforeHeight = scroll?.clientHeight;
+      const row = pin.state === "unresolved" ? pin.notes.find((item) => item.status === "unresolved")! : note;
+      openPageCommentsAt(row, () => [...pins.querySelectorAll<HTMLButtonElement>(".pin")]
+        .find((el) => el.dataset.commentPlace === pin.key) ?? null);
+      const holdBlock = () => {
+        if (!ctx || ctx.page.path !== page.path || before === undefined || !scroll) return;
+        const narrower = scroll.clientWidth < beforeWidth!;
+        const shorter = scroll.clientHeight < beforeHeight!;
+        if (!narrower && !shorter) return;
+        const currentBlock = ctx === active ? block : noteBlock(note, ctx.body, ctx.page);
+        if (!currentBlock?.isConnected) return;
+        const target = currentBlock.getBoundingClientRect();
+        const canvas = scroll.getBoundingClientRect();
+        const wanted = narrower ? before : target.top;
+        // Keep the old height when the canvas narrows. If the list takes the
+        // lower half, use the last position that still shows the whole block.
+        const last = Math.max(canvas.top, canvas.bottom - target.height - 1);
+        const top = shorter ? Math.min(last, Math.max(canvas.top, wanted)) : wanted;
+        scroll.scrollTop += target.top - top;
+      };
+      requestAnimationFrame(() => {
+        holdBlock();
+        // The header can give way to a second row once its new width has been measured.
+        requestAnimationFrame(holdBlock);
+      });
+    };
+    oldPins.delete(pin.key);
+    return { button, top };
+  }).sort((a, b) => a.top - b.top);
+  for (const old of oldPins.values()) old.remove();
+  const tap = buttons[0]?.button.offsetHeight || 44;
+  // The header's touch targets extend below the first row of the page.
+  let nextTop = 23;
+  for (const [i, { button, top }] of buttons.entries()) {
+    const displayedTop = Math.max(nextTop, top);
+    button.style.top = `${displayedTop}px`;
+    nextTop = displayedTop + tap;
+    if (pins.children[i] !== button) pins.insertBefore(button, pins.children[i] ?? null);
   }
   renderPill();
-}
-
-function statusWord(n: Note): string {
-  return ({
-    draft: "Draft, not sent", sent: "Sent", working: "The agent is working on it", applied: "Applied",
-    answered: "Answered in chat", declined: "Declined", done: "Done, no changes", unresolved: "Page changed, redraw this mark",
-    failed: "Failed",
-  } as Record<string, string>)[n.status] ?? n.status;
 }
 
 // ------------------------------------------------------------------ tool pill
 
 let pillEl: HTMLElement | undefined;
+let lastPillSig = "";
+let headerComment: ReturnType<typeof commentButton> | undefined;
 
 export function mountToolPill(): HTMLElement {
+  if (pillEl) return pillEl;
   pillEl = h("div", { class: "tool-pill", role: "toolbar", "aria-label": "Page tools" });
-  store.on(["route", "page", "notes", "tool", "bots"], renderPill);
+  lastPillSig = "";
+  store.on(["route", "page", "notes", "tool", "bots", "space", "duo", "layoutTick"], renderPill);
   renderPill();
   return pillEl;
 }
 
-const TOOLS: { tool: Tool; icon: string; label: string; key: string }[] = [
-  { tool: "read", icon: "cursor", label: "Read and select", key: "V" },
-  { tool: "pen", icon: "pen", label: "Pen: circle, box, underline", key: "P" },
-  { tool: "arrow", icon: "arrow", label: "Arrow: move this there", key: "A" },
-  { tool: "eraser", icon: "eraser", label: "Eraser", key: "E" },
-];
+export function toolPill(): HTMLElement {
+  return pillEl ?? mountToolPill();
+}
 
 function renderPill(): void {
   if (!pillEl) return;
   const s = store.get();
-  // Apps are not marked up: the pen and the arrow are for pages.
-  const show = s.route.view === "page" && !!s.page && s.page.kind !== "app";
+  const drafts = draftNoteCount(s);
+  const space = s.page?.kind === "app" && levelFor(s.route, s.page, s.bots)?.level === "space";
+  const showTools = canMarkCurrentPage(s) && (!space || isCommenting(s));
+  const show = showTools || (space && drafts > 0);
+  const canDiscard = s.notes.some((item) => item.path === s.page?.path && item.status === "draft");
+  const botName = show ? (botById(s.page!.owner)?.name ?? "the agent") : "";
+  const sig = show ? `1\x1f${s.page?.path}\x1f${s.page?.kind}\x1f${showTools}\x1f${drafts}\x1f${canDiscard}\x1f${botName}\x1f${openCommentCount(s)}` : "0";
+  if (sig === lastPillSig) {
+    syncPillMode(s);
+    return;
+  }
+  lastPillSig = sig;
+
   pillEl.classList.toggle("hidden", !show);
   if (!show) return;
-  const drafts = s.notes.filter((n) => n.status === "draft" || n.status === "unresolved").length;
-  const bot = botById(s.page!.owner);
+
+  const active = document.activeElement;
+  let focusSel: string | null = null;
+  if (active instanceof HTMLElement && pillEl.contains(active)) {
+    if (active.matches(".comment-btn")) focusSel = ".comment-btn";
+    else if (active.matches(".send")) focusSel = ".send";
+    else if (active.matches(".discard")) focusSel = ".discard";
+    else if (active.matches(".tool[data-tool]")) {
+      const t = active.dataset.tool;
+      if (t) focusSel = `.tool[data-tool="${CSS.escape(t)}"]`;
+    }
+  }
+
+  headerComment = showTools ? commentButton("note") : undefined;
+  const tools = markToolsFor(s);
+  const buttons = tools.map((t) => h("button", {
+      class: "tool", title: `${t.label} (${t.key})`, "aria-label": t.label, type: "button",
+      dataset: { tap: "extended", tool: t.tool },
+      onclick: () => store.set({ tool: t.tool }),
+    }, icon(t.icon, 18)));
+  const seg = showTools ? h("span", { class: "tool-seg" }, buttons, headerComment?.button) : null;
+  const tray = commentTray("header");
+  tray.update(s);
   replace(pillEl,
-    TOOLS.map((t) => h("button", {
-      class: ["tool", s.tool === t.tool && "active"], title: `${t.label} (${t.key})`, "aria-label": t.label,
-      "aria-pressed": s.tool === t.tool ? "true" : "false",
-      onclick: () => store.set({ tool: s.tool === t.tool && t.tool !== "read" ? "read" : t.tool }),
-    }, icon(t.icon, 18))),
-    drafts ? [
-      h("span", { class: "divider" }),
-      h("button", { class: "send", onclick: () => void sendDrafts(), title: "Send (⌘Enter)" }, icon("send", 15),
-        h("span", null, `Send ${drafts}`, h("span", { class: "send-label-long" }, ` note${drafts === 1 ? "" : "s"} to ${bot?.name ?? "the agent"}`))),
-      h("button", { class: "discard", title: "Discard drafts", "aria-label": "Discard drafts", onclick: () => void discardDrafts() }, icon("x", 14)),
-    ] : null);
+    drafts ? tray.send : null,
+    canDiscard ? tray.discard : null,
+    seg,
+  );
+  syncPillMode(s);
+
+  if (focusSel && pillEl.isConnected) {
+    const target = pillEl.querySelector<HTMLElement>(focusSel)
+      ?? pillEl.querySelector<HTMLElement>(".tool-seg:not([data-tools-idle]) button.tool, [data-tools-idle] .comment-btn");
+    if (target && getComputedStyle(target).display !== "none") {
+      target.focus({ preventScroll: true });
+    }
+  }
 }
 
-// ------------------------------------------------------------------ phone bot sheet
+function syncPillMode(s: ReturnType<typeof store.get>): void {
+  const seg = pillEl?.querySelector<HTMLElement>(".tool-seg");
+  if (!seg) return;
+  seg.toggleAttribute("data-tools-idle", !isCommenting(s));
+  for (const tool of seg.querySelectorAll<HTMLElement>("button.tool")) {
+    tool.setAttribute("aria-pressed", String(tool.dataset.tool === s.tool));
+  }
+  headerComment?.update(s);
+}
 
-export function mountPeek(): HTMLElement {
-  const el = h("div", { class: "peek" });
+// ------------------------------------------------------------------ phone dock
+
+export function mountDock(): HTMLElement {
+  const el = h("div", { class: "dock hidden" });
+  let askOwnerKey: string | null = null;
+
+  const askBtn = h("button", {
+    class: "field",
+    type: "button",
+    onclick: () => {
+      const s = store.get();
+      if (isPhoneTabMode(s)) {
+        openPhonePageChat(() => askBtn, "chat");
+        return;
+      }
+      const owner = botById(s.page?.owner) ?? botById(s.botId);
+      if (owner) selectBot(owner.id);
+      showChat();
+      setTimeout(() => (document.querySelector(".composer textarea") as HTMLTextAreaElement | null)?.focus(), 30);
+    },
+  });
+
+  const toggle = commentButton("dock");
+  const tray = commentTray("dock");
+
+  const toolBtns = MARK_TOOLS.map((tool) => ({
+    tool: tool.tool,
+    button: h("button", {
+      class: "tool-tab", type: "button", dataset: { tool: tool.tool }, "aria-label": tool.label, "aria-pressed": "false",
+      onclick: () => store.set({ tool: tool.tool }),
+    }, icon(tool.icon, 18), h("span", null, tool.label)),
+  }));
+  const drawTools = h("div", { class: "dock-draw-tools" }, toolBtns.map((item) => item.button));
+  const pointHint = h("span", { class: "dock-comment-hint" }, "Tap a card to comment");
+  const openCommentsBtn = h("button", {
+    class: "btn quiet dock-open-comments hidden",
+    type: "button",
+    onclick: () => openPhonePageChat(
+      () => el.classList.contains("is-active") && !openCommentsBtn.classList.contains("hidden") ? openCommentsBtn : toggle.button,
+      "comments",
+    ),
+  }) as HTMLButtonElement;
+  const pointing = h("div", { class: "dock-point-tools hidden" }, pointHint);
+  const tools = h("div", { class: "dock-tools hidden" }, drawTools, pointing, openCommentsBtn);
+  el.append(h("div", { class: "dock-body" }, askBtn, tools, tray.send), toggle.button);
+
   const render = (): void => {
     const s = store.get();
-    const bot = botById(s.botId);
-    const show = s.route.view === "page" && !!s.page && !!bot && isMobile();
-    el.classList.toggle("hidden", !show);
-    el.classList.toggle("hidden-while-marking", s.marking || s.tool !== "read" || s.notes.some((n) => n.status === "draft"));
-    if (!show || !bot) return;
-    const input = h("input", { placeholder: `Tell ${bot.name} what to change…`, "aria-label": `Message ${bot.name}`, enterkeyhint: "send" }) as HTMLInputElement;
-    const send = (): void => {
-      const body = input.value.trim();
-      if (!body) return;
-      input.value = "";
-      void sendMessage(bot.id, body, { path: s.page!.path }).catch(fail);
-      toast(`Sent to ${bot.name}`);
-    };
-    const sendBtn = h("button", { class: "send-btn", "aria-label": "Send", disabled: true, onclick: send }, icon("send", 15)) as HTMLButtonElement;
-    input.addEventListener("input", () => { sendBtn.disabled = !input.value.trim(); });
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); send(); sendBtn.disabled = true; } });
-    replace(el,
-      h("button", { "aria-label": `Open ${bot.name}`, onclick: () => store.set({ tab: "bot" }) }, avatar(bot, 28)),
-      input,
-      sendBtn);
+    const show = isMobile() && s.route.view === "page" && !!s.page && s.page.path === s.route.path;
+    const phoneDock = isPhoneTabMode(s);
+    const dockVisible = show && !(phoneDock && readKeyboardViewport().kbOpen);
+    el.classList.toggle("is-floating", phoneDock);
+    el.classList.toggle("hidden", !dockVisible);
+    if (!dockVisible || !s.page) return;
+    const owner = botById(s.page.owner) ?? botById(s.botId);
+    const content = phoneDock && owner
+      ? dockLine(owner, unreadReplyText(s, owner.id))
+      : { text: `Ask ${owner?.name ?? "agent"}…`, dot: "" as const };
+    const nextOwnerKey = owner
+      ? `${phoneDock ? 1 : 0}:${owner.id}:${owner.name}:${owner.color}:${owner.state}:${owner.unread}:${owner.needs_review}:${owner.last_error ?? ""}:${owner.paused}:${s.layout?.agents.join(",") ?? ""}:${content.dot}:${content.text}`
+      : `${phoneDock ? 1 : 0}::${content.text}`;
+    if (nextOwnerKey !== askOwnerKey) {
+      askOwnerKey = nextOwnerKey;
+      if (phoneDock) {
+        askBtn.classList.toggle("has-status", content.dot !== "");
+        const aria = owner
+          ? (content.text.toLowerCase().includes(owner.name.toLowerCase())
+            ? `${content.text}. Open chat`
+            : `${owner.name}: ${content.text}. Open chat`)
+          : `${content.text}. Open chat`;
+        askBtn.setAttribute("aria-label", aria);
+        replace(
+          askBtn,
+          owner ? crew(owner, 28) : null,
+          content.dot ? h("span", { class: ["dock-dot", content.dot], "aria-hidden": "true" }) : null,
+          h("span", { class: "dock-text" }, content.text),
+        );
+      } else {
+        askBtn.classList.remove("has-status");
+        askBtn.removeAttribute("aria-label");
+        replace(askBtn, owner ? crew(owner, 28) : null, h("span", null, content.text));
+      }
+    }
+    const canDraw = canMarkCurrentPage(s);
+    const markTools = markToolsFor(s);
+    const level = levelFor(s.route, s.page, s.bots);
+    const canPoint = level?.level === "space" && s.page.kind === "app"
+      && (s.space?.path === s.page.path || s.tool === "point");
+    const eligible = canDraw || canPoint;
+    const on = eligible && isCommenting(s);
+    const count = openCommentCount(s);
+    el.classList.toggle("is-active", on);
+    askBtn.classList.toggle("hidden", on);
+    tools.classList.toggle("hidden", !on);
+    drawTools.classList.toggle("hidden", !canDraw);
+    pointing.classList.toggle("hidden", !canPoint || canDraw);
+    toggle.button.classList.toggle("hidden", !eligible || (canPoint && !phoneDock && !on));
+    toggle.update(s);
+    const openLabel = `${count} open`;
+    if (openCommentsBtn.textContent !== openLabel) openCommentsBtn.textContent = openLabel;
+    openCommentsBtn.classList.toggle("hidden", !phoneDock || !count);
+    for (const { tool, button } of toolBtns) {
+      const active = s.tool === tool;
+      button.classList.toggle("hidden", !markTools.some((item) => item.tool === tool));
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+    tray.update(s, eligible);
   };
-  store.on(["route", "page", "botId", "bots", "marking", "tool", "notes"], render);
-  addEventListener("resize", render);
+  store.on([
+    "route", "page", "botId", "bots", "layout", "tool", "notes", "showSource", "editingPage",
+    "layoutTick", "conversation", "space", "duo", "owners",
+  ], render);
+  onCommentDraftsChanged(render);
+  watchKeyboard(render);
   render();
   return el;
 }
@@ -817,12 +995,13 @@ export function mountPeek(): HTMLElement {
 
 export function handlePageKeys(e: KeyboardEvent): boolean {
   const s = store.get();
-  if (s.route.view !== "page" || isTyping(e.target)) return false;
-  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { void sendDrafts(); return true; }
+  if (s.route.view !== "page" || e.defaultPrevented || isTyping(e.target)) return false;
+  const tools = currentCommentTools(s);
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") return handleCommentShortcut("send");
   if (e.metaKey || e.ctrlKey || e.altKey) return false;
-  const map: Record<string, Tool> = { v: "read", p: "pen", a: "arrow", e: "eraser" };
-  const tool = map[e.key.toLowerCase()];
-  if (tool) { store.set({ tool }); return true; }
-  if (e.key === "Escape") { closePopover(); closeBubble(); store.set({ tool: "read" }); return true; }
-  return false;
+  const key = e.key.toLowerCase();
+  if (key === "v" || e.key === "Escape") return handleCommentShortcut(e.key === "Escape" ? "cancel" : "stop");
+  const ink = { p: "pen", a: "arrow", e: "eraser" } as const;
+  const requested = key === "c" ? tools[0] : ink[key as keyof typeof ink];
+  return requested ? handleCommentShortcut(requested) : false;
 }

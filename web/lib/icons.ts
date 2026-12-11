@@ -9,6 +9,8 @@ const P: Record<string, string[]> = {
   file: ["M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10A.5.5 0 0 1 7 20z", "M14 3.5V8h4", "M9.5 12h5", "M9.5 15h5"],
   image: ["M4.5 5.5h15v13h-15z", "M4.5 15.5l4-4 4 4 2.5-2.5 4.5 4.5", "M15 9.5a1 1 0 1 0 0-.01"],
   pdf: ["M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10A.5.5 0 0 1 7 20z", "M14 3.5V8h4", "M9 16.5v-4h1.2a1.2 1.2 0 0 1 0 2.4H9", "M13 12.5v4h.8a1.6 1.6 0 0 0 1.6-1.6v-.8a1.6 1.6 0 0 0-1.6-1.6z"],
+  audio: ["M9 17.5a2.5 2.5 0 1 1-2.5-2.5 2.5 2.5 0 0 1 2.5 2.5z", "M19 15.5a2.5 2.5 0 1 1-2.5-2.5 2.5 2.5 0 0 1 2.5 2.5z", "M9 17.5V7l10-2v10.5"],
+  video: ["M4 6.5h11a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 16V8A1.5 1.5 0 0 1 4 6.5z", "M16.5 10.5l5-3v9l-5-3z"],
   chevronRight: ["M9.5 6l6 6-6 6"],
   chevronDown: ["M6 9.5l6 6 6-6"],
   chevronLeft: ["M14.5 6l-6 6 6 6"],
@@ -26,6 +28,7 @@ const P: Record<string, string[]> = {
   send: ["M4.5 12L20 4.5 16.5 19.5l-4-5.5z", "M12.5 14L20 4.5"],
   play: ["M7.5 5.5l11 6.5-11 6.5z"],
   pause: ["M8.5 5.5v13", "M15.5 5.5v13"],
+  stop: ["M7 7h10v10H7z"],
   x: ["M6 6l12 12", "M18 6L6 18"],
   check: ["M5 12.5l4.5 4.5L19 7.5"],
   undo: ["M9 7.5L4.5 12 9 16.5", "M4.5 12h10a5 5 0 0 1 0 10h-2"],
@@ -55,15 +58,38 @@ const P: Record<string, string[]> = {
   eye: ["M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z", "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"],
   vault: ["M12 3.5l7.5 4.25v8.5L12 20.5l-7.5-4.25v-8.5z"],
   layers: ["M12 4l8.5 4.5L12 13 3.5 8.5z", "M3.5 12.5L12 17l8.5-4.5", "M3.5 16.5L12 21l8.5-4.5"],
+  home: ["M4.5 11.5L12 4.5l7.5 7", "M6.5 10v9.5h11V10", "M10 19.5v-5h4v5"],
+  agents: ["M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M3.5 19.5a5.5 5.5 0 0 1 11 0", "M16 11a2.5 2.5 0 1 0-1-4.8", "M17 14.2a4.5 4.5 0 0 1 3.5 4.8"],
+  tasks: ["M5 5.5h14v13H5z", "M8.5 12l2.5 2.5 4.5-5"],
   sparkle: ["M12 4l1.8 5.2L19 11l-5.2 1.8L12 18l-1.8-5.2L5 11l5.2-1.8z"],
   menu: ["M4.5 7h15", "M4.5 12h15", "M4.5 17h15"],
   app: ["M4.5 5.5h15v13h-15z", "M4.5 9h15", "M7 7.25h.01", "M9 7.25h.01", "M8 12l-2 2 2 2", "M16 12l2 2-2 2", "M13 11.5l-2 5"],
   grip: ["M9 6h.01", "M15 6h.01", "M9 12h.01", "M15 12h.01", "M9 18h.01", "M15 18h.01"],
+  code: ["M9 8l-4 4 4 4", "M15 8l4 4-4 4"],
+  terminal: ["M4.5 6.5h15v11h-15z", "M8 10l2.5 2L8 14", "M12.5 14h3.5"],
+  globe: ["M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16z", "M4.5 12h15", "M12 4a12 12 0 0 1 0 16", "M12 4a12 12 0 0 0 0 16"],
+  upload: ["M12 16V5", "M7.5 9.5L12 5l4.5 4.5", "M4.5 16.5v2a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-2"],
+  copy: ["M9 9h10v10H9z", "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"],
+  laptop: ["M4.5 6.5h15v10h-15z", "M2.5 19h19"],
+  phone: ["M7.5 3.5h9a1.5 1.5 0 0 1 1.5 1.5v14a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1.5-1.5z", "M12 17.5h.01"],
+};
+
+const DOTS: Record<string, { r: number; pts: readonly [number, number][] }> = {
+  more: { r: 1.65, pts: [[5.5, 12], [12, 12], [18.5, 12]] },
+  grip: { r: 1.35, pts: [[9, 6], [15, 6], [9, 12], [15, 12], [9, 18], [15, 18]] },
 };
 
 export type IconName = keyof typeof P;
 
 export function icon(name: string, size = 16, extraClass = ""): SVGSVGElement {
+  const dots = DOTS[name];
+  if (dots) {
+    return s("svg", {
+      class: ["icon", `icon-${name}`, extraClass],
+      width: size, height: size, viewBox: "0 0 24 24", fill: "currentColor",
+      stroke: "none", "aria-hidden": "true", focusable: "false",
+    }, dots.pts.map(([cx, cy]) => s("circle", { cx, cy, r: dots.r, fill: "currentColor", stroke: "none" })));
+  }
   const paths = P[name] ?? P.file!;
   return s("svg", {
     class: ["icon", extraClass],

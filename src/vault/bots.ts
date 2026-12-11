@@ -22,12 +22,12 @@ import type { TreeNode, Vault } from "./vault.ts";
 /** The vault agent at the root, an agent for a folder, or one for a single page. */
 export type BotKind = "vault" | "folder" | "page";
 export type WriteScope = "folder" | "folder+resources" | "vault";
-export const COLORS = ["teal", "indigo", "amber", "rose", "green", "violet", "slate", "orange"] as const;
+export const COLORS = ["teal", "indigo", "amber", "rose", "green", "violet", "slate", "orange", "red", "sky", "brown", "yellow"] as const;
 export type BotColor = (typeof COLORS)[number];
 
 export type ScheduleTrigger = {
   id: string; kind: "schedule"; every: Schedule["every"]; n?: number; at?: string;
-  day?: Schedule["day"]; heartbeat?: boolean; prompt: string; enabled?: boolean;
+  day?: Schedule["day"]; heartbeat?: boolean; fresh_thread?: boolean; prompt: string; enabled?: boolean;
 };
 export type FileTrigger = { id: string; kind: "file_change"; path: string; prompt: string; enabled?: boolean };
 export type BotTrigger = ScheduleTrigger | FileTrigger;
@@ -41,7 +41,7 @@ export type BotDef = {
   instructions?: string;
   model?: BotModel;
   write_scope?: WriteScope;
-  /** Kept for old definitions; bots run on the owner's Claude or ChatGPT plan, not metered. */
+  /** Kept for old definitions; bots run on the owner's Claude, ChatGPT or Google Antigravity plan, not metered. */
   daily_budget_usd?: number;
   paused?: boolean;
   /** Where a folder or page was before "Move to archive", for Restore. */
@@ -79,11 +79,31 @@ export function colorFor(id: string): BotColor {
   return COLORS[h % COLORS.length]!;
 }
 
+function pickDistinctColor(seed: string, used: Set<BotColor>): BotColor {
+  let h = 0;
+  for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const start = h % COLORS.length;
+  for (let i = 0; i < COLORS.length; i++) {
+    const candidate = COLORS[(start + i) % COLORS.length]!;
+    if (!used.has(candidate)) {
+      used.add(candidate);
+      return candidate;
+    }
+  }
+  return COLORS[start]!;
+}
+
 const EVERY = new Set(["minutes", "hours", "day", "weekday", "week"]);
 const DAYS = new Set(["mon", "tue", "wed", "thu", "fri", "sat", "sun"]);
-/** Older definitions named API providers; they map onto the two T3 providers. */
+/** Older definitions named API providers; they map onto the T3 providers. */
 const PROVIDERS: Record<string, Provider | null> = {
-  claude: "claude", "claude-code": "claude", codex: "codex", openai: "codex", openrouter: null, scripted: null,
+  claude: "claude",
+  "claude-code": "claude",
+  codex: "codex",
+  openai: "codex",
+  antigravity: "antigravity",
+  openrouter: null,
+  scripted: null,
 };
 const THINKING = new Set(["low", "medium", "high", "xhigh", "max"]);
 
@@ -179,6 +199,10 @@ function validateTrigger(raw: unknown, i: number): BotTrigger {
       out.day = t.day as Schedule["day"];
     }
     if (t.heartbeat !== undefined) out.heartbeat = Boolean(t.heartbeat);
+    if (t.fresh_thread !== undefined) {
+      if (typeof t.fresh_thread !== "boolean") throw new Error(`trigger ${i}: invalid fresh_thread`);
+      out.fresh_thread = t.fresh_thread;
+    }
     if (enabled !== undefined) out.enabled = enabled;
     return out;
   }
@@ -237,17 +261,34 @@ export class BotRegistry {
     return this.list().find((b) => !b.archived && b.def.name.toLowerCase() === n);
   }
 
-  /** The agent that answers for a path: the page's own agent, or the nearest folder's. */
+  /** Resolve an active bot by exact name, id, or path (case-insensitive). */
+  byNameOrPath(query: string): Bot | undefined {
+    const clean = query.trim().replace(/\/+$/, "");
+    if (!clean) return undefined;
+    const low = clean.toLowerCase();
+    const active = this.list().filter((b) => !b.archived);
+    return active.find((b) => b.def.name.toLowerCase() === low)
+      ?? active.find((b) => b.def.id.toLowerCase() === low)
+      ?? active.find((b) => b.path && b.path.toLowerCase() === low);
+  }
+
+  /** The agent that answers for a path: the page's own agent, or the deepest matching folder or page-companion ancestor. */
   ownerOf(rel: string): Bot {
-    const pages = this.list().filter((b) => b.kind === "page");
-    for (const b of pages) {
-      // A page agent also owns the folder of the same name next to it (attachments).
-      if (rel === b.path || rel.startsWith(`${b.path.replace(PAGE_EXT, "")}/`)) return b.archived ? this.vaultBot() : b;
+    const direct = this.byPath(rel);
+    if (direct && (direct.kind === "page" || direct.kind === "folder")) {
+      return direct.archived ? this.vaultBot() : direct;
+    }
+    const companions = new Map<string, Bot>();
+    for (const b of this.bots.values()) {
+      if (b.kind === "page" && b.path) companions.set(b.path.replace(PAGE_EXT, ""), b);
     }
     const parts = rel.split("/");
-    for (let i = parts.length; i > 0; i--) {
-      const b = this.byPath(parts.slice(0, i).join("/"));
-      if (b && b.kind === "folder") return b.archived ? this.vaultBot() : b;
+    for (let i = parts.length - 1; i > 0; i--) {
+      const prefix = parts.slice(0, i).join("/");
+      const folder = this.byPath(prefix);
+      if (folder && folder.kind === "folder") return folder.archived ? this.vaultBot() : folder;
+      const companion = companions.get(prefix);
+      if (companion) return companion.archived ? this.vaultBot() : companion;
     }
     return this.vaultBot();
   }
@@ -262,6 +303,33 @@ export class BotRegistry {
 
   memoryPath(bot: Bot): string {
     return `.peers/agents/${bot.def.id}.memory.md`;
+  }
+
+  /** Whether a bot has any recorded conversations in this vault. */
+  private hasThreads(id: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM vault_threads WHERE bot_id = ? LIMIT 1").get(id));
+  }
+
+  /**
+   * True when a definition is purely auto-created defaults with no custom instructions,
+   * triggers, scope, model override, memory file, or conversations.
+   */
+  private isUntouchedDef(d: BotDef): boolean {
+    if ((d.instructions ?? "").trim()) return false;
+    if ((d.triggers ?? []).length > 0) return false;
+    if (d.write_scope && d.write_scope !== "folder") return false;
+    if (d.model) return false;
+    if (existsSync(join(this.agentsDir, `${d.id}.memory.md`))) return false;
+    return !this.hasThreads(d.id);
+  }
+
+  /** Remove a lost agent definition file and clear it from the lost list. */
+  removeLost(id: string): boolean {
+    if (!this.lost.has(id)) return false;
+    rmSync(this.defFile(id), { force: true });
+    this.lost.delete(id);
+    this.db.prepare("UPDATE vault_bots SET retired = 1 WHERE bot_id = ?").run(id);
+    return true;
   }
 
   /** The folder an id was last bound to, if this vault has seen it. */
@@ -360,6 +428,10 @@ export class BotRegistry {
       if (exists && !byPath.has(p)) byPath.set(p, d);
       else unplaced.push(d);
     }
+    const usedColors = new Set<BotColor>();
+    for (const d of byPath.values()) {
+      if (d.color) usedColors.add(d.color);
+    }
     const next = new Map<string, Bot>();
     const place = (path: string, kind: BotKind): void => {
       let def = byPath.get(path);
@@ -377,8 +449,10 @@ export class BotRegistry {
       const front = kind === "page" ? path : frontPage(this.vault.root, path);
       if (!def) {
         const name = kind === "vault" ? titleCase(this.settings().name) : displayName(this.vault.root, path, front);
-        def = { id: newBotId(name), name, path, color: colorFor(path || name), triggers: [] };
+        def = { id: newBotId(name), name, path, color: pickDistinctColor(path || name, usedColors), triggers: [] };
         created = true;
+      } else if (def.color) {
+        usedColors.add(def.color);
       }
       // A definition nobody here created, or one changed on disk (a sync, an editor, a bot)
       // to add automation or widen its scope, waits for the owner's review.
@@ -399,7 +473,9 @@ export class BotRegistry {
     };
     place("", "vault");
     for (const h of homes) place(h.path, h.kind);
-    for (const d of unplaced) if (!next.has(d.id)) this.lost.set(d.id, d);
+    for (const d of unplaced) {
+      if (!next.has(d.id) && !this.isUntouchedDef(d)) this.lost.set(d.id, d);
+    }
     this.bots = next;
     const bind = this.db.prepare(
       `INSERT INTO vault_bots (bot_id, folder, retired, def_json) VALUES (?, ?, 0, ?)
@@ -454,14 +530,14 @@ export class BotRegistry {
   /** The sentence in an agent's brief that says where it may write. */
   writeHint(bot: Bot): string {
     const scope = bot.def.write_scope ?? "folder";
-    if (scope === "vault") return "You may create and edit pages anywhere in the vault.";
+    if (scope === "vault") return "You may create and edit pages anywhere in the vault, including pages looked after by other agents.";
     if (bot.kind === "vault") {
-      return "You may edit pages that no other agent looks after (see the list below); ask the owner before changing theirs.";
+      return "You may edit pages that no other agent looks after (see the list below). To have another agent edit its own pages, hand work off with peers-handoff, or ask the owner to set your write scope to 'The whole vault' in your Settings.";
     }
     if (bot.kind === "page") {
-      return `Edit only your page${existsSync(join(this.vault.root, bot.path.replace(PAGE_EXT, ""))) ? ` and the folder ${bot.path.replace(PAGE_EXT, "")}/ next to it` : ""}. To change anything else, ask the owner.`;
+      return `Edit only your page${existsSync(join(this.vault.root, bot.path.replace(PAGE_EXT, ""))) ? ` and the folder ${bot.path.replace(PAGE_EXT, "")}/ next to it` : ""}. To change anything else, hand it off with peers-handoff or ask the owner.`;
     }
-    return "Create and edit pages only inside your folder. To change anything else, ask the owner.";
+    return "Create and edit pages inside your folder (including pages inside it). To change anything outside your folder, hand it off with peers-handoff or ask the owner.";
   }
 
   schedules(bot: Bot): (Schedule & { trigger: ScheduleTrigger })[] {

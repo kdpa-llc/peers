@@ -8,27 +8,36 @@
  * so there is no build step.
  */
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as nodeModule from "node:module";
-import { BadRequest, HttpError, statusFor, type VaultApp } from "./app.ts";
+import { AnnotationTextConflict } from "./annotations.ts";
+import { BadRequest, Conflict, Forbidden, HttpError, NotFound, statusFor, type BusEvent, type VaultApp } from "./app.ts";
 import { appCsp, appData, appFile, canRead, type AppReply, type AppSession } from "./apps.ts";
+import { ServerUnavailable } from "./appserver.ts";
 import { validateDef } from "./bots.ts";
+import type { Provider } from "./engine.ts";
 import { checkRead } from "./paths.ts";
+import { PushUnavailableError } from "./push.ts";
+import { isValidTimeHHMM } from "./schedules.ts";
+import { SEARCH_MAX_QUERY_CHARS } from "./search.ts";
+import { DEFAULT_BRIEF_SETTINGS, getUser, primaryOwnerId, validateT3Origin, type UserRole, type VaultUser } from "./state.ts";
+import { TaskConfirmNeededError, type TaskActionKind } from "./task-actions.ts";
+import { MAX_FILE_BYTES } from "./vault.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Repository (or installed package) root: src/vault/ → ../../ */
 export const PACKAGE_ROOT = resolve(HERE, "..", "..");
 const WEB_ROOT = join(PACKAGE_ROOT, "web");
 /**
- * The parsers the browser shares (Markdown and Org): the TypeScript source in a checkout,
+ * The pure modules the browser shares: the TypeScript source in a checkout,
  * compiled JS when installed. Compiled modules import each other as `.js`, so both names map.
  */
-const SHARED_MODULES = new Set(["markdown", "org"]);
+const SHARED_MODULES = new Set(["annotation-place", "markdown", "openui", "org"]);
 function sharedModule(pathname: string): string | undefined {
-  const m = /^\/src\/vault\/(\w+)\.(ts|js)$/.exec(pathname);
+  const m = /^\/src\/vault\/([a-z-]+)\.(ts|js)$/.exec(pathname);
   if (!m || !SHARED_MODULES.has(m[1]!)) return undefined;
   return [join(PACKAGE_ROOT, "src", "vault", `${m[1]}.ts`), join(PACKAGE_ROOT, "dist", "vault", `${m[1]}.js`)].find((f) => existsSync(f));
 }
@@ -37,7 +46,10 @@ const SESSION_COOKIE = "peers_session";
 const SESSION_DAYS = 90;
 const PAIR_MINUTES = 10;
 const JSON_LIMIT = 1024 * 1024;
+const EDIT_JSON_LIMIT = 3 * 1024 * 1024;
 const ATTACHMENT_LIMIT = 2 * 1024 * 1024;
+const CHAT_ATTACHMENT_LIMIT = 10 * 1024 * 1024;
+const FILE_UPLOAD_LIMIT = MAX_FILE_BYTES;
 /** Request bodies an app sends its server, and how long Peers waits for an answer (ADR 0007). */
 const APP_BODY_LIMIT = 10 * 1024 * 1024;
 const APP_TIMEOUT_MS = 60_000;
@@ -50,7 +62,7 @@ export type ServerOptions = {
   origin?: string;
 };
 
-const sha = (s: string): string => createHash("sha256").update(s).digest("hex");
+const sha = (s: string | Buffer): string => createHash("sha256").update(s).digest("hex");
 
 const APP_CSP = [
   "default-src 'self'", "img-src 'self' blob:", "connect-src 'self'", "script-src 'self'",
@@ -73,6 +85,11 @@ const STATIC_TYPES: Record<string, string> = {
   ".json": "application/json",
 };
 
+const isIsoBmff = (b: Buffer): boolean => b.length >= 8 && b.subarray(4, 8).toString() === "ftyp";
+const isMp3 = (b: Buffer): boolean =>
+  (b.length >= 3 && b.subarray(0, 3).toString() === "ID3")
+  || (b.length >= 2 && b[0] === 0xff && ((b[1]! & 0xe0) === 0xe0));
+
 /** Raw file types we serve inline, each confirmed by its magic bytes. */
 const RAW_TYPES: Record<string, { type: string; magic?: (b: Buffer) => boolean }> = {
   ".png": { type: "image/png", magic: (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 },
@@ -82,26 +99,50 @@ const RAW_TYPES: Record<string, { type: string; magic?: (b: Buffer) => boolean }
   ".webp": { type: "image/webp", magic: (b) => b.subarray(0, 4).toString() === "RIFF" && b.subarray(8, 12).toString() === "WEBP" },
   ".pdf": { type: "application/pdf", magic: (b) => b.subarray(0, 5).toString() === "%PDF-" },
   ".svg": { type: "image/svg+xml", magic: (b) => /<svg[\s>]/i.test(b.subarray(0, 2048).toString("utf8")) },
+  ".mp3": { type: "audio/mpeg", magic: isMp3 },
+  ".m4a": { type: "audio/mp4", magic: isIsoBmff },
+  ".wav": { type: "audio/wav", magic: (b) => b.subarray(0, 4).toString() === "RIFF" && b.subarray(8, 12).toString() === "WAVE" },
+  ".ogg": { type: "audio/ogg", magic: (b) => b.subarray(0, 4).toString() === "OggS" },
+  ".opus": { type: "audio/ogg", magic: (b) => b.subarray(0, 4).toString() === "OggS" },
+  ".flac": { type: "audio/flac", magic: (b) => b.subarray(0, 4).toString() === "fLaC" },
+  ".aac": { type: "audio/aac", magic: isMp3 },
+  ".mp4": { type: "video/mp4", magic: isIsoBmff },
+  ".webm": { type: "video/webm", magic: (b) => b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3 },
+  ".mov": { type: "video/quicktime", magic: (b) => b.length >= 8 && ["ftyp", "moov", "mdat", "wide", "free"].includes(b.subarray(4, 8).toString()) },
 };
 
 type Req = IncomingMessage & { url: string };
-type Ctx = { req: Req; res: ServerResponse; url: URL; device?: string };
+type Ctx = { req: Req; res: ServerResponse; url: URL; device?: string; user?: VaultUser };
+type SseEntry = { deviceId?: string; userId?: string; close: () => void };
 
 export class VaultServer {
   readonly app: VaultApp;
   private port: number;
   private readonly host: string;
-  private readonly origin?: URL;
+  private readonly originOption?: URL;
   private server?: Server;
-  private readonly stripped = new Map<string, { mtime: number; code: string }>();
-  private readonly sse = new Set<ServerResponse>();
+  private readonly staticCache = new Map<string, { mtime: number; body: Buffer; etag: string }>();
+  private readonly sse = new Set<SseEntry>();
+  private readonly unsubscribeUserDisabled: () => void;
+  /** Per-device timestamps (ms) of recent `POST /api/t3/link` calls, for rate limiting (ADR 0010). */
+  private readonly t3LinkHits = new Map<string, number[]>();
 
   constructor(app: VaultApp, opts: ServerOptions = {}) {
     this.app = app;
     this.port = opts.port ?? 4777;
     this.host = opts.host ?? "127.0.0.1";
-    const origin = opts.origin ?? app.settings.origin;
-    this.origin = origin ? new URL(origin) : undefined;
+    this.originOption = opts.origin ? new URL(opts.origin) : undefined;
+    app.push.setOrigin(() => this.origin?.origin);
+    this.unsubscribeUserDisabled = app.onUserDisabled((userId) => this.closeUserStreams(userId));
+  }
+
+  /** Effective public origin, reading `app.settings.origin` dynamically when needed. */
+  private get origin(): URL | undefined {
+    const raw = this.app.settings.origin;
+    if (raw) {
+      try { return new URL(raw); } catch { /* ignore invalid saved origin */ }
+    }
+    return this.originOption;
   }
 
   get localOrigin(): string {
@@ -125,48 +166,99 @@ export class VaultServer {
   }
 
   async close(): Promise<void> {
-    for (const r of this.sse) r.end();
+    this.unsubscribeUserDisabled();
+    this.app.push.setOrigin(undefined);
+    for (const entry of [...this.sse]) entry.close();
     await new Promise<void>((ok) => this.server?.close(() => ok()) ?? ok());
+  }
+
+  private isDeviceActive(deviceId: string): boolean {
+    return !!this.app.db.prepare(
+      `SELECT 1 FROM vault_devices d JOIN vault_users u ON u.user_id = d.user_id
+       WHERE d.device_id = ? AND d.revoked_at IS NULL AND u.disabled_at IS NULL`,
+    ).get(deviceId);
+  }
+
+  private closeDeviceStreams(deviceId: string): void {
+    for (const entry of [...this.sse]) {
+      if (entry.deviceId === deviceId) entry.close();
+    }
+  }
+
+  private closeUserStreams(userId: string): void {
+    for (const entry of [...this.sse]) {
+      if (entry.userId === userId) entry.close();
+    }
+    const devs = this.app.db.prepare("SELECT device_id FROM vault_devices WHERE user_id = ?").all(userId) as { device_id: string }[];
+    for (const row of devs) this.closeDeviceStreams(row.device_id);
+  }
+
+  private requireOwner(ctx: Ctx): void {
+    if (ctx.user?.role !== "owner") throw new Forbidden("only an owner can do that");
   }
 
   // ------------------------------------------------------------------ pairing
 
   /** A single-use pairing code, valid for ten minutes (`peers pair`, Settings). */
-  createPairingCode(): string {
-    return mintPairingCode(this.app.db, this.app.clock.now());
+  createPairingCode(userId?: string): string {
+    const target = userId ?? this.app.primaryOwnerId;
+    const user = this.app.getUser(target);
+    if (!user) throw new NotFound(`no user ${target}`);
+    if (user.disabled_at) throw new Conflict(`${user.name} is disabled`);
+    return mintPairingCode(this.app.db, this.app.clock.now(), target);
   }
 
-  private redeem(code: string, name: string): string | undefined {
+  private redeem(code: string, name: string): { token: string; user: VaultUser } | undefined {
     const clean = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (clean.length !== 6) return undefined;
     const db = this.app.db;
     const row = db.prepare("SELECT * FROM vault_pairing WHERE code_hash = ?").get(sha(clean)) as Record<string, string | null> | undefined;
     if (!row || row.used_at || Date.parse(String(row.expires_at)) < this.app.clock.now().getTime()) return undefined;
+    const userId = row.user_id ?? this.app.primaryOwnerId;
+    const user = this.app.getUser(userId);
+    if (!user || user.disabled_at) return undefined;
+    const nowIso = this.app.clock.now().toISOString();
     const r = db.prepare("UPDATE vault_pairing SET used_at = ? WHERE code_hash = ? AND used_at IS NULL")
-      .run(this.app.clock.now().toISOString(), sha(clean));
+      .run(nowIso, sha(clean));
     if (Number(r.changes) !== 1) return undefined;
     const token = randomBytes(32).toString("base64url");
     const id = `dev-${randomBytes(6).toString("hex")}`;
-    db.prepare("INSERT INTO vault_devices (device_id, name, token_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)")
-      .run(id, name.slice(0, 80) || "Device", sha(token), this.app.clock.now().toISOString(), this.app.clock.now().toISOString());
-    return token;
+    db.prepare("INSERT INTO vault_devices (device_id, name, token_hash, user_id, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(id, name.slice(0, 80) || "Device", sha(token), user.id, nowIso, nowIso);
+    return { token, user };
   }
 
-  private sessionDevice(req: Req): string | undefined {
+  private sessionAuth(req: Req): { device: string; user: VaultUser } | undefined {
     const cookie = req.headers.cookie ?? "";
     const m = new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([A-Za-z0-9_-]{20,100})`).exec(cookie);
     if (!m) return undefined;
+    const hash = sha(m[1]!);
     const row = this.app.db.prepare(
-      "SELECT device_id, token_hash, last_seen_at FROM vault_devices WHERE token_hash = ? AND revoked_at IS NULL",
-    ).get(sha(m[1]!)) as Record<string, string> | undefined;
-    if (!row) return undefined;
+      `SELECT d.device_id, d.token_hash, d.last_seen_at,
+              u.user_id, u.name, u.role, u.created_at, u.disabled_at
+       FROM vault_devices d
+       JOIN vault_users u ON u.user_id = d.user_id
+       WHERE d.token_hash = ? AND d.revoked_at IS NULL AND u.disabled_at IS NULL`,
+    ).get(hash) as Record<string, string | null> | undefined;
+    if (!row || !row.token_hash) return undefined;
     // Constant-time confirmation of the looked-up hash.
-    if (!timingSafeEqual(Buffer.from(row.token_hash!), Buffer.from(sha(m[1]!)))) return undefined;
+    const a = Buffer.from(row.token_hash);
+    const b = Buffer.from(hash);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return undefined;
     const now = this.app.clock.now();
     if (!row.last_seen_at || now.getTime() - Date.parse(row.last_seen_at) > 60_000) {
       this.app.db.prepare("UPDATE vault_devices SET last_seen_at = ? WHERE device_id = ?").run(now.toISOString(), row.device_id);
     }
-    return row.device_id;
+    return {
+      device: String(row.device_id),
+      user: {
+        id: String(row.user_id),
+        name: String(row.name),
+        role: row.role === "owner" ? "owner" : "member",
+        created_at: String(row.created_at),
+        disabled_at: row.disabled_at ?? null,
+      },
+    };
   }
 
   private setSession(ctx: Ctx, token: string): void {
@@ -237,13 +329,15 @@ export class VaultServer {
     }
     if (url.pathname === "/api/pair" && method === "POST") {
       const body = await this.json(req);
-      const token = this.redeem(String(body.code ?? ""), String(body.name ?? "Device"));
-      if (!token) return this.send(res, 403, { error: "that code is wrong, used or expired" });
-      this.setSession(ctx, token);
-      return this.send(res, 200, { ok: true });
+      const redeemed = this.redeem(String(body.code ?? ""), String(body.name ?? "Device"));
+      if (!redeemed) return this.send(res, 403, { error: "that code is wrong, used or expired" });
+      this.setSession(ctx, redeemed.token);
+      return this.send(res, 200, { ok: true, user: redeemed.user });
     }
-    ctx.device = this.sessionDevice(req);
-    if (!ctx.device) return this.send(res, 401, { error: "pair this device first" });
+    const auth = this.sessionAuth(req);
+    if (!auth) return this.send(res, 401, { error: "pair this device first" });
+    ctx.device = auth.device;
+    ctx.user = auth.user;
     res.setHeader("Cache-Control", "no-store");
     return this.route(ctx, method);
   }
@@ -251,64 +345,143 @@ export class VaultServer {
   private async route(ctx: Ctx, method: string): Promise<void> {
     const { url, res } = ctx;
     const app = this.app;
+    const user = ctx.user!;
     const p = url.pathname;
     const q = (k: string): string => url.searchParams.get(k) ?? "";
     const m = (re: RegExp): RegExpExecArray | null => re.exec(p);
     let match: RegExpExecArray | null;
 
     if (method === "GET" && p === "/api/state") {
+      const coming = app.triggers.coming(50);
       return this.send(res, 200, {
         vault: { id: app.vaultId, name: app.settings.name, owner: app.settings.owner, tz: app.settings.tz },
+        user,
+        users: app.listUsers(),
         layout: app.layout,
-        settings: { default_model: app.settings.default_model, origin: app.settings.origin ?? null },
+        settings: {
+          default_model: app.settings.default_model,
+          origin: app.settings.origin ?? null,
+          t3_origin: app.settings.t3_origin ?? null,
+          ...(user.role === "owner" ? { brief: app.settings.brief ?? DEFAULT_BRIEF_SETTINGS, brief_status: app.morningBrief.status() } : {}),
+        },
         engine: { kind: app.engine.kind, providers: await app.engine.providers() },
+        t3: { available: app.engine.kind === "t3" && !!app.settings.t3_origin },
         demo: app.demoMode(),
-        bots: app.registry.list().map((b) => app.botStatus(b)),
+        bots: app.registry.list().map((b) => app.botStatus(b, user.id, coming)),
         epoch: app.bus.epoch, seq: app.bus.current,
         device: ctx.device,
       });
     }
     if (method === "GET" && p === "/api/tree") {
-      return this.send(res, 200, { ...app.treeView(), changed: app.files.unseen(500).map((f) => f.path) });
+      return this.send(res, 200, {
+        ...app.treeView(),
+        changed: app.files.unseen(500, user.id).map((f) => f.path),
+        deleted_count: app.countDeletedPages(),
+      });
     }
     if (method === "GET" && p === "/api/layout") return this.send(res, 200, { layout: app.layout, error: app.layoutError ?? null });
-    if (method === "PUT" && p === "/api/layout") return this.send(res, 200, { layout: app.updateLayout((await this.json(ctx.req)).layout) });
-    if (method === "GET" && p === "/api/file") return this.send(res, 200, app.readFile(q("path")));
-    if (method === "GET" && p === "/api/raw") return this.serveRaw(ctx, q("path"));
+    if (method === "PUT" && p === "/api/layout") {
+      this.requireOwner(ctx);
+      return this.send(res, 200, { layout: app.updateLayout((await this.json(ctx.req)).layout) });
+    }
+    if (method === "GET" && p === "/api/file") return this.send(res, 200, app.readFile(q("path"), user.id));
+    if (method === "PUT" && p === "/api/file") {
+      const b = await this.json(ctx.req, EDIT_JSON_LIMIT);
+      if (typeof b.path !== "string" || typeof b.content !== "string") {
+        throw new BadRequest("path and content are required");
+      }
+      return this.send(res, 200, app.saveFile(
+        b.path,
+        b.content,
+        typeof b.expect_hash === "string" && b.expect_hash.trim() ? b.expect_hash : undefined,
+        user,
+      ));
+    }
+    if (method === "GET" && p === "/api/file/versions") return this.send(res, 200, app.listFileVersions(q("path"), user.id));
+    if (method === "GET" && p === "/api/file/version") {
+      const rawN = q("n");
+      const n = /^\d+$/.test(rawN) ? Number(rawN) : NaN;
+      return this.send(res, 200, app.readFileVersion(q("path"), n, user.id));
+    }
+    if (method === "POST" && p === "/api/file/restore") {
+      const b = await this.json(ctx.req);
+      const n = typeof b.n === "number" ? b.n : typeof b.n === "string" && /^\d+$/.test(b.n) ? Number(b.n) : NaN;
+      return this.send(res, 200, app.restoreFile(
+        String(b.path ?? ""),
+        n,
+        typeof b.expect_hash === "string" && b.expect_hash.trim() ? b.expect_hash : undefined,
+        user,
+      ));
+    }
+    // U2: recently deleted pages and permanent removal (ADR 0024).
+    if (method === "GET" && p === "/api/file/deleted") return this.send(res, 200, app.listDeletedPages(user.id));
+    if (method === "POST" && p === "/api/file/forget") {
+      const b = await this.json(ctx.req);
+      return this.send(res, 200, app.forgetDeletedFile(String(b.path ?? "")));
+    }
+    if ((method === "GET" || method === "HEAD") && p === "/api/raw") return this.serveRaw(ctx, q("path"));
     if (method === "POST" && p === "/api/seen") {
       const b = await this.json(ctx.req);
-      return this.send(res, 200, { ok: app.markSeen(String(b.path ?? ""), typeof b.hash === "string" ? b.hash : undefined) });
+      return this.send(res, 200, { ok: app.markSeen(String(b.path ?? ""), typeof b.hash === "string" ? b.hash : undefined, user.id) });
     }
-    if (method === "POST" && p === "/api/seen/all") return this.send(res, 200, { seen: app.seeAll() });
+    if (method === "POST" && p === "/api/seen/all") return this.send(res, 200, { seen: app.seeAll(user.id) });
     if (method === "POST" && p === "/api/folders") {
       const b = await this.json(ctx.req);
       return this.send(res, 200, await app.createFolder(String(b.parent ?? ""), String(b.name ?? ""),
-        b.brief ? String(b.brief) : undefined, b.agent !== false));
+        b.brief ? String(b.brief) : undefined, b.agent !== false, user));
     }
     if (method === "POST" && p === "/api/folders/archive") return this.send(res, 200, app.archive(String((await this.json(ctx.req)).path)));
     if (method === "POST" && p === "/api/folders/restore") return this.send(res, 200, app.restore(String((await this.json(ctx.req)).path)));
     if (method === "POST" && p === "/api/files/move") {
       const b = await this.json(ctx.req);
-      return this.send(res, 200, app.moveFile(String(b.from), String(b.to)));
+      return this.send(res, 200, app.moveFile(String(b.from), String(b.to), user));
     }
-    if (method === "POST" && p === "/api/files/delete") return this.send(res, 200, app.deleteFile(String((await this.json(ctx.req)).path)));
+    if (method === "POST" && p === "/api/files/upload") {
+      const data = await this.raw(ctx.req, FILE_UPLOAD_LIMIT);
+      const rawConflict = q("conflict");
+      const onConflict = rawConflict === "rename" || rawConflict === "overwrite" ? rawConflict : "error";
+      return this.send(res, 200, app.uploadFile(q("dir"), q("name"), data, { onConflict }, user));
+    }
+    if (method === "POST" && p === "/api/files/delete") return this.send(res, 200, app.deleteFile(String((await this.json(ctx.req)).path), user));
 
-    if (method === "POST" && p === "/api/bots") return this.send(res, 200, app.addAgent(String((await this.json(ctx.req)).path ?? "")));
-    if (method === "DELETE" && (match = m(/^\/api\/bots\/([\w-]+)$/))) return this.send(res, 200, app.removeAgent(match[1]!));
-    if (method === "GET" && (match = m(/^\/api\/bots\/([\w-]+)$/))) return this.send(res, 200, app.botDetail(match[1]!));
-    if (method === "PATCH" && (match = m(/^\/api\/bots\/([\w-]+)$/))) return this.send(res, 200, app.updateBot(match[1]!, await this.json(ctx.req) as never));
-    if (method === "POST" && (match = m(/^\/api\/bots\/([\w-]+)\/run$/))) return this.send(res, 200, { thread_id: await app.runNow(match[1]!) });
+    if (method === "POST" && p === "/api/bots") {
+      this.requireOwner(ctx);
+      return this.send(res, 200, app.addAgent(String((await this.json(ctx.req)).path ?? ""), user.id));
+    }
+    if (method === "DELETE" && (match = m(/^\/api\/bots\/([\w-]+)$/))) {
+      this.requireOwner(ctx);
+      return this.send(res, 200, app.removeAgent(match[1]!));
+    }
+    if (method === "GET" && (match = m(/^\/api\/bots\/([\w-]+)$/))) return this.send(res, 200, app.botDetail(match[1]!, user.id));
+    if (method === "PATCH" && (match = m(/^\/api\/bots\/([\w-]+)$/))) return this.send(res, 200, app.updateBot(match[1]!, await this.json(ctx.req) as never, user.id));
+    if (method === "POST" && (match = m(/^\/api\/bots\/([\w-]+)\/run$/))) return this.send(res, 200, { thread_id: await app.runNow(match[1]!, user) });
     if (method === "POST" && (match = m(/^\/api\/bots\/([\w-]+)\/stop$/))) {
       app.requireBot(match[1]!);
-      return this.send(res, 200, { stopped: await app.conversations.stopBot(match[1]!) });
+      return this.send(res, 200, { stopped: await app.conversations.stopBot(match[1]!, user.id) });
     }
     if (method === "GET" && (match = m(/^\/api\/bots\/([\w-]+)\/threads$/))) {
-      app.requireBot(match[1]!);
-      return this.send(res, 200, { threads: app.conversations.list(match[1]!, { archived: q("archived") === "1" }) });
+      app.requireReadableBot(match[1]!, user);
+      return this.send(res, 200, { threads: app.conversations.list(match[1]!, { archived: q("archived") === "1" }, user.id) });
+    }
+    if (method === "GET" && (match = m(/^\/api\/bots\/([\w-]+)\/sources$/))) {
+      return this.send(res, 200, app.sourcesFor(match[1]!));
+    }
+    if (method === "GET" && (match = m(/^\/api\/bots\/([\w-]+)\/space$/))) {
+      return this.send(res, 200, app.spaceReport(match[1]!));
+    }
+    if (method === "POST" && (match = m(/^\/api\/bots\/([\w-]+)\/space$/))) {
+      return this.send(res, 200, await app.giveSpace(match[1]!, user));
+    }
+    if (method === "GET" && (match = m(/^\/api\/bots\/([\w-]+)\/space\/versions$/))) {
+      return this.send(res, 200, app.listSpaceVersions(match[1]!));
+    }
+    if (method === "POST" && (match = m(/^\/api\/bots\/([\w-]+)\/space\/restore$/))) {
+      const b = await this.json(ctx.req);
+      return this.send(res, 200, app.restoreSpaceVersion(match[1]!, Number(b.n), user));
     }
     if (method === "POST" && (match = m(/^\/api\/bots\/([\w-]+)\/messages$/))) {
       const b = await this.json(ctx.req);
-      const key = `msg:${String(b.client_key ?? "")}`;
+      const key = `msg:${user.id}:${String(b.client_key ?? "")}`;
       if (b.client_key) {
         const prior = app.db.prepare("SELECT result FROM vault_idempotency WHERE key = ?").get(key) as { result?: string } | undefined;
         if (prior?.result) return this.send(res, 200, JSON.parse(prior.result));
@@ -316,11 +489,26 @@ export class VaultServer {
       const context = b.context && typeof b.context === "object" ? {
         ...(typeof b.context.path === "string" ? { path: b.context.path } : {}),
         ...(typeof b.context.selection === "string" ? { selection: b.context.selection } : {}),
+        ...(Array.isArray(b.context.attachment_ids)
+          ? { attachment_ids: b.context.attachment_ids.filter((x: unknown): x is string => typeof x === "string" && x.length > 0).slice(0, 6) }
+          : {}),
       } : undefined;
+      let model: ReturnType<typeof validateDef>["model"];
+      if (b.model !== undefined && b.model !== null) {
+        if (typeof b.model !== "object" || Array.isArray(b.model)) throw new BadRequest("invalid model");
+        try {
+          model = validateDef({ id: "model-check", name: "x", model: b.model }).model;
+        } catch (err) {
+          throw new BadRequest(err instanceof Error ? err.message : "invalid model");
+        }
+      }
       const result = await app.send({
         botId: match[1]!, text: String(b.text ?? b.body ?? ""),
         ...(typeof b.thread_id === "string" && b.thread_id ? { threadId: b.thread_id } : {}),
+        ...(typeof b.ask_message_id === "string" && b.ask_message_id ? { askMessageId: b.ask_message_id } : {}),
         ...(context ? { context } : {}),
+        ...(model ? { model } : {}),
+        actor: user,
       });
       if (b.client_key) {
         app.db.prepare("INSERT OR IGNORE INTO vault_idempotency (key, result, created_at) VALUES (?, ?, ?)")
@@ -329,17 +517,83 @@ export class VaultServer {
       return this.send(res, 200, result);
     }
     if (method === "GET" && (match = m(/^\/api\/threads\/([\w:.-]+)$/))) {
-      const thread = app.requireThread(match[1]!);
-      return this.send(res, 200, { thread, messages: await app.conversations.messages(thread.id), notes: app.notes.forThread(thread.id) });
+      const thread = app.requireThread(match[1]!, user.id);
+      if (app.registry.get(thread.bot_id)) app.requireReadableBot(thread.bot_id, user);
+      const live = app.liveWorkFor(thread.id, user);
+      return this.send(res, 200, {
+        thread,
+        messages: await app.threadMessages(thread.id),
+        notes: app.notes.forThread(thread.id),
+        ...(live ? { live } : {}),
+      });
+    }
+    if (method === "GET" && p === "/api/runs") {
+      const botId = q("bot").trim();
+      if (!botId) throw new BadRequest("bot is required");
+      const rawLimit = q("limit").trim();
+      let limit = 20;
+      if (rawLimit) {
+        if (!/^\d+$/.test(rawLimit)) throw new BadRequest("limit must be a positive integer");
+        limit = Number(rawLimit);
+        if (limit < 1) throw new BadRequest("limit must be a positive integer");
+      }
+      return this.send(res, 200, { runs: app.botRuns(botId, limit, user) });
+    }
+    if (method === "GET" && (match = m(/^\/api\/runs\/([^/]+)$/))) {
+      let runId: string;
+      try {
+        runId = decodeURIComponent(match[1]!);
+      } catch {
+        throw new BadRequest("invalid run id");
+      }
+      if (!runId) throw new BadRequest("run id is required");
+      return this.send(res, 200, app.runDetail(runId, user));
+    }
+    if (method === "GET" && p === "/api/usage") {
+      const botId = q("bot").trim();
+      return this.send(res, 200, botId ? app.botUsage(botId, user) : app.vaultUsage(user));
+    }
+    if (method === "POST" && (match = m(/^\/api\/threads\/([\w:.-]+)\/model$/))) {
+      const thread = app.requireThread(match[1]!, user.id);
+      const b = await this.json(ctx.req);
+      if (!b.model || typeof b.model !== "object" || Array.isArray(b.model)) throw new BadRequest("model is required");
+      let model: ReturnType<typeof validateDef>["model"];
+      try {
+        model = validateDef({ id: "model-check", name: "x", model: b.model }).model;
+      } catch (err) {
+        throw new BadRequest(err instanceof Error ? err.message : "invalid model");
+      }
+      if (!model) throw new BadRequest("model is required");
+      await app.conversations.setModel(thread.id, model);
+      const scope = thread.origin === "brief" ? { ownersOnly: true } as const : undefined;
+      app.bus.publish("thread.updated", { bot_id: thread.bot_id, thread_id: thread.id }, scope);
+      app.bus.publish("bots.changed", { bot_id: thread.bot_id }, scope);
+      return this.send(res, 200, { thread: app.requireThread(thread.id, user.id) });
     }
     if (method === "POST" && (match = m(/^\/api\/threads\/([\w:.-]+)\/(read|stop|archive)$/))) {
-      const thread = app.requireThread(match[1]!);
-      if (match[2] === "read") app.conversations.markRead(thread.id);
-      else if (match[2] === "stop") await app.conversations.stop(thread.id);
+      const thread = app.requireThread(match[1]!, user.id);
+      if (match[2] === "read") {
+        let upTo: string | undefined;
+        if (String(ctx.req.headers["content-type"] ?? "").startsWith("application/json")) {
+          const b = await this.json(ctx.req);
+          if (typeof b.up_to === "string" && b.up_to.trim()) upTo = b.up_to.trim();
+        }
+        app.conversations.markRead(thread.id, upTo, user.id);
+        const scope = { userId: user.id };
+        app.bus.publish("thread.updated", { bot_id: thread.bot_id, thread_id: thread.id }, scope);
+        app.bus.publish("bots.changed", { bot_id: thread.bot_id }, scope);
+        app.bus.publish("today.changed", {}, scope);
+        return this.send(res, 200, { ok: true });
+      }
+      if (match[2] === "archive" && thread.origin === "brief" && await app.morningBrief.isWriting(thread.id)) {
+        throw new Conflict("The morning brief is still on its way");
+      }
+      if (match[2] === "stop") await app.conversations.stop(thread.id);
       else await app.conversations.archive(thread.id);
-      app.bus.publish("thread.updated", { bot_id: thread.bot_id, thread_id: thread.id });
-      app.bus.publish("bots.changed", { bot_id: thread.bot_id });
-      app.bus.publish("today.changed");
+      const scope = thread.origin === "brief" ? { ownersOnly: true } as const : undefined;
+      app.bus.publish("thread.updated", { bot_id: thread.bot_id, thread_id: thread.id }, scope);
+      app.bus.publish("bots.changed", { bot_id: thread.bot_id }, scope);
+      app.bus.publish("today.changed", {}, scope);
       return this.send(res, 200, { ok: true });
     }
     if (method === "GET" && (match = m(/^\/api\/bots\/([\w-]+)\/memory$/))) return this.send(res, 200, app.memory(match[1]!));
@@ -348,35 +602,58 @@ export class VaultServer {
       if (typeof b.text !== "string") throw new BadRequest("text is required");
       return this.send(res, 200, app.saveMemory(match[1]!, b.text));
     }
-    if (method === "GET" && p === "/api/providers") return this.send(res, 200, { engine: app.engine.kind, providers: app.signins.status() });
-    if (method === "POST" && (match = m(/^\/api\/providers\/(claude|codex)\/(login|code|cancel)$/))) {
-      const provider = match[1] as "claude" | "codex";
+    if (method === "GET" && p === "/api/providers") return this.send(res, 200, { engine: app.engine.kind, providers: await app.signins.status() });
+    if (method === "POST" && (match = m(/^\/api\/providers\/(claude|codex|antigravity)\/(login|code|cancel)$/))) {
+      this.requireOwner(ctx);
+      const provider = match[1] as Provider;
       if (match[2] === "login") return this.send(res, 200, { login: await app.signins.start(provider) });
       if (match[2] === "cancel") { app.signins.cancel(provider); return this.send(res, 200, { ok: true }); }
       const b = await this.json(ctx.req);
-      if (!app.signins.submit(provider, String(b.code ?? ""))) throw new BadRequest("no sign-in is waiting for a code");
+      let accepted = false;
+      try {
+        accepted = await app.signins.submit(provider, String(b.code ?? ""));
+      } catch (err) {
+        throw new BadRequest(err instanceof Error ? err.message : "could not submit sign-in code");
+      }
+      if (!accepted) throw new BadRequest("no sign-in is waiting for a code");
       return this.send(res, 200, { ok: true });
     }
     if (method === "GET" && p === "/api/models") {
       return this.send(res, 200, { models: await app.engine.models(), providers: await app.engine.providers(), default_model: app.settings.default_model });
     }
 
-    if (method === "GET" && p === "/api/annotations") return this.send(res, 200, { notes: app.notes.forPath(checkRead(app.root, q("path"))) });
-    if (method === "POST" && p === "/api/annotations") return this.send(res, 200, app.notes.upsert(await this.json(ctx.req) as never));
-    if (method === "DELETE" && (match = m(/^\/api\/annotations\/([\w-]+)$/))) return this.send(res, 200, { removed: app.notes.remove(match[1]!) });
+    if (method === "GET" && p === "/api/annotations") {
+      return this.send(res, 200, { notes: app.notes.forPath(checkRead(app.root, q("path")), user.id) });
+    }
+    if (method === "POST" && p === "/api/annotations") {
+      try {
+        return this.send(res, 200, app.notes.upsert(await this.json(ctx.req) as never, { id: user.id, name: user.name }));
+      } catch (err) {
+        if (err instanceof AnnotationTextConflict) return this.send(res, 409, { error: err.message, note: err.note });
+        throw err;
+      }
+    }
+    if (method === "DELETE" && (match = m(/^\/api\/annotations\/([\w-]+)$/))) {
+      return this.send(res, 200, { removed: app.notes.remove(match[1]!, { id: user.id, role: user.role }) });
+    }
     if (method === "POST" && p === "/api/annotations/send") {
       const b = await this.json(ctx.req);
       const keys = Array.isArray(b.keys) ? b.keys.map(String).slice(0, 50) : [];
       const into = typeof b.thread_id === "string" ? b.thread_id : undefined;
+      const actor = { id: user.id, name: user.name };
       const result = await app.notes.send(
-        { path: String(b.path), keys, idempotency_key: String(b.idempotency_key ?? randomBytes(8).toString("hex")) },
+        {
+          path: String(b.path), keys, idempotency_key: String(b.idempotency_key ?? randomBytes(8).toString("hex")),
+          ...(typeof b.retry_failed_at === "string" ? { retry_failed_at: b.retry_failed_at } : {}),
+        },
         async (bot, text, title) => {
-          if (into && app.conversations.botOf(into) === bot.def.id && !app.conversations.view(into)?.archived) {
-            await app.conversations.post(into, text);
+          if (into && app.conversations.botOf(into) === bot.def.id && !app.conversations.view(into, user.id)?.archived) {
+            await app.conversations.post(into, text, { speaker: actor });
             return into;
           }
-          return app.conversations.start(bot, text, { origin: "notes", title });
+          return app.conversations.start(bot, text, { origin: "notes", title, speaker: actor });
         },
+        actor,
       );
       return this.send(res, 200, result);
     }
@@ -390,46 +667,291 @@ export class VaultServer {
       res.writeHead(200, { "Content-Type": "image/png", "Content-Security-Policy": "sandbox; default-src 'none'" });
       return void res.end(data);
     }
+    if (method === "POST" && p === "/api/chat/attachments") {
+      const data = await this.raw(ctx.req, CHAT_ATTACHMENT_LIMIT);
+      const mime = typeof ctx.req.headers["content-type"] === "string" ? ctx.req.headers["content-type"] : undefined;
+      return this.send(res, 200, app.saveChatAttachment(data, q("name"), mime));
+    }
+    if (method === "GET" && (match = m(/^\/api\/chat\/attachments\/(chat-[a-f0-9]{20})$/))) {
+      const att = app.getChatAttachment(match[1]!);
+      if (!att) return this.send(res, 404, { error: "no such attachment" });
+      res.writeHead(200, {
+        "Content-Type": att.mime,
+        "Content-Security-Policy": "sandbox; default-src 'none'",
+        "X-Content-Type-Options": "nosniff",
+      });
+      return void res.end(att.data);
+    }
 
-    if (method === "GET" && p === "/api/today") return this.send(res, 200, app.today());
-    if (method === "GET" && p === "/api/search") return this.send(res, 200, { results: app.search(q("q")) });
+    if (method === "GET" && p === "/api/today") return this.send(res, 200, app.today(user.id));
+    if (method === "POST" && p === "/api/brief/write") {
+      this.requireOwner(ctx);
+      const status = await app.morningBrief.start(true);
+      return this.send(res, 200, { status });
+    }
+    if (method === "GET" && p === "/api/tasks") return this.send(res, 200, app.tasks());
+    if (method === "POST" && p === "/api/tasks/add") {
+      const b = await this.json(ctx.req);
+      if (typeof b.path !== "string" || !b.path.trim()) throw new BadRequest("path is required");
+      if (typeof b.title !== "string" || !b.title.trim()) throw new BadRequest("title is required");
+      const todo = typeof b.todo === "string" && b.todo.trim() ? b.todo.trim() : undefined;
+      const date = typeof b.date === "string" && b.date.trim() ? b.date.trim() : undefined;
+      return this.send(res, 200, app.addTask({
+        path: b.path,
+        title: b.title,
+        ...(todo ? { todo } : {}),
+        ...(date ? { date } : {}),
+      }, user));
+    }
+    if (method === "POST" && p === "/api/tasks/action") {
+      const b = await this.json(ctx.req);
+      const action = parseTaskAction(b.action);
+      const line = typeof b.line === "number" && Number.isInteger(b.line) && b.line > 0 ? b.line : NaN;
+      if (!Number.isFinite(line)) throw new BadRequest("line must be a positive integer");
+      if (typeof b.title !== "string") throw new BadRequest("title is required");
+      if (typeof b.path !== "string" || !b.path.trim()) throw new BadRequest("path is required");
+      const date = b.date === undefined ? undefined : (b.date === null ? null : (typeof b.date === "string" ? b.date : (() => { throw new BadRequest("date must be YYYY-MM-DD or null"); })()));
+      const todo = b.todo === undefined ? undefined : (typeof b.todo === "string" ? b.todo : (() => { throw new BadRequest("todo must be a string"); })());
+      try {
+        return this.send(res, 200, app.actOnTask({
+          path: b.path,
+          line,
+          title: b.title,
+          action,
+          ...(date !== undefined ? { date } : {}),
+          ...(todo !== undefined ? { todo } : {}),
+          ...(b.force === true ? { force: true } : {}),
+        }, user));
+      } catch (err) {
+        if (err instanceof TaskConfirmNeededError) {
+          return this.send(res, 409, { error: err.message, needs_confirm: true, detail: err.detail });
+        }
+        throw err;
+      }
+    }
+    if (method === "POST" && p === "/api/tasks/batch") {
+      const b = await this.json(ctx.req);
+      const action = parseTaskAction(b.action);
+      if (!Array.isArray(b.items)) throw new BadRequest("items must be an array");
+      const items = b.items.map((raw: unknown) => {
+        if (!raw || typeof raw !== "object") throw new BadRequest("each item must be an object");
+        const r = raw as Record<string, unknown>;
+        if (typeof r.path !== "string" || !r.path.trim()) throw new BadRequest("each item needs path");
+        if (typeof r.line !== "number" || !Number.isInteger(r.line) || r.line <= 0) throw new BadRequest("each item needs a positive integer line");
+        if (typeof r.title !== "string") throw new BadRequest("each item needs title");
+        return { path: r.path, line: r.line, title: r.title };
+      });
+      const date = b.date === undefined ? undefined : (b.date === null ? null : (typeof b.date === "string" ? b.date : (() => { throw new BadRequest("date must be YYYY-MM-DD or null"); })()));
+      const todo = b.todo === undefined ? undefined : (typeof b.todo === "string" ? b.todo : (() => { throw new BadRequest("todo must be a string"); })());
+      return this.send(res, 200, app.actOnTasksBatch({
+        action,
+        ...(date !== undefined ? { date } : {}),
+        ...(todo !== undefined ? { todo } : {}),
+        ...(b.force === true ? { force: true } : {}),
+        items,
+      }, user));
+    }
+    if (method === "GET" && p === "/api/trail") {
+      const rawFrom = q("from");
+      const from = rawFrom ? rawFrom.split(";").map((s) => s.trim()).filter(Boolean) : [];
+      return this.send(res, 200, app.trail(q("bot"), from));
+    }
+    if (method === "GET" && p === "/api/search") {
+      const includeHidden = q("hidden") === "1" || q("hidden") === "true";
+      return this.send(res, 200, { results: app.search(q("q").slice(0, SEARCH_MAX_QUERY_CHARS), { includeHidden }) });
+    }
     if (method === "PATCH" && p === "/api/settings") {
+      this.requireOwner(ctx);
       const b = await this.json(ctx.req);
       const patch: Record<string, unknown> = {};
       if (typeof b.name === "string" && b.name.trim()) patch.name = b.name.trim().slice(0, 80);
       if (typeof b.owner === "string" && b.owner.trim()) patch.owner = b.owner.trim().slice(0, 80);
+      if ("brief" in b) {
+        const { brief } = b;
+        if (typeof brief !== "object" || brief === null || Array.isArray(brief)) {
+          throw new BadRequest("brief must contain enabled and at");
+        }
+        const { enabled, at } = brief as Record<string, unknown>;
+        if (typeof enabled !== "boolean" || !isValidTimeHHMM(at)) {
+          throw new BadRequest("brief needs a boolean enabled and a time in HH:MM");
+        }
+        patch.brief = { enabled, at };
+      }
       if (b.default_model && typeof b.default_model === "object") {
         try {
           const model = validateDef({ id: "settings-check", name: "x", model: b.default_model }).model;
-          if (!model?.provider) throw new Error("choose Claude or Codex");
+          if (!model?.provider) throw new Error("choose Claude, Codex or Antigravity");
           patch.default_model = model;
         } catch (err) {
-          throw new BadRequest(err instanceof Error ? err.message : String(err));
+          throw new BadRequest(err instanceof Error ? err.message : "invalid default model");
+        }
+      }
+      if ("t3_origin" in b && b.t3_origin !== undefined) {
+        if (b.t3_origin === null) {
+          patch.t3_origin = undefined;
+        } else if (typeof b.t3_origin === "string") {
+          try {
+            patch.t3_origin = validateT3Origin(b.t3_origin);
+          } catch (err) {
+            throw new BadRequest(err instanceof Error ? err.message : "invalid t3_origin");
+          }
+        } else {
+          throw new BadRequest("t3_origin must be an https:// origin, http://127.0.0.1, http://localhost, or null");
         }
       }
       app.updateSettings(patch as never);
       return this.send(res, 200, { ok: true });
     }
-    if (method === "POST" && p === "/api/pairing-codes") return this.send(res, 200, { code: this.createPairingCode(), minutes: PAIR_MINUTES });
+    if (method === "POST" && p === "/api/t3/link") {
+      this.requireOwner(ctx);
+      const b = await this.json(ctx.req);
+      if (b.thread_id !== undefined && b.thread_id !== null && typeof b.thread_id !== "string") {
+        throw new BadRequest("thread_id must be a string");
+      }
+      const threadId = typeof b.thread_id === "string" && b.thread_id ? b.thread_id : undefined;
+      if (app.engine.kind !== "t3" || !app.settings.t3_origin) {
+        return this.send(res, 404, { error: "the agents' T3 is not configured" });
+      }
+      if (threadId !== undefined) app.requireThread(threadId, user.id);
+      const device = ctx.device!;
+      const now = app.clock.now().getTime();
+      const recent = (this.t3LinkHits.get(device) ?? []).filter((t) => now - t < 60_000);
+      if (recent.length >= 6) {
+        this.t3LinkHits.set(device, recent);
+        return this.send(res, 429, { error: "too many T3 links; try again in a minute" });
+      }
+      recent.push(now);
+      this.t3LinkHits.set(device, recent);
+      return this.send(res, 200, await app.t3Links(threadId));
+    }
+    if (method === "GET" && p === "/api/users") {
+      return this.send(res, 200, { users: app.listUsers(), current: user });
+    }
+    if (method === "POST" && p === "/api/users") {
+      this.requireOwner(ctx);
+      const b = await this.json(ctx.req);
+      const name = typeof b.name === "string" ? b.name : "";
+      const role: UserRole | null = b.role === undefined ? "member" : (b.role === "owner" || b.role === "member" ? b.role : null);
+      if (!role) throw new BadRequest("role must be owner or member");
+      return this.send(res, 200, { user: app.createUser(name, role) });
+    }
+    if (method === "PATCH" && (match = m(/^\/api\/users\/([\w-]+)$/))) {
+      const targetId = match[1]!;
+      const b = await this.json(ctx.req);
+      const isSelf = targetId === user.id;
+      const changingRole = b.role !== undefined;
+      const changingDisabled = b.disabled !== undefined;
+      if (!isSelf || changingRole || changingDisabled) {
+        this.requireOwner(ctx);
+      }
+      const patch: { name?: string; role?: UserRole; disabled?: boolean } = {};
+      if (b.name !== undefined) {
+        if (typeof b.name !== "string") throw new BadRequest("name must be a string");
+        patch.name = b.name;
+      }
+      if (b.role !== undefined) {
+        if (b.role !== "owner" && b.role !== "member") throw new BadRequest("role must be owner or member");
+        patch.role = b.role;
+      }
+      if (b.disabled !== undefined) {
+        if (typeof b.disabled !== "boolean") throw new BadRequest("disabled must be a boolean");
+        patch.disabled = b.disabled;
+      }
+      return this.send(res, 200, { user: app.updateUser(targetId, patch) });
+    }
+    if (method === "POST" && p === "/api/pairing-codes") {
+      let targetUserId = user.id;
+      if (String(ctx.req.headers["content-type"] ?? "").startsWith("application/json")) {
+        const b = await this.json(ctx.req);
+        if (b.user_id !== undefined && b.user_id !== null) {
+          if (typeof b.user_id !== "string" || !b.user_id.trim()) throw new BadRequest("user_id must be a string");
+          targetUserId = b.user_id.trim();
+        }
+      }
+      if (targetUserId !== user.id) this.requireOwner(ctx);
+      return this.send(res, 200, { code: this.createPairingCode(targetUserId), minutes: PAIR_MINUTES, user_id: targetUserId });
+    }
     if (method === "GET" && p === "/api/devices") {
-      const rows = app.db.prepare("SELECT device_id, name, created_at, last_seen_at, revoked_at FROM vault_devices ORDER BY created_at").all();
+      const rows = user.role === "owner"
+        ? app.db.prepare(
+            `SELECT d.device_id, d.name, d.user_id, u.name AS user_name, d.created_at, d.last_seen_at, d.revoked_at
+             FROM vault_devices d LEFT JOIN vault_users u ON u.user_id = d.user_id
+             ORDER BY d.created_at`,
+          ).all()
+        : app.db.prepare(
+            `SELECT d.device_id, d.name, d.user_id, u.name AS user_name, d.created_at, d.last_seen_at, d.revoked_at
+             FROM vault_devices d LEFT JOIN vault_users u ON u.user_id = d.user_id
+             WHERE d.user_id = ?
+             ORDER BY d.created_at`,
+          ).all(user.id);
       return this.send(res, 200, { devices: rows, current: ctx.device });
     }
     if (method === "DELETE" && (match = m(/^\/api\/devices\/([\w-]+)$/))) {
-      app.db.prepare("UPDATE vault_devices SET revoked_at = ? WHERE device_id = ?").run(app.clock.now().toISOString(), match[1]!);
-      app.appSessions.revokeDevice(match[1]!);
+      const devId = match[1]!;
+      const dev = app.db.prepare("SELECT device_id, user_id FROM vault_devices WHERE device_id = ?").get(devId) as { device_id: string; user_id: string | null } | undefined;
+      if (!dev) return this.send(res, 404, { error: "no such device" });
+      if (user.role !== "owner" && dev.user_id !== user.id) {
+        throw new Forbidden("you cannot revoke another user's device");
+      }
+      app.db.prepare("UPDATE vault_devices SET revoked_at = ? WHERE device_id = ?").run(app.clock.now().toISOString(), devId);
+      app.push.removeDevice(devId);
+      app.appSessions.revokeDevice(devId);
+      this.closeDeviceStreams(devId);
       return this.send(res, 200, { ok: true });
+    }
+    if (method === "GET" && p === "/api/push") {
+      const status = app.push.status(ctx.device!, user.id);
+      if (user.role === "owner") return this.send(res, 200, status);
+      const { brief: _brief, ...prefs } = status.prefs;
+      return this.send(res, 200, { ...status, prefs });
+    }
+    if (method === "PUT" && p === "/api/push/subscription") {
+      const b = await this.json(ctx.req);
+      try {
+        app.push.subscribe(ctx.device!, user.id, b, { enforceStandardHosts: true });
+      } catch (err) {
+        if (err instanceof PushUnavailableError) {
+          return this.send(res, err.status, { error: err.message, reason: err.reason });
+        }
+        throw err;
+      }
+      return this.send(res, 200, { ok: true, subscribed: true });
+    }
+    if (method === "DELETE" && p === "/api/push/subscription") {
+      app.push.unsubscribe(ctx.device!);
+      return this.send(res, 200, { ok: true, subscribed: false });
+    }
+    if (method === "PATCH" && p === "/api/push/prefs") {
+      const b = await this.json(ctx.req);
+      if ("brief" in b) this.requireOwner(ctx);
+      const prefs = app.push.updatePrefs(user.id, b);
+      if (user.role === "owner") return this.send(res, 200, { ok: true, prefs });
+      const { brief: _brief, ...memberPrefs } = prefs;
+      return this.send(res, 200, { ok: true, prefs: memberPrefs });
+    }
+    if (method === "POST" && p === "/api/push/test") {
+      return this.send(res, 200, await app.push.sendTest(ctx.device!, user.id));
     }
     if (method === "POST" && p === "/api/apps/open") return this.send(res, 200, app.openApp(String((await this.json(ctx.req)).path ?? ""), ctx.device!));
     if (method === "POST" && p === "/api/apps/grant") {
+      this.requireOwner(ctx);
       const b = await this.json(ctx.req);
       const network = Array.isArray(b.network) ? b.network.map(String).slice(0, 20) : [];
       return this.send(res, 200, app.grantApp(String(b.root ?? ""), network, b.server === true));
     }
-    if (method === "POST" && p === "/api/apps/revoke") return this.send(res, 200, await app.revokeApp(String((await this.json(ctx.req)).root ?? "")));
+    if (method === "POST" && p === "/api/apps/revoke") {
+      this.requireOwner(ctx);
+      return this.send(res, 200, await app.revokeApp(String((await this.json(ctx.req)).root ?? "")));
+    }
     if (method === "GET" && p === "/api/apps/server") return this.send(res, 200, app.appServer(q("root")));
-    if (method === "POST" && p === "/api/apps/server/restart") return this.send(res, 200, await app.restartAppServer(String((await this.json(ctx.req)).root ?? "")));
-    if (method === "POST" && p === "/api/apps/server/stop") return this.send(res, 200, await app.stopAppServer(String((await this.json(ctx.req)).root ?? "")));
+    if (method === "POST" && p === "/api/apps/server/restart") {
+      this.requireOwner(ctx);
+      return this.send(res, 200, await app.restartAppServer(String((await this.json(ctx.req)).root ?? "")));
+    }
+    if (method === "POST" && p === "/api/apps/server/stop") {
+      this.requireOwner(ctx);
+      return this.send(res, 200, await app.stopAppServer(String((await this.json(ctx.req)).root ?? "")));
+    }
     if (method === "GET" && p === "/api/events") return this.events(ctx);
     return this.send(res, 404, { error: "not found" });
   }
@@ -445,6 +967,9 @@ export class VaultServer {
       "X-Accel-Buffering": "no",
     });
     const bus = this.app.bus;
+    const userId = ctx.user!.id;
+    const visible = (e: BusEvent): boolean => (!e.userId || e.userId === userId)
+      && (!e.ownersOnly || this.app.getUser(userId)?.role === "owner");
     const last = String(req.headers["last-event-id"] ?? ctx.url.searchParams.get("since") ?? "");
     const [epoch, seqText] = last.split(":");
     const write = (id: string, type: string, data: unknown): void => {
@@ -453,17 +978,41 @@ export class VaultServer {
     if (last) {
       const missed = epoch === bus.epoch ? bus.since(Number(seqText)) : undefined;
       if (!missed) write(`${bus.epoch}:${bus.current}`, "resync", { reason: "missed events" });
-      else for (const e of missed) write(`${bus.epoch}:${e.seq}`, e.type, e.data);
+      else for (const e of missed) if (visible(e)) write(`${bus.epoch}:${e.seq}`, e.type, e.data);
     }
     write(`${bus.epoch}:${bus.current}`, "hello", { epoch: bus.epoch, seq: bus.current });
-    const unsubscribe = bus.subscribe((e) => write(`${bus.epoch}:${e.seq}`, e.type, e.data));
-    const keepalive = setInterval(() => res.write(": keepalive\n\n"), 25_000);
-    this.sse.add(res);
-    req.on("close", () => {
-      clearInterval(keepalive);
-      unsubscribe();
-      this.sse.delete(res);
+    const deviceId = ctx.device;
+    const checkDevice = !!deviceId && !deviceId.startsWith("server:");
+    const isAlive = (): boolean => !checkDevice || this.isDeviceActive(deviceId!);
+    let entry!: SseEntry;
+    const unsubscribe = bus.subscribe((e) => {
+      if (!isAlive()) {
+        this.app.appSessions.revokeDevice(deviceId!);
+        entry.close();
+        return;
+      }
+      if (visible(e)) write(`${bus.epoch}:${e.seq}`, e.type, e.data);
     });
+    const keepalive = setInterval(() => {
+      if (!isAlive()) {
+        this.app.appSessions.revokeDevice(deviceId!);
+        entry.close();
+        return;
+      }
+      res.write(": keepalive\n\n");
+    }, 25_000);
+    entry = {
+      ...(deviceId ? { deviceId } : {}),
+      userId,
+      close: () => {
+        if (!this.sse.delete(entry)) return;
+        clearInterval(keepalive);
+        unsubscribe();
+        if (!res.writableEnded) res.end();
+      },
+    };
+    this.sse.add(entry);
+    req.on("close", entry.close);
   }
 
   // ------------------------------------------------------------------ app frames (ADR 0006)
@@ -481,7 +1030,12 @@ export class VaultServer {
     const { req, res, url } = ctx;
     const method = req.method ?? "GET";
     const m = /^\/apps\/([A-Za-z0-9_-]{20,64})\/(.*)$/.exec(url.pathname);
-    const session = m ? this.app.appSessions.get(m[1]!, this.app.clock.now()) : undefined;
+    let session = m ? this.app.appSessions.get(m[1]!, this.app.clock.now()) : undefined;
+    if (session && !session.device.startsWith("server:") && !this.isDeviceActive(session.device)) {
+      this.app.appSessions.revokeDevice(session.device);
+      this.closeDeviceStreams(session.device);
+      session = undefined;
+    }
     // The frame's origin is opaque, so its module scripts and fetches are CORS requests.
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Cache-Control", "no-store");
@@ -542,7 +1096,9 @@ export class VaultServer {
     try {
       port = await this.app.appServers.ensure(session.app);
     } catch (err) {
-      return this.send(res, 503, { error: (err as Error).message });
+      if (err instanceof ServerUnavailable) return this.send(res, 503, { error: err.message });
+      console.error("app server start failed:", err);
+      return this.send(res, 503, { error: "could not start the app's server" });
     }
     const body = method === "GET" || method === "HEAD" ? undefined : await this.raw(req, APP_BODY_LIMIT);
     const headers: Record<string, string | string[]> = {};
@@ -584,18 +1140,43 @@ export class VaultServer {
     const { req, res } = ctx;
     res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", Connection: "keep-alive", "X-Accel-Buffering": "no" });
     res.write(": hello\n\n");
+    const deviceId = session.device;
+    const checkDevice = !deviceId.startsWith("server:");
+    const userId = checkDevice
+      ? (this.app.db.prepare("SELECT user_id FROM vault_devices WHERE device_id = ?").get(deviceId) as { user_id?: string | null } | undefined)?.user_id ?? undefined
+      : undefined;
+    const isAlive = (): boolean => !checkDevice || this.isDeviceActive(deviceId);
+    let entry!: SseEntry;
     const unsubscribe = this.app.bus.subscribe((e) => {
+      if (!isAlive()) {
+        this.app.appSessions.revokeDevice(deviceId);
+        entry.close();
+        return;
+      }
       if (e.type !== "file.changed" || !Array.isArray(e.data.paths)) return;
       const paths = (e.data.paths as unknown[]).filter((p): p is string => typeof p === "string" && canRead(session.app, p));
       if (paths.length) res.write(`event: change\ndata: ${JSON.stringify({ paths })}\n\n`);
     });
-    const keepalive = setInterval(() => res.write(": keepalive\n\n"), 25_000);
-    this.sse.add(res);
-    req.on("close", () => {
-      clearInterval(keepalive);
-      unsubscribe();
-      this.sse.delete(res);
-    });
+    const keepalive = setInterval(() => {
+      if (!isAlive()) {
+        this.app.appSessions.revokeDevice(deviceId);
+        entry.close();
+        return;
+      }
+      res.write(": keepalive\n\n");
+    }, 25_000);
+    entry = {
+      deviceId,
+      ...(userId ? { userId } : {}),
+      close: () => {
+        if (!this.sse.delete(entry)) return;
+        clearInterval(keepalive);
+        unsubscribe();
+        if (!res.writableEnded) res.end();
+      },
+    };
+    this.sse.add(entry);
+    req.on("close", entry.close);
   }
 
   // ------------------------------------------------------------------ files
@@ -603,34 +1184,100 @@ export class VaultServer {
   private serveRaw(ctx: Ctx, input: string): void {
     const rel = checkRead(this.app.root, input);
     const abs = join(this.app.root, rel);
-    if (!existsSync(abs) || !statSync(abs).isFile()) return this.send(ctx.res, 404, { error: "not found" });
-    const data = readFileSync(abs);
+    let st;
+    try { st = statSync(abs); } catch { st = undefined; }
+    if (!st || !st.isFile()) return this.send(ctx.res, 404, { error: "not found" });
+    const size = st.size;
     const allowed = RAW_TYPES[extname(rel).toLowerCase()];
-    const inline = !!allowed && (!allowed.magic || allowed.magic(data));
+    let head = Buffer.alloc(0);
+    if (allowed?.magic && size > 0) {
+      const len = Math.min(2048, size);
+      const buf = Buffer.alloc(len);
+      const fd = openSync(abs, "r");
+      try {
+        const read = readSync(fd, buf, 0, len, 0);
+        head = buf.subarray(0, read);
+      } finally {
+        closeSync(fd);
+      }
+    }
+    const inline = !!allowed && (!allowed.magic || allowed.magic(head));
     // Whatever a bot or a download put in the vault, it never runs as a page on this origin.
     const headers: Record<string, string> = {
-      "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
+      "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'",
       "Cache-Control": "private, max-age=0, must-revalidate",
-      "Content-Length": String(data.length),
     };
+    const isHead = ctx.req.method === "HEAD";
+    let status = 200;
+    let start = 0;
+    let end = size - 1;
     if (inline) {
       headers["Content-Type"] = allowed!.type;
+      headers["Accept-Ranges"] = "bytes";
+      const rangeHeader = typeof ctx.req.headers.range === "string" ? ctx.req.headers.range.trim() : "";
+      if (rangeHeader) {
+        const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader);
+        if (m && (m[1] || m[2])) {
+          if (size === 0) {
+            ctx.res.writeHead(416, { ...headers, "Content-Range": "bytes */0", "Content-Length": "0" });
+            ctx.res.end();
+            return;
+          }
+          if (m[1]) {
+            start = Number(m[1]);
+            end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+          } else {
+            const suffix = Number(m[2]);
+            if (!Number.isFinite(suffix) || suffix <= 0) {
+              ctx.res.writeHead(416, { ...headers, "Content-Range": `bytes */${size}`, "Content-Length": "0" });
+              ctx.res.end();
+              return;
+            }
+            start = Math.max(0, size - suffix);
+            end = size - 1;
+          }
+          if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= size) {
+            ctx.res.writeHead(416, { ...headers, "Content-Range": `bytes */${size}`, "Content-Length": "0" });
+            ctx.res.end();
+            return;
+          }
+          status = 206;
+          headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
+        }
+      }
     } else {
       headers["Content-Type"] = "application/octet-stream";
       headers["Content-Disposition"] = `attachment; filename="${rel.split("/").pop()!.replace(/["\\\r\n]/g, "_")}"`;
     }
-    ctx.res.writeHead(200, headers);
-    ctx.res.end(data);
+    const contentLength = size === 0 ? 0 : (end - start + 1);
+    headers["Content-Length"] = String(contentLength);
+    ctx.res.writeHead(status, headers);
+    if (isHead || contentLength === 0) {
+      ctx.res.end();
+      return;
+    }
+    const stream = createReadStream(abs, { start, end });
+    stream.on("error", () => {
+      if (!ctx.res.headersSent) ctx.res.writeHead(500);
+      ctx.res.destroy();
+    });
+    ctx.res.on("close", () => stream.destroy());
+    stream.pipe(ctx.res);
   }
 
   private serveStatic(ctx: Ctx): void {
     const { url, res, req } = ctx;
-    let pathname = decodeURIComponent(url.pathname);
+    let pathname: string;
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch {
+      return this.send(res, 400, { error: "bad path" });
+    }
     // One-time local pairing link printed at start: exchange it, then drop it from the URL.
     const pair = url.searchParams.get("pair");
     if (pathname === "/" && pair) {
-      const token = this.redeem(pair, deviceName(String(req.headers["user-agent"] ?? "")));
-      if (token) this.setSession(ctx, token);
+      const redeemed = this.redeem(pair, deviceName(String(req.headers["user-agent"] ?? "")));
+      if (redeemed) this.setSession(ctx, redeemed.token);
       res.writeHead(303, { Location: "/" });
       return void res.end();
     }
@@ -652,29 +1299,42 @@ export class VaultServer {
     const ext = extname(file);
     const type = STATIC_TYPES[ext];
     if (!type) return this.send(res, 404, { error: "not found" });
-    let body: string | Buffer;
-    if (ext === ".ts") body = this.strip(file);
-    else body = readFileSync(file);
+    const entry = this.staticEntry(file, ext);
     const headers: Record<string, string> = {
       "Content-Type": type,
       "Content-Security-Policy": APP_CSP,
-      "Cache-Control": ext === ".html" || pathname === "/sw.js" ? "no-cache" : "no-cache",
+      "Cache-Control": "no-cache",
+      ETag: entry.etag,
     };
     if (pathname === "/sw.js") headers["Service-Worker-Allowed"] = "/";
+    const inm = req.headers["if-none-match"];
+    if (typeof inm === "string" && inm.split(",").some((t) => {
+      const clean = t.trim().replace(/^W\//, "");
+      return clean === entry.etag || clean === "*";
+    })) {
+      res.writeHead(304, headers);
+      return void res.end();
+    }
+    headers["Content-Length"] = String(entry.body.length);
     res.writeHead(200, headers);
-    res.end(body);
+    res.end(req.method === "HEAD" ? undefined : entry.body);
+  }
+
+  private staticEntry(file: string, ext: string): { mtime: number; body: Buffer; etag: string } {
+    const mtime = statSync(file).mtimeMs;
+    const cached = this.staticCache.get(file);
+    if (cached && cached.mtime === mtime) return cached;
+    const raw = ext === ".ts" ? Buffer.from(this.strip(file), "utf8") : readFileSync(file);
+    const entry = { mtime, body: raw, etag: `"${sha(raw).slice(0, 16)}"` };
+    this.staticCache.set(file, entry);
+    return entry;
   }
 
   private strip(file: string): string {
-    const mtime = statSync(file).mtimeMs;
-    const cached = this.stripped.get(file);
-    if (cached && cached.mtime === mtime) return cached.code;
     const source = readFileSync(file, "utf8");
     const strip = (nodeModule as unknown as { stripTypeScriptTypes?: (code: string, opts?: Record<string, unknown>) => string }).stripTypeScriptTypes;
     if (!strip) throw new Error("this Node version cannot strip TypeScript types; use Node 22.13 or later");
-    const code = strip(source, { mode: "strip" });
-    this.stripped.set(file, { mtime, code });
-    return code;
+    return strip(source, { mode: "strip" });
   }
 
   // ------------------------------------------------------------------ helpers
@@ -690,10 +1350,10 @@ export class VaultServer {
     return Buffer.concat(chunks);
   }
 
-  private async json(req: Req): Promise<Record<string, any>> {
+  private async json(req: Req, limit = JSON_LIMIT): Promise<Record<string, any>> {
     const type = String(req.headers["content-type"] ?? "");
     if (!type.startsWith("application/json")) throw new HttpError(415, "send JSON");
-    const data = await this.raw(req, JSON_LIMIT);
+    const data = await this.raw(req, limit);
     try {
       const parsed = JSON.parse(data.toString("utf8") || "{}");
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
@@ -718,13 +1378,25 @@ export class VaultServer {
 }
 
 /** Mint a pairing code into a vault database (also used by `peers pair`). */
-export function mintPairingCode(db: import("node:sqlite").DatabaseSync, now: Date): string {
+export function mintPairingCode(db: import("node:sqlite").DatabaseSync, now: Date, userId?: string): string {
+  const targetUserId = userId ?? primaryOwnerId(db);
+  const hasUsers = Number((db.prepare("SELECT COUNT(*) AS n FROM vault_users").get() as { n: number }).n) > 0;
+  if (userId !== undefined || hasUsers) {
+    const user = getUser(db, targetUserId);
+    if (!user) throw new Error(`no user ${targetUserId}`);
+    if (user.disabled_at) throw new Error(`user ${user.name} is disabled`);
+  }
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code = "";
-  for (const b of randomBytes(6)) code += alphabet[b % alphabet.length];
+  for (let i = 0; i < 6; i++) code += alphabet[randomInt(alphabet.length)];
   const expires = new Date(now.getTime() + PAIR_MINUTES * 60_000);
-  db.prepare("INSERT INTO vault_pairing (code_hash, expires_at) VALUES (?, ?)").run(sha(code), expires.toISOString());
+  db.prepare("INSERT INTO vault_pairing (code_hash, user_id, expires_at) VALUES (?, ?, ?)").run(sha(code), targetUserId, expires.toISOString());
   return code;
+}
+
+function parseTaskAction(raw: unknown): TaskActionKind {
+  if (raw === "done" || raw === "delete" || raw === "postpone" || raw === "state") return raw;
+  throw new BadRequest("action must be done, delete, postpone, or state");
 }
 
 function within(base: string, rel: string): string | undefined {

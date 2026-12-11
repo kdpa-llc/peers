@@ -77,7 +77,31 @@ test("Org inline markup and links", () => {
   assert.ok(nodes.some((n) => n.t === "text" && n.v.includes("x")), "id: links show their label, not a link");
   assert.equal(orgLinkTarget("javascript:alert(1)"), undefined, "unknown schemes are never followed");
   assert.equal(orgLinkTarget("file:/etc/passwd"), undefined, "absolute file links are not vault links");
+  assert.deepEqual(
+    orgLinkTarget("file:../notes/guide.org::*System Design"),
+    { href: "../notes/guide.org", kind: "vault", heading: "System Design" },
+    "file::*Heading preserves the target heading",
+  );
+  const cross = parseOrgInline("See [[file:other.org::*Next steps][next]]")[1] as { t: string; href: string; heading?: string };
+  assert.deepEqual([cross.t, cross.href, cross.heading], ["link", "other.org", "Next steps"]);
   assert.deepEqual(parseOrgInline("2026/11/09 and a/b paths"), [{ t: "text", v: "2026/11/09 and a/b paths" }], "slashes in text are not emphasis");
+});
+
+test("Org table row lines skip header and internal rules", () => {
+  const [headed, unheaded] = parseOrg("| Head |\n|------+\n| One |\n|------+\n| Two |\n\n| First |\n| Second |").blocks;
+  assert.equal(headed?.t, "table");
+  assert.equal(unheaded?.t, "table");
+  assert.deepEqual([headed.headLine, headed.rowLines], [1, [3, 5]]);
+  assert.deepEqual([unheaded.headLine, unheaded.rowLines], [undefined, [7, 8]]);
+});
+
+test("an Org table beginning with two rules has no header and keeps both rows", () => {
+  const [table] = parseOrg("|------+\n|------+\n| First |\n| Second |").blocks;
+  assert.equal(table?.t, "table");
+  assert.deepEqual(table.head, []);
+  assert.equal(table.headLine, undefined);
+  assert.deepEqual(table.rows.map((row) => row.map(plainText)), [["First"], ["Second"]]);
+  assert.deepEqual(table.rowLines, [3, 4]);
 });
 
 test("a quote from a rendered Org page anchors to its source lines", () => {

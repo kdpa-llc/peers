@@ -39,7 +39,13 @@ export class Store<S extends Record<string, unknown>> {
     const changed = this.pending;
     this.pending = new Set();
     for (const l of [...this.listeners]) {
-      if (!l.keys || [...changed].some((k) => l.keys!.has(k))) l.fn(this.state, changed);
+      if (!l.keys || [...changed].some((k) => l.keys!.has(k))) {
+        try {
+          l.fn(this.state, changed);
+        } catch (err) {
+          console.error("store listener failed:", err);
+        }
+      }
     }
   }
 

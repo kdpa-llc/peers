@@ -1,23 +1,33 @@
-/** Small shared pieces: avatars, status dots, menus, dialogs, toasts. */
-import { h, onOutside, type Child } from "../lib/dom.ts";
+/** Small shared pieces: status dots, effort labels, loading primitives, menus, dialogs, toasts. */
+import { agentLine, dockLine, teamRowInfo } from "../lib/agents.ts";
+import { h, onOutside, replace, type Child } from "../lib/dom.ts";
+import { readSafeAreaInsets } from "../lib/duo-browser.ts";
 import { icon } from "../lib/icons.ts";
-import { COLOR_VAR } from "../state.ts";
+import { finishAfterMotion } from "../lib/motion.ts";
+import { currentCommentTools, go, isDuoOpenRail, isMobile, selectBot, showChat, store, type State, type Tool } from "../state.ts";
 import type { BotStatus } from "../types.ts";
 
-export function avatar(bot: Pick<BotStatus, "name" | "color" | "kind"> | undefined, size = 24): HTMLElement {
-  const initial = (bot?.name || "?").trim().charAt(0).toUpperCase() || "?";
-  return h("span", {
-    class: ["avatar", bot?.kind ?? "project"],
-    style: { width: `${size}px`, height: `${size}px`, fontSize: `${Math.round(size * 0.44)}px`, "--bot-color": COLOR_VAR[bot?.color ?? "teal"] },
-    "aria-hidden": "true",
-  }, initial);
+export const EFFORT_LABELS: Record<string, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+};
+
+/** Sentence-case display label for an effort level id (low -> Low, xhigh -> Extra high). */
+export function formatEffort(id: string, label?: string): string {
+  const mapped = EFFORT_LABELS[id.trim().toLowerCase()];
+  if (mapped) return mapped;
+  const raw = (label ?? id).trim();
+  return raw ? raw[0]!.toUpperCase() + raw.slice(1) : "";
 }
 
 /** One status mark for a bot: working, needs you, failed, paused, or nothing. */
 export function statusDot(bot: BotStatus | undefined): HTMLElement | null {
   if (!bot) return null;
   if (bot.state === "working") return h("span", { class: "dot working", title: "Working", role: "img", "aria-label": "working" });
-  if (bot.state === "waiting" || bot.needs_review) return h("span", { class: "dot attention", title: "Needs you", role: "img", "aria-label": "needs you" });
+  if (bot.state === "waiting" || (bot.open_asks ?? 0) > 0 || bot.needs_review) return h("span", { class: "dot attention", title: "Needs you", role: "img", "aria-label": "needs you" });
   if (bot.last_error) return h("span", { class: "dot error", title: `Last run failed: ${bot.last_error}`, role: "img", "aria-label": "last run failed" });
   if (bot.paused || bot.archived || bot.state === "paused") return h("span", { class: "dot paused", title: "Paused", role: "img", "aria-label": "paused" });
   if (bot.unread > 0) return h("span", { class: "dot changed", title: `${bot.unread} unread`, role: "img", "aria-label": "unread messages" });
@@ -36,6 +46,7 @@ export function stateText(bot: BotStatus, activity?: string): string {
   if (bot.paused || bot.state === "paused") return "Paused";
   if (bot.state === "working") return `Working${activity ? ` · ${activity}` : "…"}`;
   if (bot.state === "waiting") return "Waiting for an approval in T3";
+  if ((bot.open_asks ?? 0) > 0) return bot.ask_question ? `Asks you: ${bot.ask_question}` : "Waiting for your answer";
   if (bot.last_error) return "Last run failed";
   return `Idle${bot.next_run ? ` · next run ${new Date(bot.next_run.at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}` : ""}`;
 }
@@ -49,100 +60,466 @@ export function statusText(bot: BotStatus, activity?: string): string {
 /** A small pill for what is worth noticing about an agent; nothing when it is simply idle. */
 export function statePill(bot: BotStatus): HTMLElement | null {
   if (bot.state === "working") return h("span", { class: "state-pill working" }, h("span", { class: "dot working" }), "Working");
-  if (bot.needs_review || bot.state === "waiting") return h("span", { class: "state-pill attention" }, "Needs you");
+  if (bot.needs_review || bot.state === "waiting" || (bot.open_asks ?? 0) > 0) return h("span", { class: "state-pill attention" }, "Needs you");
   if (bot.last_error) return h("span", { class: "state-pill error", title: bot.last_error }, "Failed");
   if (bot.unread > 0) return h("span", { class: "state-pill unread" }, `${bot.unread} new`);
   if (bot.paused || bot.state === "paused") return h("span", { class: "state-pill" }, "Paused");
   return null;
 }
 
-export type MenuItem = { label: string; icon?: string; danger?: boolean; run: () => void } | "divider";
+/** Shared markup tool choices used across the mobile dock, cover rail, and tabletop deck. */
+export const MARK_TOOLS: readonly { tool: Exclude<Tool, "read">; icon: string; label: string; key: string }[] = [
+  { tool: "point", icon: "cursor", label: "Point", key: "C" },
+  { tool: "pen", icon: "pen", label: "Pen", key: "P" },
+  { tool: "arrow", icon: "arrow", label: "Arrow", key: "A" },
+  { tool: "eraser", icon: "eraser", label: "Erase", key: "E" },
+];
+
+export function markToolsFor(s: State): typeof MARK_TOOLS {
+  const tools = currentCommentTools(s);
+  if (!tools.includes("pen")) return [];
+  return MARK_TOOLS.filter(({ tool }) => tools.includes(tool));
+}
+
+/** True when the current view supports drawing. */
+export function canMarkCurrentPage(s: Parameters<typeof currentCommentTools>[0]): boolean {
+  return currentCommentTools(s).includes("pen");
+}
+
+/** Count of unsent draft or unresolved notes on the active page. */
+export function draftNoteCount(s: Pick<State, "page" | "notes">): number {
+  return s.page
+    ? s.notes.filter((n) => n.path === s.page!.path && (n.status === "draft" || n.status === "unresolved")).length
+    : 0;
+}
+
+/** Open an agent consistently across Home, Agents, and search lists. */
+export function openAgent(bot: BotStatus): void {
+  if (bot.space) {
+    selectBot(bot.id);
+    go({ view: "page", path: bot.space.entry });
+    return;
+  }
+  if (isMobile()) {
+    selectBot(bot.id, { pin: true });
+    showChat();
+    return;
+  }
+  selectBot(bot.id);
+  if (bot.front) go({ view: "page", path: bot.front });
+  else go({ view: "bot", id: bot.id });
+}
+
+/** Open an agent's place, and in the Duo's open positions also open its chat (LAYOUT.md C11.1, C12.5). */
+export function openAgentPlace(bot: BotStatus): void {
+  const s = store.get();
+  if (s.duo.mode === "folded-book" && s.route.view === "today" && bot.kind === "vault") {
+    selectBot(bot.id);
+    store.set({
+      homeChat: true,
+      botCollapsed: false,
+      treeOpen: false,
+      paneTab: "chat",
+      trail: null,
+      trailData: null,
+    });
+    return;
+  }
+  openAgent(bot);
+  if (isDuoOpenRail(store.get())) {
+    store.set({
+      botCollapsed: false,
+      treeOpen: false,
+      paneTab: "chat",
+      trail: null,
+      trailData: null,
+    });
+  }
+}
+
+/** Inline badge for an agent's state or unread count in rows, trees, and chat headers. */
+export function agentStateMark(
+  bot: BotStatus | undefined,
+  activity?: string,
+  opts?: { wrapWord?: boolean; includeReplied?: boolean; useDockReply?: boolean; dotOnly?: boolean },
+): HTMLElement | null {
+  if (!bot) return null;
+  const label = (text: string): Child => (opts?.wrapWord ? h("span", { class: "word" }, text) : text);
+  if (opts?.includeReplied) {
+    const { state, stateLabel } = teamRowInfo(bot);
+    if (opts.useDockReply && dockLine(bot).dot === "replied") {
+      return h("span", { class: "state replied" }, "Replied");
+    }
+    if (!state) return null;
+    if (opts.dotOnly && state === "working") {
+      return h("span", { class: "state working dot-only", role: "img", "aria-label": stateLabel, title: stateLabel });
+    }
+    if (state === "replied") return h("span", { class: "state replied" }, stateLabel);
+    return h("span", { class: `state ${state}`, ...(opts.wrapWord ? { "aria-label": stateLabel } : {}) }, label(stateLabel));
+  }
+  const { tone } = agentLine(bot, activity);
+  if (tone === "attention" || tone === "error") {
+    return h("span", { class: "state needs", ...(opts?.wrapWord ? { "aria-label": "Needs you" } : {}) }, label("Needs you"));
+  }
+  if (tone === "working") {
+    if (opts?.dotOnly) {
+      return h("span", { class: "state working dot-only", role: "img", "aria-label": "Working", title: "Working" });
+    }
+    return h("span", { class: "state working", ...(opts?.wrapWord ? { "aria-label": "Working" } : {}) }, label("Working"));
+  }
+  if (tone === "unread") {
+    return h("span", { class: "count strong" }, String(bot.unread));
+  }
+  return null;
+}
+
+/** Sweeping shimmer skeleton lines (MOTION.md: shimmer). */
+export function skeletonLines(
+  widths: string[] = ["100%", "88%", "64%"],
+  opts: { label?: string; compact?: boolean; title?: boolean } = {},
+): HTMLElement {
+  const bars: HTMLElement[] = [];
+  if (opts.title) bars.push(h("div", { class: "bar title" }));
+  for (const width of widths) {
+    bars.push(h("div", { class: "bar", style: { width } }));
+  }
+  return h("div", {
+    class: ["skeleton", opts.compact && "compact"],
+    role: "status",
+    "aria-label": opts.label ?? "Loading",
+  }, bars);
+}
+
+/**
+ * Run an async button action while showing an inline ring spinner and preventing double clicks.
+ * Captures and restores original disabled state, aria-busy, and child nodes cleanly.
+ */
+export async function withButtonLoading<T>(
+  btn: HTMLButtonElement,
+  fn: () => Promise<T>,
+  label?: string,
+): Promise<T> {
+  if (btn.disabled || btn.classList.contains("is-loading")) return undefined as T;
+  const prevDisabled = btn.disabled;
+  const prevBusy = btn.getAttribute("aria-busy");
+  const prevNodes = [...btn.childNodes];
+  const fallbackLabel = (btn.textContent ?? "").trim();
+  const displayLabel = label !== undefined ? label : fallbackLabel;
+  btn.disabled = true;
+  btn.setAttribute("aria-busy", "true");
+  btn.classList.add("is-loading");
+  replace(
+    btn,
+    h("span", { class: "spinner", "aria-hidden": "true" }),
+    displayLabel || null,
+  );
+  try {
+    return await fn();
+  } finally {
+    btn.classList.remove("is-loading");
+    if (prevBusy === null) btn.removeAttribute("aria-busy");
+    else btn.setAttribute("aria-busy", prevBusy);
+    btn.disabled = prevDisabled;
+    replace(btn, ...prevNodes);
+  }
+}
+
+export type MenuItem = "divider" | ({ label: string; icon?: string; danger?: boolean; checked?: boolean } & (
+  { control: HTMLButtonElement; run?: never } | { control?: never; run: () => void }
+));
+
+export type MenuAnchor = {
+  x: number;
+  y: number;
+  anchorX?: number;
+  anchorY?: number;
+  preferAbove?: boolean;
+};
+
+/**
+ * Usable bounds (with 8 pt margin at each end) inside the Duo area that owns `(anchorX, anchorY)`:
+ * outside any active cover rail and strictly within the owning horizontal/vertical fold segment (C13.4).
+ */
+export function duoOverlayBounds(
+  anchorX: number,
+  anchorY: number,
+): { minX: number; maxX: number; minY: number; maxY: number } {
+  const duo = store.get().duo;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  let minX = duo.coverRail === "left" ? duo.coverRailWidth + 8 : 8;
+  let maxX = duo.coverRail === "right" ? vw - duo.coverRailWidth - 8 : vw - 8;
+  let minY = 8;
+  let maxY = vh - 8;
+
+  if (duo.mode === "folded-book") {
+    const segs = duo.segments && duo.segments.length >= 2 ? duo.segments : null;
+    const leftRight = segs ? segs[0]!.left + segs[0]!.width : (vw - duo.hingePx) / 2;
+    const rightLeft = segs ? segs[1]!.left : (vw + duo.hingePx) / 2;
+    if (anchorX <= (leftRight + rightLeft) / 2) maxX = Math.min(maxX, leftRight - 8);
+    else minX = Math.max(minX, rightLeft + 8);
+  } else if (duo.mode === "folded-l") {
+    const segs = duo.segments && duo.segments.length >= 2 ? duo.segments : null;
+    const topBottom = segs ? segs[0]!.top + segs[0]!.height : (vh - duo.hingePx) / 2;
+    const bottomTop = segs ? segs[1]!.top : (vh + duo.hingePx) / 2;
+    if (anchorY <= (topBottom + bottomTop) / 2) maxY = Math.min(maxY, topBottom - 8);
+    else minY = Math.max(minY, bottomTop + 8);
+  }
+
+  return { minX, maxX, minY, maxY };
+}
+
+/**
+ * Keep menus and popovers inside the usable Duo screen bounds: outside any active
+ * cover rail and strictly within the horizontal/vertical segment that owns the anchor.
+ */
+export function clampOverlayToDuo(
+  anchor: { x: number; y: number; w?: number; h?: number },
+  boxW: number,
+  boxH: number,
+): { left: number; top: number } {
+  const cx = anchor.x + (anchor.w ?? 0) / 2;
+  const cy = anchor.y + (anchor.h ?? 0) / 2;
+  const { minX, maxX, minY, maxY } = duoOverlayBounds(cx, cy);
+
+  return {
+    left: Math.round(Math.max(minX, Math.min(anchor.x, Math.max(minX, maxX - boxW)))),
+    top: Math.round(Math.max(minY, Math.min(anchor.y, Math.max(minY, maxY - boxH)))),
+  };
+}
+
+/**
+ * Place a floating menu inside its owning Duo area and cap its height/width to the area less
+ * 8 pt at each end so tall menus scroll inside themselves and never cross a fold or cover rail (C13.4).
+ * Outside the Duo (`duo.mode === "none"`) does not act and returns `false` so callers keep their
+ * pre-L7c placement unchanged to the pixel.
+ */
+export function placeOverlayInDuo(
+  el: HTMLElement,
+  at: MenuAnchor,
+): boolean {
+  const duo = store.get().duo;
+  if (duo.mode === "none") return false;
+  const anchorX = at.anchorX ?? at.x;
+  const anchorY = at.anchorY ?? at.y;
+  const bounds = duoOverlayBounds(anchorX, anchorY);
+  if (at.preferAbove) {
+    const safe = readSafeAreaInsets();
+    const viewport = window.visualViewport;
+    bounds.minX = Math.max(bounds.minX, safe.left + 8);
+    bounds.maxX = Math.min(bounds.maxX, window.innerWidth - safe.right - 8);
+    bounds.minY = Math.max(bounds.minY, safe.top + 8, (viewport?.offsetTop ?? 0) + 8);
+    const visibleBottom = (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight);
+    bounds.maxY = Math.min(bounds.maxY, window.innerHeight - safe.bottom - 8, visibleBottom - 8, at.y);
+  }
+  const availW = Math.max(120, Math.floor(bounds.maxX - bounds.minX));
+  const availH = Math.max(at.preferAbove ? 0 : 80, Math.floor(bounds.maxY - bounds.minY));
+  el.style.maxWidth = `${availW}px`;
+  el.style.maxHeight = `${availH}px`;
+  el.style.overflowY = "auto";
+  // Measure untransformed layout dimensions so CSS entry animations (e.g. pop-in scale)
+  // do not under-report the settled menu box and let it drift into the fold or cover rail.
+  const boxW = el.offsetWidth;
+  const boxH = el.offsetHeight;
+  const left = Math.round(Math.max(bounds.minX, Math.min(at.x, Math.max(bounds.minX, bounds.maxX - boxW))));
+  el.style.left = `${left}px`;
+  if (at.preferAbove) {
+    // Keep the bottom fixed as picker contents load or change height.
+    el.style.bottom = `${Math.ceil(window.innerHeight - bounds.maxY)}px`;
+  } else {
+    const top = Math.round(Math.max(bounds.minY, Math.min(at.y, Math.max(bounds.minY, bounds.maxY - boxH))));
+    el.style.top = `${top}px`;
+  }
+  return true;
+}
 
 let closeMenu: (() => void) | undefined;
 
-export function openMenu(items: MenuItem[], at: { x: number; y: number }): void {
+export function openMenu(items: MenuItem[], at: MenuAnchor): void {
   closeMenu?.();
-  const el = h("div", { class: "menu", role: "menu" });
+  const sheet = isMobile() && items.filter((item) => item !== "divider").length > 4;
+  const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const scrim = sheet ? h("div", { class: "scrim" }) : null;
+  const el = h("div", { class: ["menu", sheet && "sheet"], role: "menu" });
+  const buttons: HTMLButtonElement[] = [];
   for (const item of items) {
     if (item === "divider") { el.appendChild(h("hr")); continue; }
-    el.appendChild(h("button", {
-      role: "menuitem", class: item.danger ? "danger" : undefined,
-      onclick: () => { close(); item.run(); },
-    }, item.icon ? icon(item.icon, 15) : null, item.label));
+    const isCheckable = item.checked !== undefined;
+    const btn = item.control ?? h("button", {
+      type: "button",
+      role: isCheckable ? "menuitemcheckbox" : "menuitem",
+      ...(isCheckable ? { "aria-checked": item.checked ? "true" : "false" } : {}),
+      class: item.danger ? "danger" : undefined,
+      onclick: () => { close(); item.run?.(); },
+    }, item.icon ? icon(item.icon, 15) : null, item.label) as HTMLButtonElement;
+    if (item.control) {
+      btn.setAttribute("role", "menuitem");
+      btn.addEventListener("click", close, { capture: true, once: true });
+    }
+    buttons.push(btn);
+    el.appendChild(btn);
   }
+  if (scrim) document.body.appendChild(scrim);
   document.body.appendChild(el);
-  const rect = el.getBoundingClientRect();
-  el.style.left = `${Math.max(8, Math.min(at.x, innerWidth - rect.width - 8))}px`;
-  el.style.top = `${Math.max(8, Math.min(at.y, innerHeight - rect.height - 8))}px`;
-  const stop = onOutside(el, () => close());
-  const onKey = (e: KeyboardEvent): void => { if (e.key === "Escape") close(); };
-  document.addEventListener("keydown", onKey);
+  if (!sheet && !placeOverlayInDuo(el, at)) {
+    const rect = el.getBoundingClientRect();
+    const anchorX = at.anchorX ?? at.x;
+    const anchorY = at.preferAbove ? Math.max(8, at.y - rect.height) : (at.anchorY ?? at.y);
+    const pos = clampOverlayToDuo({ x: anchorX, y: anchorY }, rect.width, rect.height);
+    const minX = 8;
+    const maxX = window.innerWidth - 8;
+    el.style.left = `${Math.round(Math.max(minX, Math.min(at.x, Math.max(minX, maxX - rect.width))))}px`;
+    el.style.top = `${pos.top}px`;
+  }
+  const stop = sheet ? undefined : onOutside(el, () => close());
+  if (scrim) scrim.addEventListener("click", () => close());
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      return;
+    }
+    if (!buttons.length) return;
+    const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      buttons[(idx + 1) % buttons.length]!.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      buttons[idx <= 0 ? buttons.length - 1 : idx - 1]!.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      buttons[0]!.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      buttons[buttons.length - 1]!.focus();
+    } else if (e.key === "Enter" && idx >= 0) {
+      e.preventDefault();
+      buttons[idx]!.click();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+  let closed = false;
   function close(): void {
-    stop();
-    document.removeEventListener("keydown", onKey);
+    if (closed) return;
+    closed = true;
+    stop?.();
+    document.removeEventListener("keydown", onKey, true);
+    scrim?.remove();
     el.remove();
     closeMenu = undefined;
+    if (previous?.isConnected) previous.focus();
   }
   closeMenu = close;
-  (el.querySelector("button") as HTMLButtonElement | null)?.focus();
+  buttons[0]?.focus();
 }
 
-export function openModal(build: (close: () => void) => Child, opts: { label: string }): () => void {
+export function openModal(build: (close: () => void) => Child, opts: { label: string; onClose?: () => void }): () => void {
   const scrim = h("div", { class: "scrim" });
-  const box = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": opts.label });
-  const previous = document.activeElement as HTMLElement | null;
+  const box = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": opts.label, tabindex: -1 });
+  const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  let closed = false;
+  const focusables = (): HTMLElement[] =>
+    [...box.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )].filter((el) => !el.closest(".hidden") && getComputedStyle(el).display !== "none" && getComputedStyle(el).visibility !== "hidden");
   const close = (): void => {
+    if (closed) return;
+    closed = true;
     scrim.remove();
     box.remove();
-    document.removeEventListener("keydown", onKey);
-    previous?.focus?.();
+    document.removeEventListener("keydown", onKey, true);
+    if (previous?.isConnected) previous.focus();
+    opts.onClose?.();
   };
-  const onKey = (e: KeyboardEvent): void => { if (e.key === "Escape") close(); };
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      return;
+    }
+    if (e.key === "Tab") {
+      const list = focusables();
+      if (!list.length) {
+        e.preventDefault();
+        box.focus();
+        return;
+      }
+      const first = list[0]!;
+      const last = list[list.length - 1]!;
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!active || active === first || !box.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !box.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  };
   scrim.addEventListener("click", close);
-  document.addEventListener("keydown", onKey);
+  document.addEventListener("keydown", onKey, true);
   const content = build(close);
   if (content instanceof Node) box.appendChild(content);
   document.body.append(scrim, box);
-  (box.querySelector("input, textarea, button.primary, button") as HTMLElement | null)?.focus();
+  const firstFocus = box.querySelector<HTMLElement>("input, textarea, select, button.primary, button") ?? focusables()[0] ?? box;
+  firstFocus.focus();
   return close;
 }
 
 export function confirmDialog(title: string, text: string | Node, confirm: string, danger = false): Promise<boolean> {
   return new Promise((resolve) => {
+    let settled = false;
+    const done = (v: boolean): void => {
+      if (settled) return;
+      settled = true;
+      resolve(v);
+    };
     openModal((close) => h("div", null,
       h("h3", null, title),
       h("p", null, text),
       h("div", { class: "actions" },
-        h("button", { class: "btn", onclick: () => { close(); resolve(false); } }, "Cancel"),
-        h("button", { class: ["btn", danger ? "danger" : "primary"], onclick: () => { close(); resolve(true); } }, confirm)),
-    ), { label: title });
+        h("button", { class: "btn", onclick: () => { done(false); close(); } }, "Cancel"),
+        h("button", { class: ["btn", danger ? "danger" : "primary"], onclick: () => { done(true); close(); } }, confirm)),
+    ), { label: title, onClose: () => done(false) });
   });
 }
 
-export function promptDialog(title: string, text: string, fields: { name: string; label: string; placeholder?: string; multiline?: boolean }[], confirm: string): Promise<Record<string, string> | undefined> {
+export function promptDialog(title: string, text: string, fields: { name: string; label: string; placeholder?: string; value?: string; multiline?: boolean }[], confirm: string): Promise<Record<string, string> | undefined> {
   return new Promise((resolve) => {
+    let settled = false;
+    const done = (v: Record<string, string> | undefined): void => {
+      if (settled) return;
+      settled = true;
+      resolve(v);
+    };
     openModal((close) => {
       const inputs = new Map<string, HTMLInputElement | HTMLTextAreaElement>();
       const submit = (): void => {
         const out: Record<string, string> = {};
         for (const [k, el] of inputs) out[k] = el.value;
+        done(out);
         close();
-        resolve(out);
       };
       return h("form", { onsubmit: (e: Event) => { e.preventDefault(); submit(); } },
         h("h3", null, title),
         h("p", null, text),
         fields.map((f) => {
           const input = f.multiline
-            ? h("textarea", { rows: 3, placeholder: f.placeholder ?? "", "aria-label": f.label })
-            : h("input", { placeholder: f.placeholder ?? "", "aria-label": f.label });
+            ? h("textarea", { rows: 3, placeholder: f.placeholder ?? "", value: f.value ?? "", "aria-label": f.label })
+            : h("input", { placeholder: f.placeholder ?? "", value: f.value ?? "", "aria-label": f.label });
+          if (f.value !== undefined) input.value = f.value;
           inputs.set(f.name, input);
           return h("div", { class: "field" }, h("label", null, f.label), input);
         }),
         h("div", { class: "actions" },
-          h("button", { class: "btn", type: "button", onclick: () => { close(); resolve(undefined); } }, "Cancel"),
+          h("button", { class: "btn", type: "button", onclick: () => { done(undefined); close(); } }, "Cancel"),
           h("button", { class: "btn primary", type: "submit" }, confirm)));
-    }, { label: title });
+    }, { label: title, onClose: () => done(undefined) });
   });
 }
 
@@ -150,33 +527,55 @@ let toastHost: HTMLElement | undefined;
 
 /**
  * A short confirmation at the bottom (MOTION.md: toast). It rises in with @starting-style,
- * sinks out with a transition, and leaves the DOM when that transition ends. At most three
- * show at once; the oldest goes first.
+ * sinks out with a transition, and leaves the DOM even if its motion stalls.
  */
-export function showToast(text: string, opts: { error?: boolean; action?: { label: string; run: () => void } } = {}): void {
-  toastHost ??= document.body.appendChild(h("div", { class: "toasts", role: "status", "aria-live": "polite" }));
+export function showToast(text: string, opts: {
+  error?: boolean; persistent?: boolean; anchor?: HTMLElement; action?: { label: string; run: () => void };
+} = {}): { dismiss: () => void; setText: (text: string) => void } {
+  const createHost = () => document.body.appendChild(h("div", { class: "toasts", role: "status", "aria-live": "polite" }));
+  const host = opts.anchor ? createHost() : (toastHost ??= createHost());
+  let stopPosition: (() => void) | undefined;
+  if (opts.anchor) {
+    const anchor = opts.anchor;
+    const place = () => {
+      const box = anchor.getBoundingClientRect();
+      host.style.left = `${box.left + (box.width - 40) / 2}px`;
+      host.style.top = `${box.top + 8}px`;
+      host.style.bottom = "auto";
+      host.style.width = "max-content";
+      host.style.maxWidth = `${Math.max(0, box.width - 64)}px`;
+    };
+    const resize = new ResizeObserver(place);
+    resize.observe(anchor);
+    window.addEventListener("resize", place);
+    place();
+    stopPosition = () => {
+      resize.disconnect();
+      window.removeEventListener("resize", place);
+      host.remove();
+    };
+  }
   // The message is often an error from the server or a page address: it goes in as text content.
   const message = document.createElement("span");
   message.textContent = text;
-  const el = h("div", { class: ["toast", opts.error && "error"] },
+  const el = h("div", { class: ["toast", opts.error && "error", opts.persistent && "toast-persistent"] },
     h("span", { class: "toast-icon", "aria-hidden": "true" }, icon(opts.error ? "alert" : "check", 14)),
     message,
-    opts.action ? h("button", { onclick: () => { dismissToast(el); opts.action!.run(); } }, opts.action.label) : null);
-  toastHost.appendChild(el);
-  const live = [...toastHost.querySelectorAll<HTMLElement>(".toast:not(.out)")];
+    opts.action ? h("button", { onclick: () => { dismiss(); opts.action!.run(); } }, opts.action.label) : null);
+  const dismiss = () => {
+    if (stopPosition) stopPosition();
+    else dismissToast(el);
+  };
+  host.appendChild(el);
+  const live = [...host.querySelectorAll<HTMLElement>(".toast:not(.out, .toast-persistent)")];
   // One at a time: the previous one leaves above the new one, which does not move.
   while (live.length > 1) dismissToast(live.shift()!);
-  setTimeout(() => dismissToast(el), opts.action ? 7000 : opts.error ? 6000 : 3500);
+  if (!opts.persistent) setTimeout(dismiss, opts.action ? 7000 : opts.error ? 6000 : 3500);
+  return { dismiss, setText: (value) => { message.textContent = value; } };
 }
 
 function dismissToast(el: HTMLElement): void {
   if (!el.isConnected || el.classList.contains("out")) return;
   el.classList.add("out");
-  // Only the end of this exit removes it: an entrance that just finished can still report its end.
-  const done = (e: TransitionEvent): void => {
-    if (e.target !== el || e.propertyName !== "opacity" || Number(getComputedStyle(el).opacity) > 0.01) return;
-    el.removeEventListener("transitionend", done);
-    el.remove();
-  };
-  el.addEventListener("transitionend", done);
+  finishAfterMotion(el.getAnimations(), () => el.remove());
 }

@@ -46,15 +46,15 @@ function applyProps(el: Element, props: Props | null | undefined): void {
   }
 }
 
-function append(parent: Node, child: Child): void {
+function append(parent: ParentNode, child: Child): void {
   if (child === null || child === undefined || child === false) return;
   if (Array.isArray(child)) { for (const c of child) append(parent, c); return; }
-  // Strings and numbers only ever become text nodes: nothing given here is parsed as markup.
-  if (typeof child === "string" || typeof child === "number") {
-    parent.appendChild(document.createTextNode(String(child)));
+  if (child instanceof Node) {
+    parent.append(child);
     return;
   }
-  parent.appendChild(child);
+  // Strings, numbers, and any other non-node values only ever become text nodes: nothing is parsed as markup.
+  parent.append(document.createTextNode(String(child)));
 }
 
 export function h<K extends keyof HTMLElementTagNameMap>(
@@ -86,6 +86,18 @@ export function replace(el: Element, ...children: Child[]): void {
   for (const c of children) append(el, c);
 }
 
+/** Insert fresh siblings in their new order while leaving one child attached. */
+export function replaceAround(parent: HTMLElement, fresh: ParentNode, keep: Node, placeholder: Node): void {
+  for (const child of [...parent.childNodes]) {
+    if (child !== keep) child.remove();
+  }
+  let before: Node | null = keep;
+  for (const child of [...fresh.childNodes]) {
+    if (child === placeholder) before = null;
+    else parent.insertBefore(child, before);
+  }
+}
+
 export function frag(...children: Child[]): DocumentFragment {
   const f = document.createDocumentFragment();
   for (const c of children) append(f, c);
@@ -113,3 +125,15 @@ export function isTyping(target: EventTarget | null): boolean {
 
 export const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 export const mod = (e: KeyboardEvent | MouseEvent): boolean => (isMac ? e.metaKey : e.ctrlKey);
+
+export function watchKeyboard(update: () => void): () => void {
+  const vv = window.visualViewport;
+  vv?.addEventListener("resize", update);
+  vv?.addEventListener("scroll", update);
+  window.addEventListener("resize", update);
+  return () => {
+    vv?.removeEventListener("resize", update);
+    vv?.removeEventListener("scroll", update);
+    window.removeEventListener("resize", update);
+  };
+}

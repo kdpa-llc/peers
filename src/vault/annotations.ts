@@ -10,17 +10,43 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { sameAnnotationPlace, type AnnotationRedo } from "./annotation-place.ts";
+import { findApp } from "./apps.ts";
 import type { Bot, BotRegistry } from "./bots.ts";
 import { diffLines, touches } from "./diff.ts";
 import type { EngineThread } from "./engine.ts";
 import { sha256 } from "./files.ts";
-import { notesMessage, type NoteLine } from "./messages.ts";
+import { notesMessage, type NoteLine, type Speaker } from "./messages.ts";
+import { compileOpenUiSpaceHtml, isOpenUiPath } from "./openui.ts";
 import { isOrgPath, orgHidden } from "./org.ts";
-import { checkRead } from "./paths.ts";
+import { checkRead, dirname } from "./paths.ts";
+import { extractSpaceCards } from "./space-card-text.ts";
+import { findSpace, spaceHash } from "./spaces.ts";
+import { OWNER_USER_ID, type UserRole } from "./state.ts";
 import { kindOf } from "./vault.ts";
 
+export class AnnotationForbiddenError extends Error {
+  readonly status = 403;
+  constructor(message: string) {
+    super(message);
+    this.name = "AnnotationForbiddenError";
+  }
+}
+
+export class AnnotationTextConflict extends Error {
+  readonly note: Note;
+  constructor(note: Note, message = "The draft text changed") {
+    super(message);
+    this.note = note;
+  }
+}
+
+export class AnnotationDraftConflict extends Error {
+  readonly status = 409;
+}
+
 export type Quote = { exact: string; prefix?: string; suffix?: string };
-export type Target = { lines?: [number, number]; quote?: Quote; label?: string };
+export type Target = { lines?: [number, number]; quote?: Quote; label?: string; card?: string };
 
 export type NoteStatus =
   | "draft" | "sent" | "working" | "applied" | "answered" | "declined" | "done" | "unresolved" | "failed";
@@ -32,7 +58,7 @@ export type Note = {
   doc_blob?: string | null;
   tool: "select" | "pen" | "arrow";
   anchor?: Target & { to?: Target; page?: number; region?: [number, number, number, number] };
-  ink?: { paths: string[]; frame: { width: number; height: number } } | null;
+  ink?: { paths: string[]; frame: { width: number; height: number; tip?: [number, number] } } | null;
   instruction?: string;
   attachment_id?: string | null;
   status: NoteStatus;
@@ -42,13 +68,28 @@ export type Note = {
   sent_at?: string | null;
   /** Hash of the page when the note was sent; its text is kept until the outcome is known. */
   sent_blob?: string | null;
+  /** Hash of the space folder (without its data/ folder) when a card comment was sent. */
+  space_hash?: string | null;
+  user_id?: string;
+  author_name?: string;
   created_at: string;
   updated_at?: string;
+};
+
+type QuoteOrigin = "unique" | "nonunique" | "unverified";
+type BlockSpan = { before: number; after: number; hash: string };
+const origin = Symbol("quote origin");
+const redoAttempt = Symbol("redo attempt");
+type StoredNote = Note & {
+  [origin]?: { from?: QuoteOrigin; to?: QuoteOrigin; fromCount?: number; toCount?: number; block?: BlockSpan };
+  [redoAttempt]?: string;
 };
 
 type Row = Record<string, string | number | null>;
 
 const FINAL: NoteStatus[] = ["applied", "answered", "declined", "done", "failed"];
+const LOST_PLACE_REASON = "The page changed and this comment lost its place. Use Redo to choose a new place.";
+const OLD_LOST_PLACE_REASON = "the page changed and this mark no longer points at one place; redraw it";
 
 // ------------------------------------------------------------------ anchoring
 
@@ -128,26 +169,71 @@ export function projectOrg(source: string): { plain: string; map: number[] } {
   return { plain: plain.join(""), map };
 }
 
-/** Find a quote in the source. Returns lines only when exactly one place matches. */
-export function locate(source: string, quote: Quote, format: "markdown" | "org" = "markdown"): [number, number] | undefined {
-  const exact = norm(quote.exact);
-  if (!exact) return undefined;
-  const { plain, map } = format === "org" ? projectOrg(source) : project(source);
+function quoteHits(plain: string, exact: string): number[] {
   const hits: number[] = [];
+  if (!exact) return hits;
   for (let at = plain.indexOf(exact); at >= 0; at = plain.indexOf(exact, at + 1)) hits.push(at);
+  return hits;
+}
+
+const spaceNorm = (s: string): string => s.replace(/\s+/g, " ").trim();
+
+function uniqueQuoteOffset(
+  plain: string, quote: Quote, normalize: (s: string) => string, requireContext: boolean, savedCount: number,
+): number | undefined {
+  const exact = normalize(quote.exact);
+  const hits = quoteHits(plain, exact);
+  const before = normalize(quote.prefix ?? "");
+  const after = normalize(quote.suffix ?? "");
+  const fewerPlaces = savedCount > 1 && hits.length < savedCount;
+  const previousTwin = fewerPlaces ? before.lastIndexOf(exact) : -1;
+  const nextTwin = fewerPlaces ? after.indexOf(exact) : -1;
+  const pre = previousTwin >= 0 ? before.slice(previousTwin + exact.length).trim() : requireContext ? before : before.slice(-24);
+  const suf = nextTwin >= 0 ? after.slice(0, nextTwin).trim() : requireContext ? after : after.slice(0, 24);
+  const matchesBefore = (at: number): boolean => !!pre && plain.slice(Math.max(0, at - pre.length - 2), at).trimEnd().endsWith(pre.trimEnd());
+  const matchesAfter = (at: number): boolean => !!suf && plain.slice(at + exact.length, at + exact.length + suf.length + 2).trimStart().startsWith(suf.trimStart());
   let candidates = hits;
-  if (candidates.length > 1 && quote.prefix) {
-    const pre = norm(quote.prefix).slice(-24);
-    if (pre) candidates = candidates.filter((at) => plain.slice(Math.max(0, at - pre.length - 2), at).trimEnd().endsWith(pre.trimEnd()));
-  }
-  if (candidates.length > 1 && quote.suffix) {
-    const suf = norm(quote.suffix).slice(0, 24);
-    if (suf) candidates = candidates.filter((at) => plain.slice(at + exact.length, at + exact.length + suf.length + 2).trimStart().startsWith(suf.trimStart()));
+  if (fewerPlaces) {
+    if (!pre && !suf) return undefined;
+    candidates = hits.filter((at) => (!pre || matchesBefore(at)) && (!suf || matchesAfter(at)));
+  } else if (requireContext) {
+    candidates = hits.filter((at) => matchesBefore(at) || matchesAfter(at));
+    if (candidates.length > 1) candidates = candidates.filter((at) => matchesBefore(at) && matchesAfter(at));
+  } else {
+    if (candidates.length > 1 && pre) candidates = candidates.filter(matchesBefore);
+    if (candidates.length > 1 && suf) candidates = candidates.filter(matchesAfter);
   }
   if (candidates.length !== 1) return undefined;
-  const start = map[candidates[0]!]!;
-  const end = map[Math.min(map.length - 1, candidates[0]! + exact.length - 1)]!;
+  return candidates[0];
+}
+
+/** Find a quote in the source. Returns lines only when exactly one place matches. */
+export function locate(
+  source: string, quote: Quote, format: "markdown" | "org" = "markdown", requireContext = false, savedCount = 0,
+): [number, number] | undefined {
+  const { plain, map } = format === "org" ? projectOrg(source) : project(source);
+  const offset = uniqueQuoteOffset(plain, quote, norm, requireContext, savedCount);
+  if (offset === undefined) return undefined;
+  const start = map[offset]!;
+  const end = map[Math.min(map.length - 1, offset + norm(quote.exact).length - 1)]!;
   return [lineOf(source, start), lineOf(source, end)];
+}
+
+function sourceSpan(source: string, lines: [number, number]): string {
+  return source.split("\n").slice(lines[0] - 1, lines[1]).join("\n");
+}
+
+function textHash(source: string, format: "markdown" | "org"): string {
+  const { plain } = format === "org" ? projectOrg(source) : project(source);
+  return sha256(norm(plain));
+}
+
+function captureBlock(source: string, a: Target, format: "markdown" | "org"): BlockSpan | undefined {
+  if (!a.quote || !a.lines) return undefined;
+  const span = sourceSpan(source, a.lines);
+  const visible = locate(span, a.quote, format);
+  if (!visible) return undefined;
+  return { before: visible[0] - 1, after: a.lines[1] - a.lines[0] + 1 - visible[1], hash: textHash(span, format) };
 }
 
 function label(lines: [number, number] | undefined, quote?: Quote): string {
@@ -168,12 +254,13 @@ export class Notes {
   private readonly root: string;
   private readonly attachmentsDir: string;
   private readonly snapshots: string;
-  private readonly changed: (note: Note) => void;
+  private readonly changed: (note: Note, opts?: { privateTo?: string }) => void;
   private readonly inflight = new Map<string, Promise<SendResult>>();
+  private readonly retrying = new Set<string>();
 
   constructor(args: {
     db: DatabaseSync; now: () => Date; registry: BotRegistry; root: string; stateDir: string;
-    onChange?: (note: Note) => void;
+    onChange?: (note: Note, opts?: { privateTo?: string }) => void;
   }) {
     this.db = args.db;
     this.now = args.now;
@@ -188,81 +275,182 @@ export class Notes {
 
   private iso(): string { return this.now().toISOString(); }
 
-  private load(row: Row | undefined): Note | undefined {
-    return row ? (JSON.parse(String(row.doc)) as Note) : undefined;
+  private load(row: Row | undefined): StoredNote | undefined {
+    if (!row) return undefined;
+    const { quote_origin, redo_attempt, ...note } = JSON.parse(String(row.doc)) as Note & {
+      quote_origin?: StoredNote[typeof origin]; redo_attempt?: string;
+    };
+    if (!note.user_id && typeof row.user_id === "string" && row.user_id) {
+      note.user_id = row.user_id;
+    }
+    if (note.status === "unresolved" && note.reason === OLD_LOST_PLACE_REASON) note.reason = LOST_PLACE_REASON;
+    return { ...note, ...(quote_origin ? { [origin]: quote_origin } : {}), ...(redo_attempt ? { [redoAttempt]: redo_attempt } : {}) };
   }
 
   get(id: string): Note | undefined {
-    return this.load(this.db.prepare("SELECT doc FROM vault_annotations WHERE annotation_id = ?").get(id) as Row | undefined);
+    return this.load(this.db.prepare("SELECT doc, user_id FROM vault_annotations WHERE annotation_id = ?").get(id) as Row | undefined);
   }
 
-  byKey(key: string): Note | undefined {
-    return this.load(this.db.prepare("SELECT doc FROM vault_annotations WHERE client_key = ?").get(key) as Row | undefined);
+  byKey(key: string): StoredNote | undefined {
+    return this.load(this.db.prepare("SELECT doc, user_id FROM vault_annotations WHERE client_key = ?").get(key) as Row | undefined);
   }
 
-  forPath(path: string): Note[] {
-    return (this.db.prepare("SELECT doc FROM vault_annotations WHERE path = ? ORDER BY created_at").all(path) as Row[])
-      .map((r) => this.load(r)!);
+  forPath(path: string, userId?: string): Note[] {
+    const rows = userId
+      ? this.db.prepare(
+          "SELECT doc, user_id FROM vault_annotations WHERE path = ? AND (status NOT IN ('draft', 'unresolved') OR user_id = ?) ORDER BY created_at",
+        ).all(path, userId) as Row[]
+      : this.db.prepare("SELECT doc, user_id FROM vault_annotations WHERE path = ? ORDER BY created_at").all(path) as Row[];
+    return rows.map((r) => this.load(r)!);
   }
 
   forThread(threadId: string): Note[] {
-    return (this.db.prepare("SELECT doc FROM vault_annotations WHERE thread_id = ? ORDER BY created_at").all(threadId) as Row[])
+    return (this.db.prepare("SELECT doc, user_id FROM vault_annotations WHERE thread_id = ? ORDER BY created_at").all(threadId) as Row[])
       .map((r) => this.load(r)!);
   }
 
-  unresolved(): Note[] {
-    return (this.db.prepare("SELECT doc FROM vault_annotations WHERE status IN ('unresolved', 'failed') ORDER BY updated_at DESC LIMIT 50").all() as Row[])
-      .map((r) => this.load(r)!);
+  unresolved(userId?: string): Note[] {
+    const rows = userId
+      ? this.db.prepare(
+          "SELECT doc, user_id FROM vault_annotations WHERE status = 'failed' OR (status = 'unresolved' AND user_id = ?) ORDER BY updated_at DESC LIMIT 50",
+        ).all(userId) as Row[]
+      : this.db.prepare(
+          "SELECT doc, user_id FROM vault_annotations WHERE status IN ('unresolved', 'failed') ORDER BY updated_at DESC LIMIT 50",
+        ).all() as Row[];
+    return rows.map((r) => this.load(r)!);
   }
 
-  private save(note: Note): Note {
+  private save(note: StoredNote, opts?: { privateTo?: string }): Note {
     note.updated_at = this.iso();
     this.db.prepare(
-      `INSERT INTO vault_annotations (annotation_id, client_key, path, status, thread_id, doc, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO vault_annotations (annotation_id, client_key, path, status, thread_id, user_id, doc, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(annotation_id) DO UPDATE SET path = excluded.path, status = excluded.status,
-         thread_id = excluded.thread_id, doc = excluded.doc, updated_at = excluded.updated_at`,
+         thread_id = excluded.thread_id, user_id = excluded.user_id, doc = excluded.doc, updated_at = excluded.updated_at`,
     ).run(note.annotation_id, note.client_key, note.path, note.status, note.thread_id ?? null,
-      JSON.stringify(note), note.created_at, note.updated_at);
-    this.changed(note);
+      note.user_id ?? null, JSON.stringify({ ...note, quote_origin: note[origin], redo_attempt: note[redoAttempt] }), note.created_at, note.updated_at);
+    this.changed(note, opts);
     return note;
   }
 
-  private hashOf(path: string): string | null {
-    try { return sha256(readFileSync(join(this.root, path))); } catch { return null; }
-  }
-
   /** Create or update a draft. Notes already sent cannot be edited. */
-  upsert(input: Partial<Note> & { client_key: string; path: string }): Note {
+  upsert(input: Partial<Note> & {
+    client_key: string; path: string; base_instruction?: string; redo?: AnnotationRedo; restore_after?: string;
+  }, actor?: Speaker): Note {
     const path = checkRead(this.root, input.path);
     if (typeof input.client_key !== "string" || input.client_key.length < 8 || input.client_key.length > 80) {
       throw new Error("client_key must be 8-80 characters");
     }
     const existing = this.byKey(input.client_key);
+    if (existing && actor && existing.user_id && existing.user_id !== actor.id) {
+      throw new AnnotationForbiddenError("you cannot edit another user's note");
+    }
+    if (typeof input.restore_after === "string" && this.byKey(input.restore_after)) {
+      throw new AnnotationDraftConflict("The original comment is still on the page.");
+    }
+    const redo = input.redo;
+    const reanchoring = !!redo && existing?.status === "unresolved" && existing.updated_at === redo.from;
+    if (redo) {
+      if (!existing || existing.path !== path) throw new AnnotationDraftConflict("The comment to redo is no longer on this page.");
+      if (typeof redo.from !== "string" || typeof redo.attempt !== "string" || !redo.attempt || redo.attempt.length > 80) {
+        throw new AnnotationDraftConflict("The redo request is incomplete.");
+      }
+      if (!reanchoring && (existing.status !== "draft" || existing[redoAttempt] !== redo.attempt)) {
+        throw new AnnotationTextConflict(existing, "This comment changed elsewhere.");
+      }
+    }
     if (existing && !["draft", "unresolved"].includes(existing.status)) return existing;
+    if (existing && input.base_instruction !== undefined && input.base_instruction !== (existing.instruction ?? "")) {
+      throw new AnnotationTextConflict(existing);
+    }
     const now = this.iso();
-    const note: Note = {
+    const userId = actor?.id ?? existing?.user_id ?? OWNER_USER_ID;
+    const authorName = actor?.name ?? existing?.author_name;
+    const replay = redo && !reanchoring ? existing : undefined;
+    const place = replay ?? input;
+    const anchor = sanitizeAnchor(reanchoring ? place.anchor : place.anchor ?? existing?.anchor);
+    const isApp = kindOf(path) === "app";
+    const tool = (["select", "pen", "arrow"] as const).includes(place.tool as "pen") ? place.tool! : existing?.tool ?? "select";
+    const savedBlob = reanchoring ? place.doc_blob : place.doc_blob ?? existing?.doc_blob;
+    const ink = reanchoring ? place.ink : place.ink ?? existing?.ink ?? place.ink;
+    if (reanchoring && this.forPath(path, userId).some((note) => note.status === "draft"
+      && note.user_id === userId && sameAnnotationPlace({ anchor, ink }, note))) {
+      throw new AnnotationDraftConflict("A draft already holds this place.");
+    }
+    const samePage = !reanchoring && existing?.path === path && existing.doc_blob === savedBlob;
+    const priorOrigin = (end: "from" | "to", target?: Target): { kind?: QuoteOrigin; count?: number } => {
+      const prior = end === "from" ? existing?.anchor : existing?.anchor?.to;
+      const quote = target?.quote;
+      if (!quote?.exact) return {};
+      if (samePage && prior?.quote?.exact === quote.exact && prior?.card === target?.card) {
+        return { kind: existing?.[origin]?.[end], count: existing?.[origin]?.[`${end}Count`] };
+      }
+      return { kind: "unverified" };
+    };
+    let from = priorOrigin("from", anchor);
+    let to = priorOrigin("to", anchor?.to);
+    const isBlock = tool === "select" && anchor?.label && anchor.lines && !anchor.card;
+    let block = isBlock && samePage && existing?.anchor?.quote?.exact === anchor.quote?.exact
+      ? existing?.[origin]?.block : undefined;
+    let docBlob = savedBlob ?? null;
+    if (!savedBlob || from.kind === "unverified" || to.kind === "unverified") {
+      let raw: Buffer | undefined;
+      try { raw = readFileSync(join(this.root, path)); } catch { /* The file can disappear between reads. */ }
+      const hash = raw ? sha256(raw) : null;
+      docBlob = savedBlob ?? hash;
+      if (raw && hash === docBlob) {
+        const source = raw.toString("utf8");
+        const format = isOrgPath(path) ? "org" : "markdown";
+        const cards = isApp
+          ? extractSpaceCards(isOpenUiPath(path) ? compileOpenUiSpaceHtml(source) : source)
+          : undefined;
+        const classify = (target: Target): { kind: QuoteOrigin; count: number } => {
+          const plain = cards ? cards.get(target.card ?? "") ?? ""
+            : (format === "org" ? projectOrg(source) : project(source)).plain;
+          const count = quoteHits(plain, (cards ? spaceNorm : norm)(target.quote!.exact)).length;
+          return { kind: count === 1 ? "unique" : "nonunique", count };
+        };
+        if (from.kind === "unverified") {
+          from = classify(anchor!);
+          if (isBlock) block = captureBlock(source, anchor!, format);
+        }
+        if (to.kind === "unverified") to = classify(anchor!.to!);
+      }
+    }
+    const note: StoredNote = {
       annotation_id: existing?.annotation_id ?? `ann-${randomId()}`,
       client_key: input.client_key,
       path,
-      doc_blob: input.doc_blob ?? existing?.doc_blob ?? this.hashOf(path),
-      tool: (["select", "pen", "arrow"] as const).includes(input.tool as "pen") ? input.tool! : existing?.tool ?? "select",
-      ...(input.anchor ?? existing?.anchor ? { anchor: sanitizeAnchor(input.anchor ?? existing?.anchor) } : {}),
-      ...(input.ink !== undefined || existing?.ink ? { ink: sanitizeInk(input.ink ?? existing?.ink) } : {}),
+      doc_blob: docBlob,
+      tool,
+      ...(anchor ? { anchor } : {}),
+      ...(from.kind || to.kind ? { [origin]: { from: from.kind, to: to.kind, fromCount: from.count, toCount: to.count, block } } : {}),
+      ...(ink !== undefined ? { ink: sanitizeInk(ink) } : {}),
       instruction: String(input.instruction ?? existing?.instruction ?? "").slice(0, 4000),
-      attachment_id: input.attachment_id ?? existing?.attachment_id ?? null,
+      attachment_id: isApp ? null : input.attachment_id ?? (reanchoring ? null : existing?.attachment_id ?? null),
       status: "draft",
       reason: null,
+      user_id: userId,
+      ...(authorName ? { author_name: authorName } : {}),
       created_at: existing?.created_at ?? now,
+      ...(redo || existing?.[redoAttempt] ? { [redoAttempt]: redo?.attempt ?? existing?.[redoAttempt] } : {}),
     };
-    return this.save(note);
+    return this.save(note, { privateTo: userId });
   }
 
-  remove(id: string): boolean {
+  remove(id: string, actor?: { id: string; role: UserRole }): boolean {
     const note = this.get(id);
-    if (!note || !["draft", "unresolved", ...FINAL].includes(note.status)) return false;
+    if (!note) return false;
+    if (actor && note.user_id && note.user_id !== actor.id && actor.role !== "owner") {
+      throw new AnnotationForbiddenError("you cannot remove another user's note");
+    }
+    if (this.retrying.has(id) || !["draft", "unresolved", ...FINAL].includes(note.status)) return false;
+    const wasPrivate = note.status === "draft" || note.status === "unresolved";
     this.db.prepare("DELETE FROM vault_annotations WHERE annotation_id = ?").run(id);
-    this.changed({ ...note, status: "done", reason: "removed" });
+    this.changed(
+      { ...note, status: "done", reason: "removed" },
+      wasPrivate && note.user_id ? { privateTo: note.user_id } : undefined,
+    );
     return true;
   }
 
@@ -288,43 +476,73 @@ export class Notes {
    * Send the draft notes with these keys to the page's bot. Repeating the same idempotency
    * key returns the first result instead of sending twice.
    */
-  send(args: { path: string; keys: string[]; idempotency_key: string }, deliver: Deliver): Promise<SendResult> {
-    const idemKey = `notes:${args.idempotency_key}`;
+  send(args: { path: string; keys: string[]; idempotency_key: string; retry_failed_at?: string }, deliver: Deliver, actor?: Speaker): Promise<SendResult> {
+    const { retry_failed_at: version } = args;
+    const retryKey = version !== undefined && args.keys.length === 1 ? args.keys[0] : undefined;
+    if (version !== undefined && !retryKey) throw new Error("retry requires one comment");
+    const idemKey = retryKey
+      ? `notes-retry:${JSON.stringify([actor?.id, args.path, retryKey, version])}`
+      : `notes:${actor?.id ?? "all"}:${args.idempotency_key}`;
     const prior = this.db.prepare("SELECT result FROM vault_idempotency WHERE key = ?").get(idemKey) as Row | undefined;
     if (prior) return Promise.resolve(JSON.parse(String(prior.result)) as SendResult);
     const running = this.inflight.get(idemKey);
     if (running) return running;
-    const p = this.doSend(args, deliver, idemKey).finally(() => this.inflight.delete(idemKey));
+    const failed = retryKey ? this.byKey(retryKey) : undefined;
+    if (failed && actor && failed.user_id && failed.user_id !== actor.id) {
+      throw new AnnotationForbiddenError("you cannot send another user's note again");
+    }
+    const retry = failed?.status === "failed" && failed.updated_at === version && !this.retrying.has(failed.annotation_id)
+      ? failed : undefined;
+    if (retry) this.retrying.add(retry.annotation_id);
+    const p = this.doSend(args, deliver, idemKey, actor, retry).finally(() => {
+      this.inflight.delete(idemKey);
+      if (retry) this.retrying.delete(retry.annotation_id);
+    });
     this.inflight.set(idemKey, p);
     return p;
   }
 
-  private async doSend(args: { path: string; keys: string[] }, deliver: Deliver, idemKey: string): Promise<SendResult> {
+  private async doSend(
+    args: { path: string; keys: string[]; retry_failed_at?: string }, deliver: Deliver, idemKey: string, actor?: Speaker, retry?: StoredNote,
+  ): Promise<SendResult> {
     const path = checkRead(this.root, args.path);
-    const notes = args.keys.map((k) => this.byKey(k)).filter((n): n is Note => !!n && n.path === path && ["draft", "unresolved"].includes(n.status));
+    const notes = args.retry_failed_at !== undefined ? (retry?.path === path ? [retry] : []) : args.keys
+      .map((k) => this.byKey(k))
+      .filter((n): n is StoredNote => !!n && n.path === path && ["draft", "unresolved"].includes(n.status) && (!actor || !n.user_id || n.user_id === actor.id));
     const bot = this.registry.ownerOf(path);
     const kind = kindOf(path);
     let raw: Buffer | undefined;
     try { raw = readFileSync(join(this.root, path)); } catch { raw = undefined; }
     const source = raw && (kind === "page" || kind === "text") ? raw.toString("utf8") : "";
+    const appText = raw?.toString("utf8") ?? "";
+    const cards = kind === "app" && notes.some((n) => n.anchor?.card || n.anchor?.to?.card)
+      ? extractSpaceCards(isOpenUiPath(path) ? compileOpenUiSpaceHtml(appText) : appText) : undefined;
     const currentBlob = raw ? sha256(raw) : null;
     const sent: Note[] = [];
     const unresolved: Note[] = [];
     for (const note of notes) {
-      const resolved = this.resolve(note, source, currentBlob);
+      const resolved = kind === "app" ? this.resolveSpace(note, currentBlob, cards) : this.resolve(note, source, currentBlob);
       if (!resolved) {
-        unresolved.push(this.save({ ...note, status: "unresolved", reason: "the page changed and this mark no longer points at one place; redraw it" }));
+        unresolved.push(this.save(
+          { ...note, status: "unresolved", reason: LOST_PLACE_REASON },
+          note.user_id ? { privateTo: note.user_id } : undefined,
+        ));
+        if (note.status === "failed") this.changed({ ...note, status: "done", reason: "removed" });
         continue;
       }
       sent.push({ ...note, anchor: resolved });
     }
     let threadId: string | undefined;
     if (sent.length > 0) {
-      const text = this.message(path, kind, sent);
-      // Named by the page and its first instruction, so several sends on one page tell apart.
-      const page = path.split("/").pop()!.replace(/\.(md|markdown|org)$/i, "");
+      const text = this.message(path, kind, sent, actor);
+      // Named by the page (or card) and its first instruction, so several sends tell apart.
+      const allCards = sent.every((n) => n.anchor?.card);
+      const page = allCards
+        ? (sent[0]!.anchor?.label?.trim() || sent[0]!.anchor?.card || "Space")
+        : path.split("/").pop()!.replace(/\.(md|markdown|org)$/i, "");
       const first = sent.map((n) => n.instruction?.trim() ?? "").find(Boolean);
       const title = first ? `${page}: ${first.length > 48 ? `${first.slice(0, 47)}…` : first}` : `Notes on ${page}`;
+      const currentSpaceHash = kind === "app" ? spaceHash(this.root, this.spaceRootFor(path)) : null;
       threadId = await deliver(bot, text, title);
       if (currentBlob && source) {
         const snap = join(this.snapshots, currentBlob);
@@ -332,7 +550,16 @@ export class Notes {
       }
       const at = this.iso();
       for (const n of sent) {
-        this.save({ ...n, status: "sent", thread_id: threadId, bot_id: bot.def.id, sent_at: at, sent_blob: currentBlob, reason: null });
+        this.save({
+          ...n,
+          status: "sent",
+          thread_id: threadId,
+          bot_id: bot.def.id,
+          sent_at: at,
+          sent_blob: currentBlob,
+          ...(kind === "app" ? { space_hash: currentSpaceHash } : {}),
+          reason: null,
+        });
       }
     }
     const result: SendResult = {
@@ -345,47 +572,98 @@ export class Notes {
   }
 
   /** Resolve a note against the page as it is now. Undefined means unresolved. */
-  private resolve(note: Note, source: string, currentBlob: string | null): Note["anchor"] | undefined {
+  private resolveSpace(note: StoredNote, currentBlob: string | null, cards?: Map<string, string>): Note["anchor"] | undefined {
     const a = note.anchor ?? {};
-    if (!a.quote?.exact) {
+    const matches = (target: Target, end: "from" | "to"): boolean => {
+      if (!target.card) return !target.quote?.exact;
+      const plain = cards?.get(target.card);
+      if (plain === undefined) return false;
+      if (!target.quote?.exact) return true;
+      const count = note[origin]?.[`${end}Count`];
+      if (count === 0) return false;
+      const unique = note[origin]?.[end] === "unique";
+      return uniqueQuoteOffset(plain, target.quote, spaceNorm, !unique, unique ? 0 : count ?? Infinity) !== undefined;
+    };
+    if (!currentBlob || !matches(a, "from") || (a.to && !matches(a.to, "to"))) return undefined;
+    return { ...a, label: a.label ?? "Whole space" };
+  }
+
+  private resolve(note: StoredNote, source: string, currentBlob: string | null): Note["anchor"] | undefined {
+    const a = note.anchor ?? {};
+    const unchanged = currentBlob !== null && note.doc_blob === currentBlob;
+    const hasSavedEnd = a.to?.quote?.exact && note[origin]?.to;
+    if (!a.quote?.exact && !hasSavedEnd) {
+      if (!unchanged && note.tool === "select" && a.lines && a.label && a.quote?.exact === "") return undefined;
       // Region notes on images and PDFs, or a whole-page note.
       return { ...a, label: a.label ?? (a.page ? `Page ${a.page}` : "Whole page") };
     }
-    const unchanged = currentBlob !== null && note.doc_blob === currentBlob;
     const format = isOrgPath(note.path) ? "org" : "markdown";
-    const lines = unchanged && a.lines ? a.lines : locate(source, a.quote, format);
-    if (!lines) return undefined;
+    const locateEnd = (end: "from" | "to", quote: Quote): [number, number] | undefined => {
+      const saved = note[origin]?.[end];
+      const needsContext = saved === "nonunique" || saved === "unverified";
+      // Without a count, older ambiguous and unverified drafts use the stricter rule.
+      const count = needsContext ? note[origin]?.[`${end}Count`] ?? Infinity : 0;
+      return locate(source, quote, format, needsContext, count);
+    };
+    let lines = !a.quote?.exact || (unchanged && a.lines) ? a.lines : locateEnd("from", a.quote);
+    if (a.quote?.exact && !lines) return undefined;
+    const block = note[origin]?.block;
+    if (!unchanged && lines && block) {
+      lines = [lines[0] - block.before, lines[1] + block.after];
+      if (lines[0] < 1 || textHash(sourceSpan(source, lines), format) !== block.hash) return undefined;
+    }
     let to = a.to;
     if (to?.quote?.exact) {
-      const toLines = unchanged && to.lines ? to.lines : locate(source, to.quote, format);
+      const toLines = unchanged && to.lines ? to.lines : locateEnd("to", to.quote);
       if (!toLines) return undefined;
       to = { ...to, lines: toLines, label: label(toLines, to.quote) };
     }
-    return { ...a, lines, label: label(lines, a.quote), ...(to ? { to } : {}) };
+    return { ...a, lines, label: a.quote?.exact ? label(lines, a.quote) : a.label ?? "Whole page", ...(to ? { to } : {}) };
   }
 
-  private message(path: string, kind: string, notes: Note[]): string {
+  private message(path: string, kind: string, notes: Note[], actor?: Speaker): string {
+    const drawer = actor?.name ? actor.name : "the owner";
     const lines: NoteLine[] = notes.map((n) => {
       const a = n.anchor ?? {};
-      const sketch = n.attachment_id ? this.attachmentPath(n.attachment_id) : undefined;
+      const sketch = kind !== "app" && n.attachment_id ? this.attachmentPath(n.attachment_id) : undefined;
       const extra = [
-        a.to?.quote?.exact ? `the arrow points at "${a.to.quote.exact.slice(0, 300)}"` : "",
+        !a.to?.card && a.to?.quote?.exact ? `the arrow points at "${a.to.quote.exact.slice(0, 300)}"` : "",
         a.region ? `region on the page (fractions x, y, w, h): ${a.region.map((v) => v.toFixed(2)).join(", ")}` : "",
-        sketch && existsSync(sketch) ? `a picture of what the owner drew is at ${sketch}; look at it` : "",
+        sketch && existsSync(sketch) ? `a picture of what ${drawer} drew is at ${sketch}; look at it` : "",
       ].filter(Boolean).join("; ");
       return {
         id: n.annotation_id,
         tool: n.tool,
         ...(a.lines ? { lines: a.lines } : {}),
         ...(a.to?.lines ? { toLines: a.to.lines } : {}),
+        ...(a.to?.card ? { toCard: a.to.card, toLabel: a.to.label, toQuote: a.to.quote?.exact } : {}),
         ...(a.page ? { page: a.page } : {}),
+        ...(a.card ? { card: a.card } : {}),
+        ...(a.card && a.label ? { label: a.label } : {}),
         ...(a.quote?.exact ? { quote: a.quote.exact } : {}),
         instruction: [n.instruction?.trim(), extra ? `(${extra})` : ""].filter(Boolean).join(" "),
       };
     });
-    const msg = notesMessage(path, lines);
+    const msg = notesMessage(path, lines, actor);
+    if (notes.length > 0 && notes.every((n) => n.anchor?.card)) {
+      return `${msg}\n${path} is your space. The notes above are comments on its cards, named by their \`data-card\` ids. Change the cards they name.`;
+    }
+    if (kind === "app") return `${msg}\n${path} is your space. Address any named cards by their \`data-card\` ids, and any whole-space comments in the space as a whole.`;
     if (kind === "page" || kind === "text") return msg;
     return `${msg}\n${path} is ${kind === "pdf" ? "a PDF" : "an image"}: do not edit it. Answer here, or write a companion page next to it.`;
+  }
+
+  private spaceRootFor(path: string): string {
+    try {
+      const app = findApp(this.root, path);
+      if (app?.root) return app.root;
+    } catch { /* fall through */ }
+    try {
+      const bot = this.registry.ownerOf(path);
+      const sp = findSpace(this.root, bot);
+      if (sp && (path === sp.root || path.startsWith(`${sp.root}/`))) return sp.root;
+    } catch { /* fall through */ }
+    return dirname(path);
   }
 
   // ------------------------------------------------------------------ outcomes
@@ -411,6 +689,11 @@ export class Notes {
   }
 
   private outcome(note: Note): { status: NoteStatus; reason: string | null } {
+    if (note.space_hash || note.anchor?.card) {
+      if (!note.space_hash) return { status: "answered", reason: null };
+      const after = spaceHash(this.root, this.spaceRootFor(note.path));
+      return { status: after !== note.space_hash ? "applied" : "answered", reason: null };
+    }
     const k = kindOf(note.path);
     if (k !== "page" && k !== "text") return { status: "answered", reason: null };
     let after = "";
@@ -456,7 +739,12 @@ function sanitizeAnchor(raw: unknown): Note["anchor"] {
     ? { exact: v.exact.slice(0, 4000), ...(typeof v.prefix === "string" ? { prefix: v.prefix.slice(-200) } : {}), ...(typeof v.suffix === "string" ? { suffix: v.suffix.slice(0, 200) } : {}) }
     : undefined;
   const target = (v: any): Target | undefined => v && typeof v === "object"
-    ? { ...(lines(v.lines) ? { lines: lines(v.lines) } : {}), ...(quote(v.quote) ? { quote: quote(v.quote) } : {}), ...(typeof v.label === "string" ? { label: v.label.slice(0, 200) } : {}) }
+    ? {
+      ...(lines(v.lines) ? { lines: lines(v.lines) } : {}),
+      ...(quote(v.quote) ? { quote: quote(v.quote) } : {}),
+      ...(typeof v.label === "string" ? { label: v.label.slice(0, 200) } : {}),
+      ...(typeof v.card === "string" && /^[a-z0-9-]{1,60}$/.test(v.card) ? { card: v.card } : {}),
+    }
     : undefined;
   const region = Array.isArray(a.region) && a.region.length === 4 && a.region.every((n: unknown) => typeof n === "number" && n >= 0 && n <= 1)
     ? a.region as [number, number, number, number] : undefined;
@@ -472,7 +760,11 @@ function sanitizeInk(raw: unknown): Note["ink"] {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, any>;
   const paths = Array.isArray(r.paths) ? r.paths.filter((p: unknown) => typeof p === "string" && /^[MLCQZmlcqz0-9.,\s-]*$/.test(p)).slice(0, 40).map((p: string) => p.slice(0, 20000)) : [];
+  const tip = r.frame?.tip;
   const frame = r.frame && Number.isFinite(r.frame.width) && Number.isFinite(r.frame.height)
-    ? { width: Number(r.frame.width), height: Number(r.frame.height) } : { width: 0, height: 0 };
+    ? { width: Number(r.frame.width), height: Number(r.frame.height),
+      ...(Array.isArray(tip) && tip.length === 2 && tip.every((n) => Number.isFinite(n) && n >= 0 && n <= 1)
+        ? { tip: tip as [number, number] } : {}) }
+    : { width: 0, height: 0 };
   return { paths, frame };
 }

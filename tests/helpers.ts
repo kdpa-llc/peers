@@ -60,6 +60,7 @@ export async function makeVault(opts: { files?: Record<string, string>; start?: 
     app, engine, root, state, watcher, clock,
     async settle() {
       await engine.idle();
+      await app.runs.flush();
       app.scan();
     },
     async close() {

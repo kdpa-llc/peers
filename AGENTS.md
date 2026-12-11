@@ -10,12 +10,12 @@
    Run `peers up "<folder>"`. The first run builds the container image, which takes a few
    minutes.
 4. Hand the person the printed `http://127.0.0.1:4777/?pair=…` link. They open it and sign the
-   agents in under Settings → Bots (Claude shows a link and asks for a code back; Codex shows a
-   device code). You cannot do this step for them.
+   agents in under Settings → Agents (Claude and Antigravity show a link and ask for a code back;
+   Codex shows a device code). You cannot do this step for them.
 5. `peers status` confirms it is running; `peers logs` shows why when not.
 
-Do not copy credentials into the container, and do not change the person's own Claude Code
-or Codex configuration: the agents' sign-ins are separate on purpose.
+Do not copy credentials into the container, and do not change the person's own Claude Code,
+Codex or Antigravity configuration: the agents' sign-ins are separate on purpose.
 
 ## Working on this repository
 

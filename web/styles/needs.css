@@ -1,0 +1,150 @@
+.home-needs > .has-needs-link > h2 { flex: none; }
+.home-v2 .home-needs > .card-head.has-needs-link > .home-needs-link.btn {
+  flex: 0 1 auto;
+  height: var(--tap);
+  min-width: var(--tap);
+  /* The hit area stays 44pt without adding height to Home's card head. */
+  margin-block: calc(var(--tap) / -2);
+  padding: 0 var(--sp-1);
+  justify-content: center;
+  text-align: center;
+  white-space: normal;
+  line-height: 1.25;
+}
+
+.page-pane.is-needs > .page-scroll {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.needs-screen {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.needs-head, .needs-body, .needs-foot {
+  width: min(100%, 720px);
+  margin-inline: auto;
+  padding-inline: var(--sp-4);
+}
+
+.needs-head {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: calc(max(var(--head-h), var(--tap)) + var(--needs-safe-top, 0px));
+  padding-top: var(--needs-safe-top, 0px);
+  border-bottom: 1px solid var(--line);
+}
+.needs-head h1 { margin: 0; font: 800 var(--fs-lead) / 1.2 var(--font-display); }
+.needs-head .needs-done { justify-self: start; }
+.needs-place { justify-self: end; color: var(--muted); font-size: var(--fs-caption); }
+
+.needs-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-block: var(--sp-4);
+}
+.needs-end h2 { font: 800 var(--fs-lead) / 1.2 var(--font-display); }
+.needs-agent {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  margin-bottom: var(--sp-4);
+}
+.needs-agent > div { min-width: 0; }
+.needs-byline {
+  margin: 0 0 var(--sp-1);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  overflow-wrap: anywhere;
+}
+.needs-request {
+  margin: 0;
+  font: 800 var(--fs-lead) / 1.25 var(--font-display);
+  overflow-wrap: anywhere;
+}
+.needs-context { margin-bottom: var(--sp-3); overflow-wrap: anywhere; }
+.needs-detail { color: var(--muted); }
+
+.needs-foot {
+  border-top: 1px solid var(--line);
+  padding-bottom: var(--needs-safe-bottom, 0px);
+}
+.needs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  padding-top: var(--sp-2);
+  min-height: calc(var(--tap) + var(--sp-2));
+  align-items: center;
+}
+.needs-actions:not(:has(> button, > .needs-result:not(:empty))) { min-height: 0; padding-top: 0; }
+.needs-result { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.needs-screen .needs-choice {
+  position: relative;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+  transition: none;
+}
+.needs-choice-content { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.needs-choice-label.is-sending { visibility: hidden; }
+.needs-choice-busy { position: absolute; inset: 0; display: grid; place-items: center; }
+.needs-screen.choices-resting .needs-actions button:not(:disabled) { opacity: var(--resting-answer-opacity); }
+.needs-choice-key {
+  display: none;
+  font: var(--fs-caption) / 1 var(--font-mono);
+  color: inherit;
+  opacity: 0.75;
+}
+.needs-choice:has(.is-sending) .needs-choice-key { visibility: hidden; }
+@media (pointer: fine) {
+  .needs-choice-key { display: inline; }
+}
+@media (max-width: 819px), (pointer: coarse) {
+  .needs-screen [data-needs-auto-focus]:focus { outline: none; }
+}
+.needs-context :is(button, a[href]) {
+  min-width: var(--tap);
+  min-height: var(--tap);
+}
+.needs-context a[href] { display: inline-flex; align-items: center; }
+.needs-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding-block: var(--sp-2);
+}
+.needs-screen .btn {
+  position: relative;
+  height: auto;
+  min-width: var(--tap);
+  min-height: var(--tap);
+  padding-block: var(--sp-2);
+  line-height: 1.25;
+}
+.needs-screen .btn::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+}
+
+@media (max-width: 819px) {
+  html[data-duo-mode="none"] .needs-screen {
+    --needs-safe-top: env(safe-area-inset-top, 0px);
+    --needs-safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}
+html:is([data-duo-mode="closed-portrait"], [data-duo-mode="closed-landscape"]) .needs-screen {
+  --needs-safe-top: env(safe-area-inset-top, 0px);
+  --needs-safe-bottom: env(safe-area-inset-bottom, 0px);
+}
