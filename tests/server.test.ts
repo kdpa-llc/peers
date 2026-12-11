@@ -747,11 +747,11 @@ test("POST /api/bots/:id/messages enforces ask_message_id 409 and POST /api/thre
 
     // First answer succeeds; second answer with the same ask_message_id returns 409.
     const ok = await call(port, `/api/bots/${alphaId}/messages`, {
-      method: "POST", headers, body: JSON.stringify({ thread_id: threadId, text: "Move QA to Mon 7 Dec", ask_message_id: askId, client_key: "ans-1" }),
+      method: "POST", headers, body: JSON.stringify({ thread_id: threadId, text: "Move QA to Tue 9 Mar", ask_message_id: askId, client_key: "ans-1" }),
     });
     assert.equal(ok.status, 200, ok.body);
     const dup = await call(port, `/api/bots/${alphaId}/messages`, {
-      method: "POST", headers, body: JSON.stringify({ thread_id: threadId, text: "Keep Wed 9 Dec", ask_message_id: askId, client_key: "ans-2" }),
+      method: "POST", headers, body: JSON.stringify({ thread_id: threadId, text: "Keep Thu 11 Mar", ask_message_id: askId, client_key: "ans-2" }),
     });
     assert.equal(dup.status, 409);
 
@@ -831,7 +831,7 @@ test("static assets include ETag + Content-Length, revalidate with 304, serve bo
 
     const sw = await call(port, "/sw.js");
     assert.equal(sw.headers["service-worker-allowed"], "/");
-    assert.match(sw.body, /peers-shell-v52/);
+    assert.match(sw.body, /peers-shell-v54/);
     assert.match(sw.body, /endsWith\("\.ts"\)/);
     assert.match(sw.body, /endsWith\("\.js"\)/);
     assert.doesNotMatch(sw.body, /"\/web\/boot-guard\.js"/);

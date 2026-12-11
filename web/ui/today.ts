@@ -528,15 +528,17 @@ export function buildNextActionsCard(
     if (opts.focusKeys) row.dataset.focus = `home:task:${task.path}:${task.line}`;
     return row;
   };
+  const openTotal = typeof t.tasks_open === "number" ? t.tasks_open : allNextTasks.length;
+  const allTasksLabel = openTotal > allNextTasks.length ? `All ${openTotal} tasks` : "All tasks";
   const allTasksBtn = HAS_TASKS
     ? h("button", {
         class: "btn quiet small",
         type: "button",
         dataset: { tap: "extended", ...(opts.focusKeys ? { focus: "home:next:all" } : {}) },
         onclick: () => go({ view: "tasks" }),
-      }, "All tasks")
+      }, allTasksLabel)
     : null;
-  const count = typeof t.tasks_open === "number" ? h("span", { class: "count" }, String(t.tasks_open)) : null;
+  const count = h("span", { class: "count" }, String(allNextTasks.length));
   const head = opts.separateHeadAction
     ? h("div", { class: "card-head" }, h("h2", { class: "sec" }, "Next actions", count), allTasksBtn)
     : h("h2", { class: "sec" }, "Next actions", count, allTasksBtn);

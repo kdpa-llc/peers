@@ -147,7 +147,7 @@ async function testCard(driver, config, pairUrl, label) {
   const card = page.getByRole("dialog", { name: `${WEBSITE} asks` });
   const posts = recordPosts(page);
   const route = (new URL(page.url())).hash;
-  const quiet = page.locator(config.form === "narrow" ? '.ar-face[title="Finances"]' : '.agent-main[title^="Finances"]');
+  const quiet = page.locator(config.form === "narrow" ? '.ar-face[title="Career"]' : '.agent-main[title^="Career"]');
   const home = page.locator(".app-rail [data-nav='home']");
   const returnToNote = async () => {
     await page.goto(`${new URL(page.url()).origin}/?duo=${config.mode}${NOTE}`);
@@ -235,10 +235,10 @@ async function testCard(driver, config, pairUrl, label) {
     // Visit a quiet agent while the original question is still waiting.
     assert.equal(await trigger.getAttribute("aria-haspopup"), "dialog", `${label} the original question is still waiting`);
     await quiet[act]();
-    await page.waitForFunction(() => decodeURIComponent(location.hash).includes("Areas/Finances/")
+    await page.waitForFunction(() => decodeURIComponent(location.hash).startsWith("#/bot/bot-career-")
       || !!document.querySelector(".request-card"));
     assert.equal(await page.locator(CARD).count(), 0, `${label} a quiet agent opened a card while another agent asked`);
-    assert.ok(decodeURIComponent(new URL(page.url()).hash).includes("Areas/Finances/"),
+    assert.ok(decodeURIComponent(new URL(page.url()).hash).startsWith("#/bot/bot-career-"),
       `${label} a quiet agent opens its page while another agent asks`);
     await returnToNote();
 
@@ -261,7 +261,7 @@ async function testCard(driver, config, pairUrl, label) {
     await reopen();
     await navigation("Open conversation");
     await page.waitForSelector(".conv-current .conv-title >> text=Mobile QA date");
-    await page.waitForSelector(".quick-replies >> text=Keep Wed 9 Dec");
+    await page.waitForSelector(".quick-replies >> text=Keep Thu 11 Mar");
     assert.equal((new URL(page.url())).hash, route, `${label} opens the original conversation over the note`);
     assert.equal(posts.length, 0, `${label} opening the conversation sends nothing`);
     await page.reload();
@@ -538,7 +538,7 @@ async function testTimedDismissals(page, config, trigger, quiet, hash) {
         const selection = await page.evaluate(() => getSelection().toString());
         assert.equal(blocked ? selection : selection.trim(), blocked ? "" : "week", `${measured} word selection`);
       } else if (!blocked) {
-        await page.waitForURL((url) => decodeURIComponent(url.hash).includes("Areas/Finances/"));
+        await page.waitForURL((url) => decodeURIComponent(url.hash).startsWith("#/bot/bot-career-"));
       }
       if (blocked) {
         assert.equal(await page.evaluate(() => location.hash), hash, `${measured} keeps the note`);
@@ -577,7 +577,7 @@ async function testTimedDismissals(page, config, trigger, quiet, hash) {
 async function testDismissalSeries(driver, config, pairUrl) {
   const { ctx, page, trigger } = await boot(driver, pairUrl, config);
   const card = page.locator(CARD);
-  const quiet = page.locator(config.form === "pinned" ? '.agent-main[title^="Finances"]' : '.ar-face[title="Finances"]');
+  const quiet = page.locator(config.form === "pinned" ? '.agent-main[title^="Career"]' : '.ar-face[title="Career"]');
   const noteLink = page.getByRole("link", { name: NOTE_LINK });
   const hash = new URL(page.url()).hash;
   const posts = recordPosts(page);
@@ -601,7 +601,7 @@ async function testDismissalSeries(driver, config, pairUrl) {
     if (!config.touch) {
       await page.keyboard.press("Shift"); // A key ends the guard before the next ordinary press.
       await quiet.click();
-      await page.waitForURL((url) => decodeURIComponent(url.hash).includes("Areas/Finances/"));
+      await page.waitForURL((url) => decodeURIComponent(url.hash).startsWith("#/bot/bot-career-"));
     }
     await page.evaluate((hash) => { location.hash = hash; }, hash);
     await page.locator(".page-body .md-block").first().waitFor();
@@ -635,7 +635,7 @@ async function testAnswerFocus(driver, config, pairUrl) {
     assert.equal(await page.evaluate(() => window.answerFocusEvents), 1, "the face gets focus once");
     assert.deepEqual(posts.map((p) => [p.ask_message_id, p.thread_id]), [[anchor.message_id, anchor.thread_id]]);
 
-    const quiet = page.locator(config.form === "narrow" ? '.ar-face[title="Finances"]' : '.agent-main[title^="Finances"]');
+    const quiet = page.locator(config.form === "narrow" ? '.ar-face[title="Career"]' : '.agent-main[title^="Career"]');
     await quiet.focus();
     assert.ok(await quiet.evaluate((face) => document.activeElement === face));
     await page.evaluate(async (ask) => {
@@ -757,7 +757,7 @@ async function testHomeKeyboard(driver, pairUrl) {
     assert.ok(firstInRequest?.copy && firstInRequest.text.includes(QUESTION), "Home Tab reaches request text before the answer controls");
     await page.keyboard.press("Enter");
     await page.waitForSelector(".conv-current .conv-title >> text=Mobile QA date");
-    await page.waitForSelector(".quick-replies >> text=Keep Wed 9 Dec");
+    await page.waitForSelector(".quick-replies >> text=Keep Thu 11 Mar");
   } finally {
     await ctx.close();
   }

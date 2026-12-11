@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const DEMO_STATES = "Projects/Website Relaunch=asks;Areas/Health=asks;Areas/Finances=replied";
-const CHOICE = "Move QA to Mon 7 Dec";
+const CHOICE = "Move QA to Tue 9 Mar";
 
 async function withFixture(root, run) {
   const dir = mkdtempSync(join(tmpdir(), "peers-needs-"));
@@ -352,7 +352,7 @@ async function checkLiveQueue({ page, screen, origin, app, engine, fixture, stag
       spaces: [{ ...item, entry: item.path, problems: 1 }],
       invalid: [{ reason: "Test data" }],
     };
-    const labels = ["Move QA", "Move QA", "Mark as read", "See why", "See error", "Comment again", "Open page", "Review", "Review", "Fix", "Open"];
+    const labels = ["Move QA", "Move QA", "Mark as read", "See why", "See error", "Comment again", "Open page", "Review", "Review", "Remove", "Open"];
     const startWrites = writes.length;
     const dateNow = await page.evaluate(() => {
       window.needsRealNow = Date.now;

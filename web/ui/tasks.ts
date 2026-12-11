@@ -38,10 +38,10 @@ type BatchResponse = {
 };
 
 const FILTERS: readonly FilterDef[] = [
-  { id: "next", label: "Next", match: (t) => t.todo?.toUpperCase() === "NEXT" },
-  { id: "week", label: "Due this week", match: (t, weekEnd) => Boolean(t.date && t.date <= weekEnd) },
-  { id: "waiting", label: "Waiting", match: (t) => t.todo?.toUpperCase() === "WAITING" || t.todo?.toUpperCase() === "HOLD" },
   { id: "all", label: "All", match: () => true },
+  { id: "next", label: "Next", match: (t) => t.todo?.toUpperCase() === "NEXT" },
+  { id: "week", label: "This week", match: (t, weekEnd) => Boolean(t.date && t.date <= weekEnd) },
+  { id: "waiting", label: "Waiting", match: (t) => t.todo?.toUpperCase() === "WAITING" || t.todo?.toUpperCase() === "HOLD" },
 ];
 
 const STATUS_OPTIONS: readonly { todo: string; label: string }[] = [
@@ -108,7 +108,7 @@ export function taskRow(task: TaskView, opts: { showAgent?: boolean } = {}): HTM
     tag ? h("span", { class: ["tag", tag.tone || undefined] }, tag.text) : null,
     h("span", { class: "t" }, task.title),
     showAgent ? h("span", { class: "where" }, crew(bot, 22), bot?.name ?? task.bot) : null,
-    due ? h("span", { class: ["due", due.overdue && "overdue"] }, due.text) : null);
+    due ? h("span", { class: ["due", due.overdue && "overdue"] }, due.overdue ? `Overdue · ${due.text}` : due.text) : null);
 }
 
 type TaskGroup = { bot_id: string; bot: string; tasks: TaskView[] };
@@ -671,7 +671,15 @@ function createTasksShell(): TasksShell {
     },
   }, "Select") as HTMLButtonElement;
 
+  const phoneBackBtn = h("button", {
+    type: "button",
+    class: "icon-btn tasks-phone-back",
+    "aria-label": "Back",
+    onclick: () => go({ view: "today" }),
+  }, icon("chevronLeft", 20)) as HTMLButtonElement;
+
   const headRow = h("div", { class: "tasks-head" },
+    phoneBackBtn,
     h("h1", null, "Tasks"),
     h("div", { class: "tasks-head-actions" }, addTaskBtn, selectToggleBtn));
 
@@ -715,13 +723,19 @@ function createTasksShell(): TasksShell {
     searchInput,
     clearSearchBtn);
 
+  const agentSelectWrap = h("div", { class: "tasks-select-wrap" },
+    agentSelect,
+    icon("chevronDown", 14, "tasks-select-ic"));
+
   const chipsHost = h("div", { class: "chips", role: "radiogroup", "aria-label": "Filter tasks" });
-  const controlsRow = h("div", { class: "tasks-controls" }, chipsHost, agentSelect, searchWrap);
+  const controlsRow = h("div", { class: "tasks-controls" }, chipsHost, agentSelectWrap, searchWrap);
   const bulkHost = h("div", { class: "tasks-bulk-slot" });
   const groupsHost = h("div", { class: "task-groups" });
   const moreHost = h("div", { class: "tasks-more-slot" });
-  const kbdHint = h("p", { class: "tasks-kbd-hint" },
-    "Shortcuts: j/k move · d done · p postpone · n next · w waiting · del delete · s select · z undo · / filter");
+  const kbdHint = h("details", { class: "tasks-kbd-details" },
+    h("summary", null, "Keyboard shortcuts"),
+    h("p", { class: "tasks-kbd-hint" },
+      "j/k move · d done · p postpone · n next · w waiting · del delete · s select · z undo · / filter"));
 
   root.append(headRow, controlsRow, bulkHost, groupsHost, moreHost, kbdHint);
 
@@ -752,7 +766,8 @@ function createTasksShell(): TasksShell {
 
   const renderTriageRow = (task: TaskView): HTMLElement => {
     const key = taskKey(task);
-    const tag = taskTag(task.todo);
+    const rawTag = taskTag(task.todo);
+    const tag = chosenFilter === "next" && rawTag?.text === "Next" ? null : rawTag;
     const due = dueLabel(task.date, new Date());
     const orgHeading = isOrgHeadingTask(task);
     const isSelected = selectedKeys.has(key);
@@ -781,6 +796,20 @@ function createTasksShell(): TasksShell {
     },
       h("span", { class: "task-check-box", "aria-hidden": "true" }, icon("check", 12))) as HTMLButtonElement;
 
+    const dueEl = due
+      ? h("span", {
+          class: ["due", "task-due", due.overdue && "overdue"],
+          onclick: (e: MouseEvent) => {
+            if (selectMode || e.shiftKey) {
+              toggleSelect(task, e.shiftKey);
+              return;
+            }
+            focusedKey = key;
+            openTaskSource(task);
+          },
+        }, due.overdue ? `Overdue · ${due.text}` : due.text)
+      : null;
+
     const mainBtn = h("button", {
       type: "button",
       class: "task-main",
@@ -793,10 +822,11 @@ function createTasksShell(): TasksShell {
         openTaskSource(task);
       },
     },
-      tag ? h("span", { class: ["tag", tag.tone || undefined] }, tag.text) : null,
       h("span", { class: "t" }, task.title),
-      task.repeater ? h("span", { class: "task-rep", title: `Repeats ${task.repeater}` }, task.repeater) : null,
-      due ? h("span", { class: ["due", due.overdue && "overdue"] }, due.text) : null) as HTMLButtonElement;
+      task.repeater ? h("span", { class: "task-rep", title: `Repeats ${task.repeater}` }, task.repeater) : null) as HTMLButtonElement;
+
+    const tagEl = tag ? h("span", { class: ["tag", tag.tone || undefined] }, tag.text) : null;
+    const metaEl = (tagEl || dueEl) ? h("div", { class: "task-meta" }, tagEl, dueEl) : null;
 
     const postponeBtn = orgHeading
       ? h("button", {
@@ -850,6 +880,42 @@ function createTasksShell(): TasksShell {
       },
     }, icon("trash", 15)) as HTMLButtonElement;
 
+    const moreBtn = h("button", {
+      type: "button",
+      class: "task-more-btn",
+      disabled: isBusy,
+      "aria-label": `More actions for ${task.title}`,
+      onclick: (e: MouseEvent) => {
+        e.stopPropagation();
+        focusedKey = key;
+        const anchor = e.currentTarget as HTMLElement;
+        const items: MenuItem[] = [];
+        if (orgHeading) {
+          items.push({
+            label: "Postpone…",
+            icon: "clock",
+            run: () => openPostponeMenu(anchor, task.date, (date) => {
+              void runSingleAction(task, "postpone", { date });
+            }),
+          });
+          items.push({
+            label: "Change status…",
+            icon: "zap",
+            run: () => openStatusMenu(anchor, task.todo, (todo) => {
+              void runSingleAction(task, "state", { todo });
+            }),
+          });
+        }
+        items.push({
+          label: "Delete task",
+          icon: "trash",
+          danger: true,
+          run: () => { void runSingleAction(task, "delete"); },
+        });
+        openMenu(items, anchorFrom(anchor));
+      },
+    }, icon("more", 16)) as HTMLButtonElement;
+
     return h("div", {
       class: ["task-item", isSelected && "is-selected", isBusy && "is-busy", isFocused && "is-focused"],
       dataset: { taskKey: key },
@@ -862,7 +928,8 @@ function createTasksShell(): TasksShell {
     },
       checkBtn,
       mainBtn,
-      h("div", { class: "task-actions" }, postponeBtn, statusBtn, deleteBtn));
+      metaEl,
+      h("div", { class: "task-actions" }, postponeBtn, statusBtn, deleteBtn, moreBtn));
   };
 
   const redraw = (): void => {
@@ -906,7 +973,7 @@ function createTasksShell(): TasksShell {
     if (selectedAgentId && !candidateBotIds.has(selectedAgentId)) selectedAgentId = "";
     replace(
       agentSelect,
-      h("option", { value: "" }, `All agents (${data.tasks.length})`),
+      h("option", { value: "" }, "All agents"),
       ...agentOpts.map((o) => h("option", { value: o.id }, `${o.name} (${o.count})`)),
     );
     agentSelect.value = selectedAgentId;
@@ -1070,9 +1137,26 @@ function createTasksShell(): TasksShell {
       }));
     }
 
-    replace(moreHost, data.truncated
-      ? h("p", { class: "tasks-more" }, `Showing the first ${data.tasks.length} of ${data.total}.`)
-      : null);
+    const allCount = buckets.get("all")?.length ?? 0;
+    const moreInAll = current !== "all" && !searchQuery.trim() && allCount > visible.length
+      ? allCount - visible.length
+      : 0;
+    replace(moreHost,
+      moreInAll > 0
+        ? h("p", { class: "tasks-more" },
+            `Nothing else in ${FILTERS.find((f) => f.id === current)?.label ?? current}. `,
+            h("button", {
+              type: "button",
+              class: "tasks-more-link",
+              onclick: () => {
+                chosenFilter = "all";
+                redraw();
+              },
+            }, `View ${moreInAll} more in All`))
+        : null,
+      data.truncated
+        ? h("p", { class: "tasks-more" }, `Showing the first ${data.tasks.length} of ${data.total}.`)
+        : null);
   };
 
   const focusRow = (key: string): void => {

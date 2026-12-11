@@ -1430,6 +1430,9 @@ export function homeColumns(present: {
 
   if (left.length === 0 && right[0] === "team") {
     left.push(right.shift()!);
+  } else if (present.needs && !present.changes && present.team && present.next) {
+    const idx = right.indexOf("next");
+    if (idx >= 0) left.push(right.splice(idx, 1)[0]!);
   }
 
   const total = left.length + right.length;

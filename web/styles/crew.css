@@ -12,6 +12,7 @@
 .crew-fig {
   position: absolute;
   inset: -33.334%;
+  pointer-events: none;
   background: var(--crew-img) center / contain no-repeat, var(--crew-color);
   background-blend-mode: hard-light;
   -webkit-mask-image: var(--crew-mask, var(--crew-img));

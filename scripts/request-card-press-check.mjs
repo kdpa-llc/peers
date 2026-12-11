@@ -211,7 +211,7 @@ export async function testDismissalContinuity({ page, ctx, config, trigger, quie
     url.searchParams.delete("pair");
     await baselinePage.goto(url.href);
     await baselinePage.locator(".page-body .md-block").first().waitFor();
-    const baselineFace = baselinePage.locator('.ar-face[title="Finances"]');
+    const baselineFace = baselinePage.locator('.ar-face[title="Career"]');
     await baselineFace.waitFor();
     assert.ok(await baselineFace.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), first),
       "the baseline first finger hits the same face");

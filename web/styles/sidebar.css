@@ -26,12 +26,12 @@ button.demo-pill:hover { background: var(--active); color: var(--accent-text); }
 .kbd { font-size: var(--fs-caption); color: var(--muted); border: 1px solid var(--line-strong); border-radius: var(--r-tiny); padding: 0 4px; line-height: 16px; }
 .side-nav { display: grid; gap: var(--sp-1); padding: 0 var(--sp-2); }
 .nav-item {
-  display: flex; align-items: center; gap: var(--sp-3); width: 100%; height: 40px;
-  padding: 0 var(--sp-3); border-radius: var(--r-control); color: var(--text);
-  font: 600 var(--fs-ui) / 1 var(--font-display);
+  display: flex; align-items: center; gap: var(--sp-3); width: 100%; height: 36px;
+  padding: 0 var(--sp-3); border-radius: var(--r-control); color: var(--text-2);
+  font: 450 var(--fs-ui) / 1 var(--font-ui);
 }
-.nav-item:hover { background: var(--hover); }
-.nav-item.selected { background: var(--active); }
+.nav-item:hover { background: var(--hover); color: var(--text); }
+.nav-item.selected { background: var(--active); color: var(--text); font-weight: 600; }
 .nav-item .count { margin-left: auto; }
 .seg.side-switch { display: grid; grid-template-columns: 1fr 1fr; margin: var(--sp-3) var(--sp-3) var(--sp-2); }
 .side-switch button { width: 100%; }
@@ -39,7 +39,7 @@ button.demo-pill:hover { background: var(--active); color: var(--accent-text); }
 .grp-filter .chip { gap: var(--sp-2); }
 .grp-filter .chip .n { color: var(--muted); font: 600 var(--fs-caption) / 1 var(--font-display); }
 .grp-filter .chip[aria-pressed="true"] .n { color: inherit; }
-.sec-label { padding: var(--sp-4) var(--sp-3) var(--sp-1); font: 600 var(--fs-caption) / 1.2 var(--font-ui); color: var(--muted); }
+.sec-label { padding: var(--sp-3) var(--sp-3) var(--sp-1); font: 600 var(--fs-caption) / 1.2 var(--font-ui); color: var(--muted); }
 .archived-agents summary { padding: var(--sp-4) var(--sp-3) var(--sp-1); font: 600 var(--fs-caption) / 1.2 var(--font-ui); color: var(--muted); cursor: pointer; }
 .agent-row { position: relative; display: flex; align-items: center; gap: var(--sp-1); min-height: 56px; border-radius: var(--r-control); }
 .agent-row:hover { background: var(--hover); }
@@ -56,7 +56,9 @@ button.demo-pill:hover { background: var(--active); color: var(--accent-text); }
   .agent-row.dot-only .state .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
 .agent-row .who { flex: 1; min-width: 0; }
-.agent-row .n { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font: 600 var(--fs-ui) / 1.25 var(--font-display); }
+.agent-row .n { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font: 450 var(--fs-ui) / 1.25 var(--font-ui); }
+.agent-row.selected .n,
+.agent-row:has(.state.needs) .n { font-weight: 600; }
 .agent-row .last { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--fs-caption) / 1.4 var(--font-ui); }
 .agent-row .last:not(.shimmer-text) { color: var(--muted); }
 .agent-row .state, .agent-row .count { flex: none; align-self: center; white-space: nowrap; }

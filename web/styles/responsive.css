@@ -89,7 +89,7 @@ html[data-duo-mode] #app.app.panel-peek::after {
     margin: 0 auto;
   }
   html[data-duo-mode="none"] #app.app .tasks-view {
-    max-width: min(760px, var(--canvas-max));
+    max-width: var(--canvas-max);
     margin: 0 auto;
   }
   html[data-duo-mode="none"] #app.app .settings:not(.bot-settings) {
@@ -227,8 +227,8 @@ html[data-duo-mode] #app.app.panel-peek::after {
   }
   .tabbar .tab-dot {
     position: absolute;
-    top: 8px;
-    left: calc(50% + 6px);
+    top: 6px;
+    left: calc(50% + 10px);
     width: 8px;
     height: 8px;
     box-sizing: content-box;
@@ -261,7 +261,7 @@ html[data-duo-mode] #app.app.panel-peek::after {
   .page-head:not([data-who="stacked"]) { padding: env(safe-area-inset-top, 0) var(--sp-1) 0; min-height: calc(var(--head-h) + env(safe-area-inset-top, 0)); }
   .bot-head { padding-top: env(safe-area-inset-top); min-height: calc(var(--head-h) + 8px + env(safe-area-inset-top)); }
   .kbd { display: none; }
-  /* Today on a phone needs no title bar: the tab says Home. */
+  /* Today on a phone has its own big title header instead of the page bar. */
   .page-head.is-today { display: none; }
   .toasts { top: calc(var(--sp-2) + env(safe-area-inset-top)); bottom: auto; }
   @starting-style { .toast { opacity: 0; transform: translateY(-8px); } }

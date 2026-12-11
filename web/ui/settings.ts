@@ -345,13 +345,13 @@ function buildSettingsContent(s: State): {
     const showOwnerName = store.get().users.length > 1 || knownUsersCount > 1;
     replace(devices, active.length
       ? active.map((d) => h("div", { class: "device" },
-          icon(/iPhone|Android/.test(d.name) ? "bot" : "eye", 16),
+          icon(/iPhone|Android/.test(d.name) ? "phone" : "laptop", 16),
           h("div", { class: "device-info" },
             h("span", { class: "n" }, `${d.name}${d.user_name && showOwnerName ? ` · ${d.user_name}` : ""}${d.device_id === r.current ? " (this device)" : ""}`),
             d.last_seen_at ? h("span", { class: "device-seen muted" }, `Seen ${ago(d.last_seen_at)}`) : null),
           d.device_id === r.current ? null : h("button", {
             type: "button",
-            class: "btn small danger",
+            class: "btn small quiet danger",
             dataset: { tap: "extended" },
             onclick: (e: Event) => void withButtonLoading(e.currentTarget as HTMLButtonElement, async () => {
               if (!(await confirmDialog("Remove this device?", `${d.name} will need a new pairing code.`, "Remove", true))) return;
@@ -510,17 +510,23 @@ function buildSettingsContent(s: State): {
     h("h2", { class: "sec" }, "You", roleTag),
     h("div", { class: "field" }, h("label", null, "Your name, as agents address you"), owner));
 
-  const notifications = notificationsView(() => disposed);
+  const notifStatusTag = h("span", { class: "tag hidden" }, "Paused");
+  const notifications = notificationsView(() => disposed, (paused) => {
+    notifStatusTag.classList.toggle("hidden", !paused);
+  });
   const notificationsCard = h("section", { class: "card", id: "settings-notifications" },
-    h("h2", { class: "sec" }, "Notifications"),
+    h("h2", { class: "sec" }, "Notifications", notifStatusTag),
     notifications);
   const briefCard = s.user?.role === "owner" ? morningBriefCard(cleanups) : null;
 
   const peopleCard = h("section", { class: "card", id: "settings-people" },
     h("h2", { class: "sec" }, "People & Devices"),
-    h("p", { class: "muted" },
-      "Pair a phone over HTTPS with ", h("code", null, "tailscale serve --bg 4777"),
-      " and ", h("code", null, "peers up --origin"), "."),
+    h("p", { class: "muted" }, "Pair a phone or tablet to use Peers on the go."),
+    h("details", { class: "settings-help" },
+      h("summary", null, "HTTPS setup commands"),
+      h("p", null,
+        "Pair a phone over HTTPS with ", h("code", null, "tailscale serve --bg 4777"),
+        " and ", h("code", null, "peers up --origin"), ".")),
     h("div", { class: "settings-sub" },
       h("h3", { class: "sub-sec" }, "People"),
       people,
@@ -532,25 +538,60 @@ function buildSettingsContent(s: State): {
 
   const useCard = renderVaultUsageCard(() => disposed);
 
+  const navItems: [string, string][] = [
+    ["settings-appearance", "Appearance"],
+    ["settings-you", "You"],
+    ["settings-notifications", "Notifications"],
+    ...(briefCard ? [["settings-morning-brief", "Morning brief"] as [string, string]] : []),
+    ["settings-agents", "Agents"],
+    ["settings-use", "Use"],
+    ["settings-people", "People & Devices"],
+    ["settings-layout", "Layout"],
+  ];
+  const navButtons: HTMLButtonElement[] = [];
+  const setActiveNav = (activeId: string): void => {
+    for (const btn of navButtons) {
+      if (btn.dataset.target === activeId) btn.setAttribute("aria-current", "true");
+      else btn.removeAttribute("aria-current");
+    }
+  };
   const settingsNav = h("nav", { class: "settings-nav", "aria-label": "Settings sections" },
-    [
-      ["settings-appearance", "Appearance"],
-      ["settings-you", "You"],
-      ["settings-notifications", "Notifications"],
-      ...(briefCard ? [["settings-morning-brief", "Morning brief"]] : []),
-      ["settings-agents", "Agents"],
-      ["settings-use", "Use"],
-      ["settings-people", "People & Devices"],
-      ["settings-layout", "Layout"],
-    ].map(([targetId, label]) =>
-      h("button", {
+    navItems.map(([targetId, label], idx) => {
+      const btn = h("button", {
         type: "button",
         class: "chip",
+        dataset: { target: targetId },
+        ...(idx === 0 ? { "aria-current": "true" } : {}),
         onclick: () => {
+          setActiveNav(targetId);
           const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-          document.getElementById(targetId!)?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+          document.getElementById(targetId)?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
         },
-      }, label)));
+      }, label) as HTMLButtonElement;
+      navButtons.push(btn);
+      return btn;
+    }));
+
+  if (typeof IntersectionObserver !== "undefined") {
+    const visibleIds = new Set<string>();
+    const io = new IntersectionObserver((entries) => {
+      if (disposed) return;
+      for (const e of entries) {
+        if (e.isIntersecting) visibleIds.add(e.target.id);
+        else visibleIds.delete(e.target.id);
+      }
+      const first = navItems.find(([id]) => visibleIds.has(id));
+      if (first) setActiveNav(first[0]);
+    }, { rootMargin: "-10% 0px -65% 0px", threshold: 0 });
+    queueMicrotask(() => {
+      if (disposed) return;
+      for (const [id] of navItems) {
+        const el = document.getElementById(id);
+        if (el) io.observe(el);
+      }
+    });
+    cleanups.push(() => io.disconnect());
+  }
 
   return {
     nodes: [
@@ -735,7 +776,7 @@ function browserTimeZone(): string {
   }
 }
 
-function notificationsView(isDisposed: () => boolean): HTMLElement {
+function notificationsView(isDisposed: () => boolean, onPausedChange?: (paused: boolean) => void): HTMLElement {
   const host = h("div", { class: "push-settings" },
     skeletonLines(["46%", "78%", "62%"], { compact: true, label: "Loading notification settings" }));
 
@@ -769,27 +810,34 @@ function notificationsView(isDisposed: () => boolean): HTMLElement {
     const hasPush = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
     const permission = hasPush ? Notification.permission : "default";
 
-    let stateText = "Off";
+    let stateNode: Node | string = "Off";
     let stateOn = false;
     let canEnable = false;
 
     if (iosNotInstalled) {
-      stateText = "Add Peers to your Home Screen, then turn notifications on there";
+      stateNode = "Add Peers to your Home Screen, then turn notifications on there";
     } else if (!hasPush) {
-      stateText = "This browser does not support push notifications.";
+      stateNode = "This browser does not support push notifications.";
     } else if (!info.available) {
-      stateText = "Notifications need an HTTPS address (start Peers with --origin https://…)";
+      const frag = document.createDocumentFragment();
+      frag.append(
+        "Notifications require an HTTPS address.",
+        h("details", { class: "settings-help", style: { marginTop: "6px", marginBottom: "0" } },
+          h("summary", null, "How to enable HTTPS"),
+          h("p", null, "Start Peers with ", h("code", null, "--origin https://…"), ".")),
+      );
+      stateNode = frag;
     } else if (permission === "denied") {
-      stateText = "Notifications are blocked in your browser's settings.";
+      stateNode = "Notifications are blocked in your browser's settings.";
     } else if (info.subscribed && hasBrowserSub && permission === "granted") {
-      stateText = "On for this device";
+      stateNode = "On for this device";
       stateOn = true;
     } else {
-      stateText = promptDismissed ? "You didn't allow notifications yet." : "Off";
+      stateNode = promptDismissed ? "You didn't allow notifications yet." : "Off";
       canEnable = true;
     }
 
-    const stateLine = h("p", { class: ["push-state", stateOn && "on"] }, stateText);
+    const stateLine = h("p", { class: ["push-state", stateOn && "on"] }, stateNode);
     const errorLine = info.subscribed && info.last_error
       ? h("p", { class: "push-error", role: "status" }, `Last delivery failed: ${info.last_error}`)
       : null;
@@ -916,6 +964,9 @@ function notificationsView(isDisposed: () => boolean): HTMLElement {
       );
     }
 
+    const unavailable = iosNotInstalled || !hasPush || !info.available || permission === "denied";
+    onPausedChange?.(unavailable);
+
     const makeKindSwitch = (key: "asks" | "waiting" | "replies" | "failures" | "brief", label: string): HTMLElement => {
       const sw = h("button", {
         type: "button",
@@ -948,7 +999,8 @@ function notificationsView(isDisposed: () => boolean): HTMLElement {
         sw);
     };
 
-    const switches = h("div", { class: "push-switches" },
+    const switches = h("div", { class: ["push-switches", unavailable && "is-unavailable"] },
+      unavailable ? h("p", { class: "push-paused-note" }, "Saved preferences — delivery is paused until notifications are enabled.") : null,
       makeKindSwitch("asks", "An agent asks a question"),
       makeKindSwitch("waiting", "An agent needs your OK"),
       makeKindSwitch("replies", "An agent replied"),
@@ -1029,7 +1081,7 @@ function notificationsView(isDisposed: () => boolean): HTMLElement {
     fromInput.addEventListener("change", () => { if (quietEnabled) void saveQuiet(true); });
     toInput.addEventListener("change", () => { if (quietEnabled) void saveQuiet(true); });
 
-    const quietBlock = h("div", { class: "push-quiet" },
+    const quietBlock = h("div", { class: ["push-quiet", unavailable && "is-unavailable"] },
       h("div", { class: "switch-row" },
         h("div", { class: "switch-info" },
           h("div", { class: "switch-label" }, "Quiet hours"),
@@ -1348,9 +1400,10 @@ function layoutView(isDisposed: () => boolean): HTMLElement {
           toast("Layout saved");
         } catch (err) { fail(err); }
       };
+      const presetLabel = l.preset === "para" ? "PARA folders" : l.preset === "folders" ? "Top-level folders" : "Custom";
       replace(host,
         r.error ? h("p", { class: "warn-tag" }, r.error) : null,
-        h("p", { class: "muted", style: { margin: "0 0 var(--sp-2)", fontSize: "var(--fs-caption)" } }, `Preset: ${l.preset ?? "custom"}`),
+        h("p", { class: "muted", style: { margin: "0 0 var(--sp-2)", fontSize: "var(--fs-caption)" } }, `Folder style: ${presetLabel}`),
         h("div", { class: "layout-fields-grid" }, ...fields),
         h("div", { class: "field-row" },
           h("div", { class: "field" }, h("label", null, "Inbox (a folder or page)"), inbox),

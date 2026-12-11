@@ -70,6 +70,8 @@ const P: Record<string, string[]> = {
   globe: ["M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16z", "M4.5 12h15", "M12 4a12 12 0 0 1 0 16", "M12 4a12 12 0 0 0 0 16"],
   upload: ["M12 16V5", "M7.5 9.5L12 5l4.5 4.5", "M4.5 16.5v2a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-2"],
   copy: ["M9 9h10v10H9z", "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"],
+  laptop: ["M4.5 6.5h15v10h-15z", "M2.5 19h19"],
+  phone: ["M7.5 3.5h9a1.5 1.5 0 0 1 1.5 1.5v14a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1.5-1.5z", "M12 17.5h.01"],
 };
 
 const DOTS: Record<string, { r: number; pts: readonly [number, number][] }> = {

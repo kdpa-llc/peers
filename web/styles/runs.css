@@ -439,8 +439,59 @@
   font: 400 var(--fs-caption) / 1.3 var(--font-ui);
 }
 
+.use-agent-row.is-zero {
+  min-height: var(--tap);
+  padding: var(--sp-1) var(--sp-3);
+  gap: 0;
+}
+
+.use-agent-row.is-zero .use-agent-track {
+  display: none;
+}
+
+.use-idle-details {
+  border-top: 1px solid var(--line);
+  margin-top: var(--sp-1);
+  padding-top: var(--sp-2);
+}
+
+.use-idle-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--muted);
+  font: 500 var(--fs-caption) / 1.4 var(--font-ui);
+  padding: 4px 0;
+}
+
+.use-idle-summary::-webkit-details-marker {
+  display: none;
+}
+
+.use-idle-summary::after {
+  content: "▾";
+  font-size: var(--fs-caption);
+  opacity: 0.75;
+}
+
+.use-idle-details[open] > .use-idle-summary::after {
+  content: "▴";
+}
+
+.use-idle-summary:hover {
+  color: var(--text);
+}
+
+.use-idle-list {
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--sp-1);
+}
+
 .use-agent-track {
-  height: 6px;
+  height: 8px;
   border-radius: var(--r-pill);
   background: var(--surface-2);
   overflow: hidden;
@@ -449,7 +500,7 @@
 .use-agent-fill {
   height: 100%;
   border-radius: var(--r-pill);
-  background: var(--accent);
+  background: var(--info);
 }
 
 /* ------------------------------------------------------------------ Touch & narrow postures */
@@ -462,7 +513,7 @@
   .run-line::after {
     content: "";
     position: absolute;
-    inset: -11px -8px;
+    inset: -10px 0;
   }
   .run-step {
     align-items: center;

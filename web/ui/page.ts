@@ -844,6 +844,8 @@ export function mountPage(pane: HTMLElement): void {
       return;
     }
     pane.classList.toggle("is-home", s.route.view === "today");
+    pane.classList.toggle("is-tasks", s.route.view === "tasks");
+    pane.classList.toggle("is-settings", s.route.view === "settings");
     const inNeeds = s.route.view === "needs";
     pane.classList.toggle("is-needs", inNeeds);
     pane.setAttribute("aria-label", inNeeds ? "Needs you" : "Page");
@@ -1235,11 +1237,11 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
       parsedBlocks = parsedBlocks.filter((_, i) => i !== firstContent);
     }
   }
-  const plainWho = page.author === "external" ? "Outside Peers" : page.author_name === "you" ? "You" : page.author_name;
+  const plainWho = page.author === "external" ? "Edited outside Peers" : page.author_name === "you" ? "You" : page.author_name;
   const canEdit = hasSource && !page.readonly && !page.source;
   const editBtn = (): HTMLElement | null => canEdit
     ? h("button", {
-        class: "src-btn",
+        class: "src-btn edit-btn",
         type: "button",
         dataset: { tap: "extended" },
         "aria-pressed": s.editingPage ? "true" : "false",
@@ -1259,18 +1261,21 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
         onclick: () => store.set({ showSource: !store.get().showSource, editingPage: false, tool: "read" }),
       }, icon("code", 13), fileName)
     : null;
+  const metaActions = [editBtn(), srcBtn()].filter((el): el is HTMLElement => Boolean(el));
   const plainMeta = (): (Node | null)[] => [
     author ? crew(author, 22) : null,
     h("span", null, plainWho),
-    h("span", null, "·"),
+    h("span", { "aria-hidden": "true" }, "·"),
     h("span", { title: page.updated_at }, ago(page.updated_at)),
-    editBtn(),
-    srcBtn(),
+    metaActions.length ? h("div", { class: "page-meta-actions" }, metaActions) : null,
   ];
   const meta = h("div", { class: "page-meta" });
   const ownerBot = page.owner ? botById(page.owner) : undefined;
   const headerTitle = ownerBot ? ownerBot.name : stripPageExt(fileName);
+  const fileBase = stripPageExt(fileName);
   const isDupTitle = title.trim().toLowerCase() === headerTitle.trim().toLowerCase();
+  const displayTitle = isDupTitle && fileBase.trim().toLowerCase() !== headerTitle.trim().toLowerCase() ? fileBase : title;
+  const isDupDisplay = displayTitle.trim().toLowerCase() === headerTitle.trim().toLowerCase();
   if (s.editingPage && canEdit) {
     detachInk();
     replace(meta, ...plainMeta());
@@ -1354,13 +1359,13 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
         statusLabel,
         h("div", { class: "page-editor-actions" }, cancelBtn, saveBtn)),
       textarea);
-    frame.append(h("h1", { class: ["page-title", isDupTitle && "is-dup-title"] }, title), meta, editor);
+    frame.append(h("h1", { class: ["page-title", isDupDisplay && "is-dup-title"] }, displayTitle), meta, editor);
     return { content: frame };
   }
   if (s.showSource && hasSource) {
     detachInk();
     replace(meta, ...plainMeta());
-    frame.append(h("h1", { class: ["page-title", isDupTitle && "is-dup-title"] }, title), meta, h("pre", { class: "source" }, page.content));
+    frame.append(h("h1", { class: ["page-title", isDupDisplay && "is-dup-title"] }, displayTitle), meta, h("pre", { class: "source" }, page.content));
     return { content: frame };
   }
   if (page.change) {
@@ -1477,7 +1482,7 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
       h("div", null, h("div", null, page.path.split("/").pop()), h("a", { href: rawUrl(page.path) }, "Download"))));
   }
 
-  frame.append(h("h1", { class: ["page-title", isDupTitle && "is-dup-title"] }, title), meta);
+  frame.append(h("h1", { class: ["page-title", isDupDisplay && "is-dup-title"] }, displayTitle), meta);
   if (page.source) {
     frame.append(h("div", { class: "readonly-chip", role: "note" }, icon("lock", 12), "A source. Agents do not change it."));
   } else if (page.readonly) {

@@ -348,7 +348,9 @@ export function renderVaultUsageCard(isDisposed: () => boolean): HTMLElement {
       const maxRuns = report.agents.reduce((m, a) => (a.runs > m ? a.runs : m), 0);
       const byTokens = maxTokens > 0;
 
-      const rows = report.agents.map((row) => {
+      const activeAgents = report.agents.filter((r) => r.runs > 0);
+      const idleAgents = report.agents.filter((r) => r.runs === 0);
+      const renderRow = (row: VaultUsageReport["agents"][number]): HTMLElement => {
         const bot = botById(row.bot_id);
         const pct = byTokens
           ? barPercent(row.usage_status !== "unavailable" ? (row.tokens ?? 0) : 0, maxTokens)
@@ -361,7 +363,7 @@ export function renderVaultUsageCard(isDisposed: () => boolean): HTMLElement {
           : formatTokens(row.tokens, row.usage_status);
         return h("button", {
           type: "button",
-          class: "use-agent-row",
+          class: ["use-agent-row", row.runs === 0 && "is-zero"],
           dataset: { botId: row.bot_id },
           onclick: () => go({ view: "bot", id: row.bot_id }),
         },
@@ -374,11 +376,22 @@ export function renderVaultUsageCard(isDisposed: () => boolean): HTMLElement {
               metaParts ? h("span", { class: "use-agent-meta muted" }, metaParts) : null)),
           h("div", { class: "use-agent-track", "aria-hidden": "true" },
             h("div", { class: "use-agent-fill", style: { width: `${pct}%` } })));
-      });
+      };
+
+      const listChildren: HTMLElement[] = activeAgents.map(renderRow);
+      if (idleAgents.length >= 2) {
+        listChildren.push(
+          h("details", { class: "use-idle-details" },
+            h("summary", { class: "use-idle-summary" }, `${idleAgents.length} other agents · 0 runs`),
+            h("div", { class: "use-idle-list" }, idleAgents.map(renderRow))),
+        );
+      } else {
+        listChildren.push(...idleAgents.map(renderRow));
+      }
 
       replace(body,
         h("p", { class: "use-total muted" }, `This month · ${totalParts.join(" · ")}`),
-        h("div", { class: "use-agents-list" }, rows));
+        h("div", { class: "use-agents-list" }, listChildren));
     } catch (err) {
       if (isDisposed()) return;
       fail(err);

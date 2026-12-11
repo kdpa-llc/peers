@@ -409,21 +409,21 @@ async function runJourney(baseUrl, url) {
     });
   });
 
-  await stage("home: two columns, equal bottoms, 34 px title, team card, and night check", async () => {
-    // Check 1: two columns, bottoms differ by <= 1 px, 34 px headline, none of the retired blocks.
+  await stage("home: two columns, aligned tops, 34 px title, team card, and night check", async () => {
+    // Check 1: two columns, top edges align within 1 px (cards size to content instead of stretching), 34 px headline, none of the retired blocks.
     const layout = await page.evaluate(() => {
       const root = document.querySelector(".today.home-v2");
       const grid = document.querySelector(".home-v2 .home-grid");
       const cols = [...document.querySelectorAll(".home-v2 .home-col")];
       const h1 = document.querySelector("h1.home-title");
-      const colBottoms = cols.map((c) => c.getBoundingClientRect().bottom);
-      const cardBottoms = cols.map((c) => c.lastElementChild?.getBoundingClientRect().bottom ?? 0);
+      const colTops = cols.map((c) => c.getBoundingClientRect().top);
+      const cardTops = cols.map((c) => c.firstElementChild?.getBoundingClientRect().top ?? 0);
       return {
         hasRoot: Boolean(root),
         gridCols: grid ? getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length : 0,
         colCount: cols.length,
-        colBottomDiff: colBottoms.length === 2 ? Math.abs(colBottoms[0] - colBottoms[1]) : 999,
-        cardBottomDiff: cardBottoms.length === 2 ? Math.abs(cardBottoms[0] - cardBottoms[1]) : 999,
+        colTopDiff: colTops.length === 2 ? Math.abs(colTops[0] - colTops[1]) : 999,
+        cardTopDiff: cardTops.length === 2 ? Math.abs(cardTops[0] - cardTops[1]) : 999,
         h1Size: h1 ? parseFloat(getComputedStyle(h1).fontSize) : 0,
         retired: document.querySelectorAll(".stage, .more-asks, .working-now, .your-spaces").length,
         hasComing: Boolean(document.querySelector(".home-coming")),
@@ -431,7 +431,7 @@ async function runJourney(baseUrl, url) {
     });
     ok(layout.hasRoot, "ordinary Home uses .today.home-v2");
     ok(layout.gridCols === 2 && layout.colCount === 2, `two columns at 1440x900 (${JSON.stringify(layout)})`);
-    ok(layout.colBottomDiff <= 1 && layout.cardBottomDiff <= 1, `column bottoms align within 1 px (${JSON.stringify(layout)})`);
+    ok(layout.colTopDiff <= 1 && layout.cardTopDiff <= 1, `column tops align within 1 px (${JSON.stringify(layout)})`);
     ok(Math.abs(layout.h1Size - 34) <= 0.5, `headline is 34 px (${layout.h1Size})`);
     ok(layout.retired === 0, `no retired Home blocks (.stage/.more-asks/.working-now/.your-spaces) (${layout.retired})`);
     ok(!layout.hasComing, "Coming up is omitted when nothing is scheduled (no Dashboards listed)");
@@ -1038,8 +1038,8 @@ async function runJourney(baseUrl, url) {
     await row.waitFor();
     const question = (await row.locator(".req-text").textContent()).trim();
     ok(question === "Move mobile QA two days earlier?", `question row shows the question (${question})`);
-    const moveBtn = row.locator(".req-actions button", { hasText: "Move QA to Mon 7 Dec" });
-    const keepBtn = row.locator(".req-actions button", { hasText: "Keep Wed 9 Dec" });
+    const moveBtn = row.locator(".req-actions button", { hasText: "Move QA to Tue 9 Mar" });
+    const keepBtn = row.locator(".req-actions button", { hasText: "Keep Thu 11 Mar" });
     await moveBtn.waitFor();
     await keepBtn.waitFor();
 
@@ -1090,7 +1090,7 @@ async function runJourney(baseUrl, url) {
     await toastOpen.click();
     await page.waitForFunction(() => document.querySelector(".bot-id .name")?.textContent?.includes("Website Relaunch"));
     await page.waitForSelector(".conv-current .conv-title >> text=Mobile QA date");
-    await page.waitForSelector(".msg.mine .bubble >> text=Move QA to Mon 7 Dec", { timeout: 10000 });
+    await page.waitForSelector(".msg.mine .bubble >> text=Move QA to Tue 9 Mar", { timeout: 10000 });
     await page.waitForSelector(".msg .bot-text >> text=Demo mode", { timeout: 15000 });
     ok((await page.locator(".quick-replies").count()) === 0, "no quick replies after answering");
     await page.locator(".toast", { hasText: "Sent to Website Relaunch" }).waitFor({ state: "detached", timeout: 5000 });
@@ -1132,16 +1132,17 @@ async function runJourney(baseUrl, url) {
   });
 
   await stage("source toggle shows the file's text and returns to the page", async () => {
-    await page.locator(".src-btn").click();
+    const srcBtn = page.locator(".src-btn:not(.edit-btn)");
+    await srcBtn.click();
     await page.waitForSelector("pre.source");
     const srcText = await page.locator("pre.source").textContent();
     ok(/Launch plan/.test(srcText) && /March 14/.test(srcText), "source view shows raw markdown text");
-    ok((await page.locator(".src-btn").getAttribute("aria-pressed")) === "true", "source button is pressed");
+    ok((await srcBtn.getAttribute("aria-pressed")) === "true", "source button is pressed");
     ok((await page.locator(".page-head .tool-pill").isHidden()), "page tools hide in source view");
     await settled(page);
 
     await page.screenshot({ path: join(SHOTS, "desktop-source-day.png") });
-    await page.locator(".src-btn").click();
+    await srcBtn.click();
     await page.waitForSelector(".page-body .md-block");
     await page.waitForSelector("pre.source", { state: "detached" });
   });
@@ -1421,7 +1422,7 @@ async function runJourney(baseUrl, url) {
   await stage("tasks screen lists open tasks and opens the task's page", async () => {
     await page.locator(".app-rail .ar-btn[data-nav='tasks']").click();
     await page.waitForSelector(".tasks-view h1");
-    const soilTask = page.locator(".tasks-view .task-row", { hasText: "Order soil for the raised beds" });
+    const soilTask = page.locator(".tasks-view .task-item .task-main", { hasText: "Order soil for the raised beds" });
     await soilTask.waitFor({ timeout: 10000 });
     await settled(page);
 
@@ -4324,7 +4325,7 @@ async function runJourney(baseUrl, url) {
           const state = await fetch("/api/state").then((r) => r.json());
           const activeTotal = (state.bots ?? []).filter((b) => !b.archived).length;
           const cols = [...document.querySelectorAll(".home-v2 .home-col")];
-          const bottoms = cols.map((c) => c.getBoundingClientRect().bottom);
+          const tops = cols.map((c) => c.getBoundingClientRect().top);
           return {
             activeTotal,
             headline: document.querySelector("h1.home-title")?.textContent?.trim(),
@@ -4333,7 +4334,7 @@ async function runJourney(baseUrl, url) {
             teamInLeft: Boolean(document.querySelector('.home-col[data-col="left"] .home-team')),
             teamCount: document.querySelectorAll(".home-team .team-row").length,
             hasToggle: Boolean(document.querySelector(".home-team .team-toggle")),
-            bottomDiff: bottoms.length === 2 ? Math.abs(bottoms[0] - bottoms[1]) : 0,
+            topDiff: tops.length === 2 ? Math.abs(tops[0] - tops[1]) : 0,
           };
         });
         ok(quiet.headline === "All quiet", `quiet headline is All quiet (${quiet.headline})`);
@@ -4342,7 +4343,7 @@ async function runJourney(baseUrl, url) {
         ok(quiet.teamInLeft, "Your team moves to the left column when left column would be empty");
         ok(quiet.teamCount === Math.min(quiet.activeTotal, 10), `quiet team shows up to 10 rows (${quiet.teamCount} of ${quiet.activeTotal})`);
         ok(quiet.activeTotal <= 10 ? !quiet.hasToggle : quiet.hasToggle, `quiet team toggle matches count (${JSON.stringify(quiet)})`);
-        ok(quiet.bottomDiff <= 1, `quiet Home columns end together (${quiet.bottomDiff})`);
+        ok(quiet.topDiff <= 1, `quiet Home columns align at top (${quiet.topDiff})`);
         await p.screenshot({ path: join(SHOTS, "desktop-home-quiet-day.png") });
       } finally {
         await ctx.close();
@@ -6091,7 +6092,7 @@ async function runJourney(baseUrl, url) {
       await p.fill(".bot-pane .composer textarea", "Summarise the launch timeline for run log test");
       await p.keyboard.press("Enter");
       // Wait for the scripted reply and its run line.
-      const runLine = p.locator(".bot-pane button.run-line").last();
+      const runLine = p.locator(".bot-pane button.run-line:not(.work-line)").last();
       await runLine.waitFor({ timeout: 10000 });
       const lineText = (await runLine.textContent())?.trim() ?? "";
       ok(/step/.test(lineText) && /tokens/.test(lineText), `run-line has steps and tokens (${lineText})`);
@@ -6134,10 +6135,10 @@ async function runJourney(baseUrl, url) {
 
       // Click latest run row -> opens conversation at that reply, then click step link -> opens page.
       await p.locator("#bot-use .use-run-row").first().click();
-      await p.waitForSelector(".bot-pane button.run-line");
+      await p.waitForSelector(".bot-pane button.run-line:not(.work-line)");
       const openSteps = p.locator(".bot-pane ol.run-steps").last();
       if (!(await openSteps.isVisible().catch(() => false))) {
-        await p.locator(".bot-pane button.run-line").last().click();
+        await p.locator(".bot-pane button.run-line:not(.work-line)").last().click();
         await openSteps.waitFor({ timeout: 5000 });
       }
       const linkBtn = openSteps.locator("button.run-step-link").first();
@@ -8189,7 +8190,7 @@ async function runJourney(baseUrl, url) {
     await mobile.waitForSelector(".dock .field");
     await mobile.locator(".dock .field").click();
     await mobile.waitForSelector(".bot-pane .composer textarea");
-    const runLine = mobile.locator(".bot-pane button.run-line").last();
+    const runLine = mobile.locator(".bot-pane button.run-line:not(.work-line)").last();
     await runLine.waitFor({ timeout: 10000 });
     const text = (await runLine.textContent())?.trim() ?? "";
     ok(/step/.test(text), `phone reply shows run-line (${text})`);
@@ -9305,7 +9306,7 @@ async function runJourney(baseUrl, url) {
     );
     await p.fill(".bot-pane .composer textarea", "");
 
-    // Add menu: 3 items (This page checked, Mention an agent…, Model: …)
+    // Add menu: 4 items (Attach image or file…, This page checked, Mention an agent…, Model: …)
     await p.locator(".bot-pane button.composer-add").click();
     await p.waitForSelector(".menu[role='menu'] button");
     const addItems = await p.evaluate(() =>
@@ -9315,20 +9316,21 @@ async function runJourney(baseUrl, url) {
       })),
     );
     ok(
-      addItems.length === 3
-        && addItems[0].text === "This page" && addItems[0].checked === "true"
-        && addItems[1].text === "Mention an agent…"
-        && addItems[2].text.startsWith("Model: "),
+      addItems.length === 4
+        && addItems[0].text === "Attach image or file…"
+        && addItems[1].text === "This page" && addItems[1].checked === "true"
+        && addItems[2].text === "Mention an agent…"
+        && addItems[3].text.startsWith("Model: "),
       `${engineLabel}: Add menu items mismatch (${JSON.stringify(addItems)})`,
     );
     // Uncheck "This page" -> chip disappears, no "+ page" chip
-    await p.locator(".menu[role='menu'] button").first().click();
+    await p.locator(".menu[role='menu'] button", { hasText: "This page" }).click();
     await p.waitForSelector(".bot-pane .ctx-chips.hidden", { state: "attached" });
     ok((await p.locator(".bot-pane .ctx-chips button", { hasText: "+ page" }).count()) === 0, `${engineLabel}: no '+ page' chip in phone form`);
     // Re-attach "This page"
     await p.locator(".bot-pane button.composer-add").click();
     await p.waitForSelector(".menu[role='menu'] button");
-    await p.locator(".menu[role='menu'] button").first().click();
+    await p.locator(".menu[role='menu'] button", { hasText: "This page" }).click();
     await p.locator(".bot-pane .composer textarea").focus();
     await p.waitForSelector(".bot-pane .ctx-chips:not(.hidden) .ctx-chip");
 
@@ -10015,9 +10017,10 @@ async function runJourney(baseUrl, url) {
           ]) {
             store.set({ bots: bots.map((b) => b.id === botId ? { ...b, ...status, needs_review: false, last_error: undefined } : b) });
             await Promise.resolve();
+            const markEl = document.querySelector(".bot-head .conv-current .state");
             result.push({
               dock: document.querySelector(".dock .dock-text")?.textContent ?? "",
-              mark: document.querySelector(".bot-head .conv-current .state")?.textContent ?? "",
+              mark: markEl?.textContent || markEl?.getAttribute("aria-label") || "",
               name: document.querySelector(".bot-head .name")?.textContent ?? "",
             });
           }

@@ -197,7 +197,7 @@ test("applyDemoStates with asks puts one open question in today().needs_you.asks
     assert.equal(today.needs_you.asks[0]!.bot_id, alphaId);
     assert.equal(today.needs_you.asks[0]!.bot, "Alpha");
     assert.equal(today.needs_you.asks[0]!.question, "Move mobile QA two days earlier?");
-    assert.deepEqual(today.needs_you.asks[0]!.answers, ["Move QA to Mon 7 Dec", "Keep Wed 9 Dec"]);
+    assert.deepEqual(today.needs_you.asks[0]!.answers, ["Move QA to Tue 9 Mar", "Keep Thu 11 Mar"]);
     assert.equal(today.needs_you.replies.length, 0);
   } finally {
     await fx.close();

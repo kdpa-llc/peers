@@ -223,16 +223,30 @@ function updateThreadChoiceRest(before: readonly ChoiceButtonBox[] | null, threa
 function ensureThreadPointerListeners(): void {
   if (threadPointerListenersAttached || typeof window === "undefined") return;
   threadPointerListenersAttached = true;
-  // Touch-only hold for phone ask/quick-replies, header, viewport, and chips.
-  // Desktop mouse clicks, text selection, and scrollbar drags never freeze live chat updates.
+  // Hold touch presses in the chat area, mouse presses in phone chat, and primary mouse presses on
+  // ask choice buttons (C8.9 rule 1), while desktop text selection and scrollbar drags keep streaming.
+  const shouldMouseHold = (e: PointerEvent): boolean => {
+    if (e.pointerType !== "mouse" || e.button !== 0) return false;
+    const s = store.get();
+    if (s.screen === "chat" && isPhoneChat(s)) return isInChatPressArea(e.target);
+    return Boolean(threadEventElement(e.target)?.closest('[data-ask-choice="1"]'));
+  };
   window.addEventListener("pointerdown", (e: PointerEvent) => {
-    if (e.pointerType === "mouse" || !e.isPrimary) return;
+    if (!e.isPrimary) return;
+    if (e.pointerType === "mouse") {
+      if (shouldMouseHold(e)) threadRedrawHold.hold();
+      return;
+    }
     if (isInChatPressArea(e.target)) {
       threadRedrawHold.hold();
     }
   }, true);
   window.addEventListener("pointerup", (e: PointerEvent) => {
-    if (e.pointerType === "mouse" || !e.isPrimary) return;
+    if (!e.isPrimary) return;
+    if (e.pointerType === "mouse") {
+      if (threadRedrawHold.isHeld()) threadRedrawHold.releaseSoon();
+      return;
+    }
     const wasScrolled = threadTouchScrolled;
     threadTouchActive = false;
     threadTouchScrolled = false;
@@ -1223,13 +1237,14 @@ export function mountBot(pane: HTMLElement): void {
     const sheetOpen = isSheetOpen();
     const hasCoverRail = s.duo.coverRail !== "none";
     const verticalFloatingClose = s.duo.mode === "open-vertical";
+    const horizontalSplitClose = s.duo.mode === "open-horizontal" && s.route.view !== "today" && !s.botCollapsed;
     const homeChatClose = (s.duo.mode === "folded-book" || s.duo.mode === "open-horizontal")
       && s.route.view === "today"
       && s.homeChat;
     const backBtn = (phoneChat ? !sheetOpen : (phone && !spaceOpen && !sheetOpen && !hasCoverRail))
       ? h("button", { class: "icon-btn", "aria-label": "Back", onclick: () => closeOrBack() }, icon("chevronLeft", 20))
       : null;
-    const closeBtn = (phoneChat ? sheetOpen : (!hasCoverRail && (sheetOpen || verticalFloatingClose || homeChatClose)))
+    const closeBtn = (phoneChat ? sheetOpen : (!hasCoverRail && (sheetOpen || verticalFloatingClose || horizontalSplitClose || homeChatClose)))
       ? h("button", {
           class: ["icon-btn", homeChatClose && "duo-home-chat-close"],
           type: "button",
@@ -1299,37 +1314,45 @@ export function mountBot(pane: HTMLElement): void {
         ? [stateMark, convTitle]
         : [stateMark, h("span", { class: "conv-sep", "aria-hidden": "true" }, "·"), convTitle]
       : [convTitle];
+    const convBtn = h("button", {
+      class: ["conv-current", s.showThreads && "open"],
+      dataset: { tap: "extended" },
+      "aria-expanded": s.showThreads ? "true" : "false",
+      title: "Conversations",
+      onclick: () => store.set({ showThreads: !s.showThreads }),
+    },
+      ...convContent,
+      others ? h("span", { class: "count", title: `${others} other conversation${others === 1 ? "" : "s"} with new replies` }, String(others)) : null,
+      h("span", { class: "conv-caret" }, icon("chevronDown", 13)));
+    const headActions = [
+      !phoneChat && !(hasCoverRail && s.duo.mode === "closed-portrait")
+        ? h("button", {
+            class: "icon-btn",
+            title: "New conversation",
+            "aria-label": "New conversation",
+            onclick: () => { newConversation(); focusComposer(); },
+          }, icon("plus", 16))
+        : null,
+      moreBtn,
+      pinPaneBtn,
+      hidePaneBtn,
+      closeBtn,
+    ].filter((el): el is HTMLButtonElement => Boolean(el));
     replace(head,
       h("div", { class: "bot-id" },
         backBtn,
-        crew(bot, phoneChat ? 36 : (!phone && s.duo.mode === "none" ? 38 : 52)),
+        crew(bot, phoneChat ? 36 : 34),
         h("div", { class: "who" },
-          h("div", { class: "name" },
-            h("span", null, bot.name),
-            !phone && bot.needs_review ? h("span", { class: "badge" }, "Review") : null),
+          phoneChat
+            ? h("div", { class: "name" }, h("span", null, bot.name))
+            : h("div", { class: "bot-who-top" },
+                h("div", { class: "name" },
+                  h("span", null, bot.name),
+                  !phone && bot.needs_review ? h("span", { class: "badge" }, "Review") : null),
+                headActions.length ? h("div", { class: "bot-head-actions" }, headActions) : null),
           h("span", { class: "status sr-only" }, statusLabel),
-          h("button", {
-            class: ["conv-current", s.showThreads && "open"],
-            dataset: { tap: "extended" },
-            "aria-expanded": s.showThreads ? "true" : "false",
-            title: "Conversations",
-            onclick: () => store.set({ showThreads: !s.showThreads }),
-          },
-            ...convContent,
-            others ? h("span", { class: "count", title: `${others} other conversation${others === 1 ? "" : "s"} with new replies` }, String(others)) : null,
-            h("span", { class: "conv-caret" }, icon("chevronDown", 13)))),
-        !phoneChat && !(hasCoverRail && s.duo.mode === "closed-portrait")
-          ? h("button", {
-              class: "icon-btn",
-              title: "New conversation",
-              "aria-label": "New conversation",
-              onclick: () => { newConversation(); focusComposer(); },
-            }, icon("plus", 16))
-          : null,
-        moreBtn,
-        pinPaneBtn,
-        hidePaneBtn,
-        closeBtn));
+          convBtn),
+        ...(phoneChat ? headActions : [])));
     const conv = s.conversation?.thread.id === s.threadId
       ? s.conversation
       : null;
@@ -2091,7 +2114,7 @@ function chatView(bot: BotStatus): Node {
   clearThreadChoiceRest();
   const phoneChat = isPhoneChat();
   const threadBody = h("div", { class: "thread-body" });
-  const thread = h("div", { class: "thread" }, threadBody);
+  const thread = h("div", { class: "thread", role: "log", "aria-live": "off" }, threadBody);
   const srStatus = h("div", { class: "sr-only", "aria-live": "polite" });
   const jumpBtn = h("button", {
     type: "button",
@@ -2399,9 +2422,12 @@ function chatView(bot: BotStatus): Node {
   };
 
   const syncDraft = (adopting = false): void => {
-    const nextThread = store.get().threadId;
+    const s = store.get();
+    const nextThread = s.threadId;
+    const isAdopting = adopting
+      || Boolean(s.chatThreadAdoption?.saved === nextThread && draftThread === s.chatThreadAdoption?.local);
     const draft = chatDrafts.read(bot.id, nextThread);
-    if (adopting && input.value === draft.text) {
+    if (isAdopting && input.value === draft.text) {
       draftThread = nextThread;
       saveDraft();
       return;
@@ -3054,12 +3080,13 @@ function updateChat(): void {
     ? `${conv.thread.ask.message_id ?? ""}:${conv.thread.ask.answers.join("\0")}`
     : "";
   const askChanged = nextAskSig !== refs.lastAskSig;
-  if (sameThread && askChanged && threadRedrawHold.defer(updateChat, "ask",
+  const hasAskChoices = Boolean(showAsk || refs.lastAskSig);
+  if (sameThread && hasAskChoices && threadRedrawHold.defer(updateChat, "ask",
     () => chatRefs?.thread === thread && thread.isConnected)) {
     return;
   }
 
-  const beforeChoiceBoxes = sameThread && askChanged ? measureHomeChoiceButtons(thread) : null;
+  const beforeChoiceBoxes = sameThread && hasAskChoices ? measureHomeChoiceButtons(thread) : null;
   const prevMsgCount = [...refs.itemsCache.keys()].filter((k) => k.startsWith("msg:")).length;
 
   type DesiredItem = {
@@ -3110,6 +3137,7 @@ function updateChat(): void {
 
     const TEN_MIN = 10 * 60 * 1000;
     const meId = s.user?.id ?? "";
+    let deferredTrailMsg: Message | null = null;
     for (let idx = 0; idx < renderCount; idx++) {
       const m = items[idx]!;
       const prev = items[idx - 1];
@@ -3126,8 +3154,12 @@ function updateChat(): void {
           });
         }
       }
-      const bSig = messageBodySig(m, prev, convNotes, meId, contextPath, botVisualSig);
-      const tSig = messageTrailSig(m);
+      const deferTrail = Boolean(
+        showAsk && conv?.thread.ask && phase === "none" && idx === renderCount - 1 && m.role === "bot" && !m.streaming && m.run,
+      );
+      if (deferTrail) deferredTrailMsg = m;
+      const bSig = `${messageBodySig(m, prev, convNotes, meId, contextPath, botVisualSig)}|dt:${deferTrail ? 1 : 0}`;
+      const tSig = deferTrail ? "" : messageTrailSig(m);
       desired.push({
         key: `msg:${m.id}`,
         sig: bSig,
@@ -3135,8 +3167,8 @@ function updateChat(): void {
         pendingOwnerText: m.role === "owner" && !m.notes && m.pending ? m.text : undefined,
         message: m,
         render: () => {
-          const el = renderMessage(m, bot, prev, convNotes, contextPath);
-          if (settledMsgId && m.id === settledMsgId) {
+          const el = renderMessage(m, bot, prev, convNotes, contextPath, deferTrail);
+          if (!deferTrail && settledMsgId && m.id === settledMsgId) {
             el.querySelector(".run-block")?.classList.add("just-settled");
           }
           return el;
@@ -3191,6 +3223,18 @@ function updateChat(): void {
           key: `ask:${conv.thread.ask.message_id ?? "current"}`,
           sig: nextAskSig,
           render: () => quickReplies(bot, conv),
+        });
+      }
+      if (deferredTrailMsg?.run) {
+        const trailMsg = deferredTrailMsg;
+        desired.push({
+          key: `ask-trail:${trailMsg.id}`,
+          sig: messageTrailSig(trailMsg),
+          render: () => {
+            const trail = renderRunTrail(trailMsg.run!);
+            if (settledMsgId && trailMsg.id === settledMsgId) trail.classList.add("just-settled");
+            return h("div", { class: "ask-run-trail" }, trail);
+          },
         });
       }
     }
@@ -3380,7 +3424,7 @@ function md(text: string, fromPath = "", opts?: { botId?: string; streaming?: bo
   return el;
 }
 
-export function renderMessage(m: Message, bot: BotStatus | undefined, prev?: Message, notes: Note[] = [], contextPath = store.get().page?.path ?? ""): HTMLElement {
+export function renderMessage(m: Message, bot: BotStatus | undefined, prev?: Message, notes: Note[] = [], contextPath = store.get().page?.path ?? "", suppressTrail = false): HTMLElement {
   if (m.role === "trigger") {
     return h("div", { class: "card" },
       h("div", { class: "card-head" }, icon("clock", 14), h("span", null, "Trigger")),
@@ -3464,7 +3508,7 @@ export function renderMessage(m: Message, bot: BotStatus | undefined, prev?: Mes
       m.plain ? h("p", { class: "brief-reply" }, m.text) : md(m.text, contextPath, { botId: bot?.id, streaming: m.streaming }),
       handoffs,
       m.streaming ? h("div", { class: "meta" }, h("span", { class: "shimmer-text" }, "Writing…")) : null,
-      !m.streaming && m.run ? renderRunTrail(m.run) : null));
+      !suppressTrail && !m.streaming && m.run ? renderRunTrail(m.run) : null));
 }
 
 function contextLabel(context: string): string {

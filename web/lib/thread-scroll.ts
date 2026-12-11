@@ -167,6 +167,19 @@ export function reduceScrollState(prev: ScrollState, ev: ScrollEvent): ScrollRed
         // Layout-driven scroll (shrink/clamp) or echo of our own pin().
         // Guard against subpixel rounding loops when scrollTop did not actually move.
         const unchanged = Math.abs(top - prev.lastTop) < 0.5 && ev.geo.scrollHeight === prev.lastScrollHeight;
+        // If scrollHeight did not change and scrollTop jumped upward (e.g., iOS status-bar
+        // tap-to-top, Find-in-Page, accessibility scroll, or direct scrollTop), respect it.
+        if (!unchanged && ev.geo.scrollHeight === prev.lastScrollHeight && top < prev.lastTop - 2 && dist > prev.reattachPx) {
+          return {
+            state: {
+              ...prev,
+              mode: "detached",
+              lastTop: top,
+              lastScrollHeight: ev.geo.scrollHeight,
+            },
+            shouldPin: false,
+          };
+        }
         const shouldPin = prev.mode === "follow" && dist > 2 && !unchanged;
         return {
           state: {
@@ -483,6 +496,13 @@ export function attachThreadScroll(
       }
     },
     beforePatch(): ScrollAnchor | null {
+      // Catch an upward scroll that moved scrollTop before the async scroll event fired.
+      if (state.mode === "follow") {
+        const geo = readGeo();
+        if (geo.scrollHeight === state.lastScrollHeight && geo.scrollTop < state.lastTop - 2 && distFromBottom(geo) > state.reattachPx) {
+          dispatch({ type: "scroll", geo, now: performance.now() });
+        }
+      }
       if (state.mode !== "detached") return null;
       const rect = thread.getBoundingClientRect();
       const children = body.children;

@@ -66,14 +66,14 @@ export function renderOpenUiBlock(source: string, hooks: OpenUiRenderHooks): HTM
         onclick: () => {
           showingSource = !showingSource;
           toggleBtn!.setAttribute("aria-pressed", showingSource ? "true" : "false");
-          toggleBtn!.textContent = showingSource ? "View" : "Code";
+          toggleBtn!.textContent = showingSource ? "View" : "Source";
           if (showingSource) {
             replace(stage, h("pre", { class: "oui-source-pre" }, h("code", null, source)));
           } else {
             replace(stage, renderNode(doc.root!, { ...hooks }));
           }
         },
-      }, "Code") as HTMLButtonElement;
+      }, "Source") as HTMLButtonElement;
 
   const footer = doc.incomplete && streaming
     ? h("div", { class: "oui-stream-foot", role: "status" },
@@ -147,7 +147,7 @@ function renderNode(val: OpenUiValue, ctx: RenderCtx): Node {
       const title = isOpenUiRecord(a[0]) ? asText(a[0].title) : asText(a[0]);
       const sub = isOpenUiRecord(a[0]) ? asText(a[0].subtitle) : asText(a[1]);
       return h("div", { class: "oui-card-head" },
-        h("h4", { class: "oui-card-title" }, title),
+        h("h3", { class: "oui-card-title" }, title),
         sub ? h("p", { class: "oui-card-sub" }, sub) : null);
     }
     case "textcontent":
@@ -167,9 +167,12 @@ function renderNode(val: OpenUiValue, ctx: RenderCtx): Node {
     }
     case "callout": {
       const cfg = isOpenUiRecord(a[0]) ? a[0] : null;
-      const title = cfg ? asText(cfg.title) : asText(a[0]);
-      const body = cfg ? asText(cfg.body ?? cfg.text) : asText(a[1]);
-      const tone = normalizeTone(cfg ? asText(cfg.tone ?? cfg.variant) : asText(a[2]));
+      const firstRaw = !cfg ? asText(a[0]).trim().toLowerCase() : "";
+      const toneFirst = !cfg && a.length >= 3 && /^(info|accent|warn|warning|danger|error|good|success|neutral)$/.test(firstRaw);
+      const title = cfg ? asText(cfg.title) : asText(toneFirst ? a[1] : a[0]);
+      const body = cfg ? asText(cfg.body ?? cfg.text) : asText(toneFirst ? a[2] : a[1]);
+      const rawTone = cfg ? asText(cfg.tone ?? cfg.variant) : asText(toneFirst ? a[0] : a[2]);
+      const tone = rawTone.trim().toLowerCase() === "info" ? "accent" : normalizeTone(rawTone);
       const ic = tone === "warn" || tone === "danger" ? "alert" : tone === "good" ? "check" : "sparkle";
       return h("div", { class: ["oui-callout", `is-${tone}`] },
         title ? h("div", { class: "oui-callout-title" }, icon(ic, 14), h("span", null, title)) : null,

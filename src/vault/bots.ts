@@ -79,6 +79,20 @@ export function colorFor(id: string): BotColor {
   return COLORS[h % COLORS.length]!;
 }
 
+function pickDistinctColor(seed: string, used: Set<BotColor>): BotColor {
+  let h = 0;
+  for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const start = h % COLORS.length;
+  for (let i = 0; i < COLORS.length; i++) {
+    const candidate = COLORS[(start + i) % COLORS.length]!;
+    if (!used.has(candidate)) {
+      used.add(candidate);
+      return candidate;
+    }
+  }
+  return COLORS[start]!;
+}
+
 const EVERY = new Set(["minutes", "hours", "day", "weekday", "week"]);
 const DAYS = new Set(["mon", "tue", "wed", "thu", "fri", "sat", "sun"]);
 /** Older definitions named API providers; they map onto the T3 providers. */
@@ -414,6 +428,10 @@ export class BotRegistry {
       if (exists && !byPath.has(p)) byPath.set(p, d);
       else unplaced.push(d);
     }
+    const usedColors = new Set<BotColor>();
+    for (const d of byPath.values()) {
+      if (d.color) usedColors.add(d.color);
+    }
     const next = new Map<string, Bot>();
     const place = (path: string, kind: BotKind): void => {
       let def = byPath.get(path);
@@ -431,8 +449,10 @@ export class BotRegistry {
       const front = kind === "page" ? path : frontPage(this.vault.root, path);
       if (!def) {
         const name = kind === "vault" ? titleCase(this.settings().name) : displayName(this.vault.root, path, front);
-        def = { id: newBotId(name), name, path, color: colorFor(path || name), triggers: [] };
+        def = { id: newBotId(name), name, path, color: pickDistinctColor(path || name, usedColors), triggers: [] };
         created = true;
+      } else if (def.color) {
+        usedColors.add(def.color);
       }
       // A definition nobody here created, or one changed on disk (a sync, an editor, a bot)
       // to add automation or widen its scope, waits for the owner's review.

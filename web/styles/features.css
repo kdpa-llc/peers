@@ -153,11 +153,11 @@ details.org-drawer[open] > summary { margin-bottom: 6px; }
 .app-actions { display: flex; gap: 2px; }
 .app-ask {
   display: flex; align-items: center; gap: 10px; padding: 8px 16px; font-size: var(--fs-ui);
-  background: var(--surface-2); color: var(--text); border-bottom: 1px solid var(--line); border-left: 3px solid var(--hue-amber);
+  background: var(--attention-soft); color: var(--text); border-bottom: 1px solid var(--line);
 }
 .app-ask.hidden { display: none; }
 .app-ask .btn { margin-left: auto; }
-.app-ask .icon { color: var(--hue-amber); flex: none; }
+.app-ask .icon { color: var(--attention); flex: none; }
 .app-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: #fff; display: block; }
 @media (max-width: 819px) {
   .app-chips { display: none; }
@@ -178,7 +178,7 @@ button.app-chip { border: 0; font: inherit; color: inherit; cursor: pointer; }
   background: var(--surface-2); border: 1px solid var(--line); font: var(--fs-caption)/1.45 var(--font-mono, ui-monospace, monospace);
   white-space: pre-wrap; word-break: break-word;
 }
-.settings p code, .settings .muted code { font: 0.92em var(--font-mono); background: var(--code-bg); padding: 1px 5px; border-radius: var(--r-tiny); }
+.settings p code, .settings .muted code { font: 500 var(--fs-caption) / 1.4 var(--font-mono); background: var(--code-bg); padding: 1px 6px; border-radius: var(--r-tiny); white-space: nowrap; }
 .palette .item > span:not(.sub) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette .item strong { color: var(--accent-text); font-weight: 650; }
 

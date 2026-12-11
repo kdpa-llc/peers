@@ -75,6 +75,12 @@ test("homeColumns assigns cards to Left and Right, omits empty, promotes team, a
     homeColumns({ needs: true, changes: false, team: true, next: false, coming: false }),
     { left: ["needs"], right: ["team"], spanAll: false },
   );
+
+  // Needs + Team + Next (no changes): Next balances the left column under Needs
+  assert.deepEqual(
+    homeColumns({ needs: true, changes: false, team: true, next: true, coming: false }),
+    { left: ["needs", "next"], right: ["team"], spanAll: false },
+  );
 });
 
 test("teamVisibleCount shows 6 with Needs you, 10 without, and all when expanded (C8.5)", () => {

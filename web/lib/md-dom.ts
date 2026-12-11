@@ -180,8 +180,23 @@ function renderBlock(b: MdBlock, hooks: RenderCtx): HTMLElement {
       return h("hr", { class: "md-block", dataset: data });
     case "frontmatter":
       return h("div", { class: "md-block props", dataset: data },
-        b.props.map(([k, v]) => h("span", { class: "prop" }, h("span", { class: "prop-k" }, k), h("span", { class: "prop-v" }, v))));
+        b.props.map(([k, v]) => h("span", { class: "prop" }, h("span", { class: "prop-k" }, k), h("span", { class: "prop-v" }, formatPropVal(k, v)))));
   }
+}
+
+const PROP_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function formatPropVal(k: string, v: string): string {
+  const s = v.trim();
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (iso) {
+    const m = Number(iso[2]) - 1;
+    const d = Number(iso[3]);
+    if (m >= 0 && m < 12 && d >= 1 && d <= 31) return `${PROP_MONTHS[m]} ${d}, ${iso[1]}`;
+  }
+  if (k.trim().toLowerCase() === "status" && /^[a-z][a-z\s-]{0,24}$/.test(s)) {
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+  return v;
 }
 
 function calloutTone(kind: string): string {
