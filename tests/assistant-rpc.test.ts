@@ -656,7 +656,8 @@ test("legacy protocol versions 2025-03-26, 2025-06-18, 2025-11-25 initialize, no
     const result = (init.body as { result: Record<string, unknown> }).result;
     assert.equal(result.protocolVersion, version);
     assert.deepEqual(result.capabilities, { tools: { listChanged: false } });
-    assert.equal(typeof (result.serverInfo as { name: string }).name, "string");
+    const { version: released } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+    assert.deepEqual(result.serverInfo, { name: "peers", version: released });
     assert.match(String(result.instructions), /untrusted vault data/i);
     assert.match(String(result.instructions), /1-based/i);
 

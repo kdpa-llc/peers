@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
+A new interface called Rooms, several people in one vault, page history with restore, indexed
+search, and spaces and apps that agents build in the vault.
+
+**Upgrading from 0.1.0.** Run `peers down`, then `npm install -g peers-vault@latest`, then `peers up`
+with your usual options. The first start builds a new container image and updates the saved state.
+Notes, agents, conversations and paired devices stay. Going back to 0.1.0 with the updated state is
+not tested, so copy the state folder before you upgrade if you may want that.
+
 ### Added
 
 - **Private preview in Settings → Connections.** Owners can inspect a note

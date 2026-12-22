@@ -75,12 +75,15 @@ implement it; app code never talks to T3 directly.
 Releases go to npm as [`peers-vault`](https://www.npmjs.com/package/peers-vault) from GitHub
 Actions with npm trusted publishing, so no npm token is stored anywhere:
 
-```bash
-npm version patch          # or minor / major: bumps package.json and tags vX.Y.Z
-git push --follow-tags     # the Release workflow checks, publishes with provenance, and creates the GitHub release
-```
+1. In a pull request, run `npm version minor --no-git-tag-version` (or `patch`, `major`). Set the same
+   version in `SERVER_INFO` in `src/vault/assistant-rpc.ts`, and give the version its own heading and
+   date in `CHANGELOG.md`.
+2. After the merge, tag that commit on `main` and push the tag:
 
-Update `CHANGELOG.md` before tagging.
+```bash
+git tag v0.2.0 origin/main
+git push origin v0.2.0     # the Release workflow checks, publishes with provenance, and creates the GitHub release
+```
 
 ## Pull requests
 

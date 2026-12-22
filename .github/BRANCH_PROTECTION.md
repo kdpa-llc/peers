@@ -98,9 +98,10 @@ the contracts and the trust boundary.
 
 ## Bypassing
 
-There is no release pipeline and nothing to hotfix in production. The sole-maintainer bypass
-exists for recovery from configuration lockout, not as the normal merge path. If a new use
-appears, document it in the same pull request that changes the setting.
+A release is a tag on a merged commit, so it needs no direct push to `main`. The sole-maintainer
+bypass exists for recovery from configuration lockout, and for the review rule on the maintainer's
+own pull requests once the required checks pass. If a new use appears, document it in the same
+pull request that changes the setting.
 
 ## Verifying
 

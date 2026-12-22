@@ -91,7 +91,7 @@ type ValidationResult =
 
 const SERVER_INFO = {
   name: "peers",
-  version: "0.1.0",
+  version: "0.2.0",
 } as const;
 
 const SERVER_INSTRUCTIONS =

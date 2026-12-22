@@ -1,8 +1,8 @@
 # Publishes to npm when a version tag (v1.2.3) is pushed, using npm trusted publishing
 # (OIDC): no npm token is stored in this repository, and every release carries provenance.
 #
-#   npm version patch   # bumps package.json and creates the tag
-#   git push --follow-tags
+# Bump the version in a pull request first, then tag the merged commit (see CONTRIBUTING.md):
+#   git tag v1.2.3 origin/main && git push origin v1.2.3
 name: Release
 
 on:

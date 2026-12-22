@@ -104,7 +104,8 @@ npm install -g peers-vault
 ```
 
 The package installs the `peers` command. You can also run it without installing:
-`npx peers-vault up ~/"Peers Vault" --demo`.
+`npx peers-vault up ~/"Peers Vault" --demo`. To update, run `peers down`, the install command
+again, and `peers up`. The [changelog](CHANGELOG.md) says what is new.
 
 ### 2. Start
 
