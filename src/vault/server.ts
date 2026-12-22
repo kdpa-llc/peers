@@ -4,8 +4,8 @@
  * Binds to loopback only. Phone access goes through an HTTPS proxy (Tailscale Serve) with
  * `origin` set to its address. Every API request needs a device session; every write needs
  * the `X-Peers: 1` header and a matching Origin; the Host header must be one we serve
- * (DNS rebinding). Serve stripped TypeScript directly during development. Packaged
- * Rooms trials can use the prebuilt version of the same modules (ADR 0043).
+ * (DNS rebinding). A source checkout serves stripped TypeScript. The installed package serves
+ * the built client (ADR 0059).
  */
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
@@ -22,7 +22,6 @@ import { validateDef } from "./bots.ts";
 import type { Provider } from "./engine.ts";
 import { checkRead } from "./paths.ts";
 import { PushUnavailableError } from "./push.ts";
-import { roomsEvidence, roomsFeatures } from "./rooms.ts";
 import { isValidTimeHHMM } from "./schedules.ts";
 import { SEARCH_MAX_QUERY_CHARS } from "./search.ts";
 import { DEFAULT_BRIEF_SETTINGS, getUser, primaryOwnerId, validateT3Origin, type UserRole, type VaultUser } from "./state.ts";
@@ -33,20 +32,14 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 /** Repository (or installed package) root: src/vault/ → ../../ */
 export const PACKAGE_ROOT = resolve(HERE, "..", "..");
 const WEB_ROOT = join(PACKAGE_ROOT, "web");
-const ROOMS_ROOT = join(PACKAGE_ROOT, "dist", "rooms");
-// All three installed shells share one JS module. Explicit opt-outs, missing
-// builds and a server rollback keep the independent modular route (ADR 0044).
-function roomsShell(search: URLSearchParams): string {
-  const trial = search.get("rooms");
-  const built = process.env.PEERS_ROOMS_ASSETS === "built"
-    || (import.meta.url.endsWith(".js") && process.env.PEERS_ROOMS_ASSETS !== "source");
-  const source = join(WEB_ROOT, "index.html");
-  if (!built || (trial !== null && trial !== "all" && trial !== "1") || !roomsFeatures().length) return source;
-  const preferRooms = trial === null && process.env.PEERS_ROOMS_DEFAULT === "1";
-  const page = join(ROOMS_ROOT, preferRooms ? "preferred.html" : trial === null ? "standard.html" : "index.html");
-  if (!existsSync(page) || !existsSync(join(ROOMS_ROOT, "client.js"))) return source;
-  if ((preferRooms || trial !== null) && !existsSync(join(ROOMS_ROOT, "style.css"))) return source;
-  return page;
+const BUILT_ROOT = join(PACKAGE_ROOT, "dist", "web");
+/** The installed package serves one bundled client. A source checkout keeps its modules (ADR 0043). */
+function appShell(): string {
+  const built = process.env.PEERS_WEB_ASSETS === "built"
+    || (import.meta.url.endsWith(".js") && process.env.PEERS_WEB_ASSETS !== "source");
+  const page = join(BUILT_ROOT, "index.html");
+  return built && ["index.html", "client.js", "style.css"].every((name) => existsSync(join(BUILT_ROOT, name)))
+    ? page : join(WEB_ROOT, "index.html");
 }
 /**
  * The pure modules the browser shares: the TypeScript source in a checkout,
@@ -58,6 +51,9 @@ function sharedModule(pathname: string): string | undefined {
   if (!m || !SHARED_MODULES.has(m[1]!)) return undefined;
   return [join(PACKAGE_ROOT, "src", "vault", `${m[1]}.ts`), join(PACKAGE_ROOT, "dist", "vault", `${m[1]}.js`)].find((f) => existsSync(f));
 }
+
+/** For tabs left open on the version before this one, which ask what is on. Drop this in the next release (ADR 0059). */
+const OPEN_TAB_FEATURES = ["decisions", "capture", "tasks", "reading", "team", "account", "shell", "search"];
 
 const SESSION_COOKIE = "peers_session";
 const SESSION_DAYS = 90;
@@ -441,11 +437,10 @@ export class VaultServer {
       const current = this.sessionAuth(ctx.req);
       if (!current || current.user.id !== ctx.user!.id) throw new HttpError(401, "pair this device first");
       const user = current.user;
-      const rooms = roomsFeatures();
       let home: Record<string, unknown> | undefined;
-      if (q("rooms") === "home" && rooms.includes("decisions")) {
+      if (q("home") === "1") {
         // A failed optional Home read must not prevent navigation to other routes.
-        try { home = app.today(user.id, { rooms: true, evidence: roomsEvidence() }); } catch { /* Normal /api/today reports the error. */ }
+        try { home = app.today(user.id); } catch { /* Normal /api/today reports the error. */ }
       }
       const { bots, ...today } = home ?? {};
       const coming = app.triggers.coming(50);
@@ -453,7 +448,6 @@ export class VaultServer {
         vault: { id: app.vaultId, name: app.settings.name, owner: app.settings.owner, tz: app.settings.tz,
           ...(user.role === "owner" ? { connections:true } : {}) },
         user,
-        rooms,
         users: app.listUsers(),
         layout: app.layout,
         settings: {
@@ -466,8 +460,8 @@ export class VaultServer {
         t3: { available: app.engine.kind === "t3" && !!app.settings.t3_origin },
         demo: app.demoMode(),
         bots: bots ?? app.readableBots(user).map((b) => app.botStatus(b, user.id, coming)),
-        ...(home ? { today } : q("rooms") === "pins" && rooms.includes("decisions")
-          ? { home_pins: app.homePins.list(user.id) } : {}),
+        ...(home ? { today } : { home_pins: app.homePins.list(user.id) }),
+        rooms: OPEN_TAB_FEATURES,
         epoch: app.bus.epoch, seq: app.bus.current,
         device: ctx.device,
       });
@@ -524,7 +518,6 @@ export class VaultServer {
       const body = await this.json(ctx.req);
       const current = this.sessionAuth(ctx.req);
       if (!current || current.user.id !== user.id) throw new HttpError(401, "pair this device first");
-      if (!roomsFeatures().includes("decisions")) throw new Forbidden("Refresh before pinning.");
       const home_pins = app.homePins.set(user.id, body);
       app.bus.publish("today.changed", {}, { userId: user.id });
       return this.send(res, 200, { home_pins });
@@ -624,7 +617,6 @@ export class VaultServer {
             if (!current || current.user.id !== user.id) throw new HttpError(401, "pair this device first");
             const thread = app.requireThread(b.thread_id, user.id);
             app.requireReadableBot(thread.bot_id, current.user);
-            if (b.rooms === true && !roomsFeatures().includes("decisions")) throw new Forbidden("Refresh before answering.");
           },
         } : {}),
         ...(context ? { context } : {}),
@@ -668,11 +660,7 @@ export class VaultServer {
       check();
       await app.conversations.decisions.reconcile(id, question);
       check();
-      // A rollback still permits checking the outcome of an earlier send.
-      if (!roomsFeatures().includes("decisions") && !app.conversations.decisions.claimed(id, question)) {
-        throw new Forbidden("Refresh before reviewing this question.");
-      }
-      return this.send(res, 200, app.conversations.decision(id, question, user.id, q("client_key"), roomsEvidence()));
+      return this.send(res, 200, app.conversations.decision(id, question, user.id, q("client_key")));
     }
     if (method === "GET" && (match = m(/^\/api\/threads\/([\w:.-]+)$/))) {
       const thread = app.requireThread(match[1]!, user.id);
@@ -680,7 +668,7 @@ export class VaultServer {
       const live = app.liveWorkFor(thread.id, user);
       // A deep link can reach chat without opening Home. Include the same public
       // explanation here, but never excerpts or file references in the summary.
-      const ask = thread.ask && q("rooms") === "1" && roomsEvidence()
+      const ask = thread.ask
         ? { ...thread.ask, ...app.conversations.questionSummary(thread.id, thread.ask.message_id) } : undefined;
       return this.send(res, 200, {
         thread: ask ? { ...thread, ask } : thread,
@@ -846,9 +834,7 @@ export class VaultServer {
     }
 
     if (method === "GET" && p === "/api/today") {
-      return this.send(res, 200, app.today(user.id, {
-        rooms: q("rooms") === "1" && roomsFeatures().includes("decisions"), visit: q("visit") === "1", evidence: roomsEvidence(),
-      }));
+      return this.send(res, 200, app.today(user.id, { visit: q("visit") === "1" }));
     }
     if (method === "POST" && p === "/api/brief/write") {
       this.requireOwner(ctx);
@@ -856,9 +842,7 @@ export class VaultServer {
       return this.send(res, 200, { status });
     }
     if (p === "/api/capture" || p.startsWith("/api/capture/")) {
-      // Status remains readable after rollback. Never retry or undo from a stale client.
       if (method === "GET" && p === "/api/capture/status") return this.send(res, 200, app.captures.status(q("id"), user));
-      if (!roomsFeatures().includes("capture")) throw new Forbidden("Direct capture is unavailable on this vault.");
       if (method === "GET" && p === "/api/capture/targets") return this.send(res, 200, app.captures.targets());
       if (method === "POST") {
         const body = await this.json(ctx.req);
@@ -889,8 +873,8 @@ export class VaultServer {
       const action = b.action === "dates" ? "dates" : parseTaskAction(b.action);
       const current = this.sessionAuth(ctx.req);
       if (!current || current.user.id !== user.id) throw new HttpError(401, "pair this device first");
-      if (action === "dates" && (b.rooms !== true || !b.dates
-        || Object.keys(b).some(k => !["action", "path", "line", "title", "rooms", "expect_hashes", "dates"].includes(k)))) {
+      if (action === "dates" && (!b.dates
+        || Object.keys(b).some(k => !["action", "path", "line", "title", "expect_hashes", "dates"].includes(k)))) {
         throw new BadRequest("Review the dates on one task.");
       }
       const versions = taskVersions(b, action);
@@ -1481,14 +1465,13 @@ export class VaultServer {
     if (pathname === "/" && pair) {
       const redeemed = this.redeem(pair, deviceName(String(req.headers["user-agent"] ?? "")));
       if (redeemed) this.setSession(ctx, redeemed.token);
-      const rooms = url.searchParams.get("rooms");
-      res.writeHead(303, { Location: rooms && ["all", "off", "1"].includes(rooms) ? "/?rooms=" + rooms : "/" });
+      res.writeHead(303, { Location: "/" });
       return void res.end();
     }
     let file: string | undefined;
-    if (pathname === "/" || pathname === "/index.html") file = roomsShell(url.searchParams);
-    else if (/^\/web\/rooms\/(client\.js|style\.css|crew\/[a-z-]+\.webp)$/.test(pathname)) {
-      file = within(ROOMS_ROOT, pathname.slice("/web/rooms/".length));
+    if (pathname === "/" || pathname === "/index.html") file = appShell();
+    else if (/^\/web\/(client\.js|style\.css|crew\/[a-z-]+\.webp)$/.test(pathname)) {
+      file = within(BUILT_ROOT, pathname.slice("/web/".length));
     }
     else if (pathname === "/sw.js") file = join(WEB_ROOT, "sw.js");
     else if (pathname === "/manifest.webmanifest") file = join(WEB_ROOT, "manifest.webmanifest");
@@ -1500,7 +1483,7 @@ export class VaultServer {
     }
     if (!file || !existsSync(file) || !statSync(file).isFile()) {
       // Unknown app routes load the shell; the client router takes it from there.
-      if (!extname(pathname)) file = roomsShell(url.searchParams);
+      if (!extname(pathname)) file = appShell();
       else return this.send(res, 404, { error: "not found" });
     }
     const ext = extname(file);
@@ -1515,7 +1498,7 @@ export class VaultServer {
       raw.gzip = { body, etag: '"' + sha(body).slice(0, 16) + '"' };
     }
     const entry = encoded ? raw.gzip! : raw;
-    const versionedArt = pathname.startsWith("/web/rooms/crew/") && ext === ".webp"
+    const versionedArt = pathname.startsWith("/web/crew/") && ext === ".webp"
       && url.searchParams.get("v") === entry.etag.slice(1, -1);
     const headers: Record<string, string> = {
       "Content-Type": type,
@@ -1613,11 +1596,10 @@ export function mintPairingCode(db: import("node:sqlite").DatabaseSync, now: Dat
   return code;
 }
 
-/** Optional legacy-compatible version guard (contract 19). */
-function taskVersions(body: { rooms?: unknown; expect_hashes?: unknown }, action: TaskActionKind | "dates") {
-  if (body.rooms === true && !roomsFeatures().includes("tasks")) throw new Forbidden("Refresh before changing tasks.");
+/** The page versions the owner reviewed. Deleting and changing dates always need them (contract 19). */
+function taskVersions(body: { expect_hashes?: unknown }, action: TaskActionKind | "dates") {
   const raw = body.expect_hashes;
-  if (raw === undefined && action !== "dates" && (body.rooms !== true || action !== "delete")) return {};
+  if (raw === undefined && action !== "dates" && action !== "delete") return {};
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Object.keys(raw).length || Object.keys(raw).length > 200
     || Object.entries(raw).some(([path, hash]) => !path || typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash))) {
     throw new BadRequest(action === "delete"

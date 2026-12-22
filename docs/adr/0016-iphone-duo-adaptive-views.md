@@ -46,7 +46,7 @@ Apple's **iPhone Duo** foldable hardware and **Safari 27.1** introduce distinct 
 3. **Provide instant posture switching and verification.**
    - Expose `"iPhone Duo view"` controls in Settings → Appearance, the Command Palette (`⌘K`), Vault menu reset, `?duo=<mode>`, and `?duoRail=<side>`.
    - Sync `<meta name="theme-color">` and `web/manifest.webmanifest` `theme_color` to `--bg` (`#EEF2F7` / `#0E1626`) so Safari's side strip blends seamlessly.
-   - Reuse and maintain `web/sw.js` precache (`peers-shell-v6`), unit tests in `tests/duo.test.ts`, and cross-mode Playwright checks in `scripts/duo-check.mjs`.
+   - Reuse and maintain `web/sw.js` precache (`peers-shell-v6`), unit tests in `tests/duo.test.ts`, and cross-mode browser checks (now `scripts/checks/layout.mjs`).
 
 ## Consequences
 - iPhone Duo users get tailored ergonomics across every physical configuration (closed, open, book, L-mode) whether Safari foldable feature flags are enabled or disabled.

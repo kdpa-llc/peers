@@ -19,18 +19,18 @@ npm run dev -- /tmp/vault --demo --scripted     # the server in this process, sc
 npm run peers -- up /tmp/vault --demo           # the real thing, in a container (Apple container, Podman or Docker)
 ```
 
-The browser journey (`npm run test:e2e`) drives the app in desktop Chromium and phone WebKit.
-Playwright is not a dependency of this repository: install `playwright-core` anywhere and set
-`PEERS_PLAYWRIGHT` to that folder.
+`npm run test:browser` builds the packaged client and drives it in Chromium and WebKit, on a
+phone, a tablet, a desktop and the positions of a foldable phone. Playwright is not a dependency
+of this repository: install `playwright-core` and its two browsers anywhere and set
+`PEERS_PLAYWRIGHT` to that folder. Each suite in `scripts/checks/` starts its own server on a
+temporary copy of the example vault. For a focused run, name the suites and the engine:
 
-Run `npm run test:rooms` for the optional Rooms design. It builds the packaged
-client and tests the original and new designs in Chromium and WebKit with disposable
-vaults. The `start` suite covers `PEERS_ROOMS_DEFAULT=1`, including a broken module
-and a fallback with storage blocked. The `scale` suite checks the file limit on
-a generated vault with more than 5,000 pages. Use
-`npm run test:rooms -- --only start,decisions,write --browser webkit` for a
-focused run. See the [verification guide](docs/design/redesign/rooms/IMPLEMENTATION.md)
-for the additional prior-client check, screenshots and separate timing run.
+```bash
+npm run test:browser -- --only start,decisions,write --browser webkit
+```
+
+A new file in `scripts/checks/` runs with the others. The [Rooms guide](docs/design/redesign/rooms/IMPLEMENTATION.md)
+says what each suite covers and how the screens are built.
 
 The test suite needs no account, no network and no wall-clock time. Agents in tests are the
 demo engine (`DemoEngine` in `src/vault/engine.ts`); the T3 client is checked against shapes

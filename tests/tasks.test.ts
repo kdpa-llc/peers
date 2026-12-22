@@ -1,4 +1,4 @@
-/** Open tasks index, ordering, caching, next_actions, and GET /api/tasks (T5.1). */
+/** Open tasks index, ordering, caching, next_actions, and GET /api/tasks. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { request } from "node:http";
@@ -482,11 +482,14 @@ test("tasks: POST /api/tasks/action and /api/tasks/batch update pages, support u
     assert.equal(undo.status, 200);
     assert.equal(fx.app.tasks().tasks.find((t) => t.title === "First item")?.date, "2026-12-06");
 
-    // Delete with >2 body lines returns 409 needs_confirm.
+    // Delete needs the reviewed page version, and more than two body lines need a confirmation.
+    const remove = { path: "Projects/Alpha/Work.org", line: 5, title: "Third item", action: "delete" };
+    const unseen = await call(port, "/api/tasks/action", { method: "POST", headers: jsonHeaders, body: JSON.stringify(remove) });
+    assert.equal(unseen.status, 400);
     const needConf = await call(port, "/api/tasks/action", {
       method: "POST",
       headers: jsonHeaders,
-      body: JSON.stringify({ path: "Projects/Alpha/Work.org", line: 5, title: "Third item", action: "delete" }),
+      body: JSON.stringify({ ...remove, expect_hashes: { [remove.path]: (JSON.parse(undo.body) as { hash: string }).hash } }),
     });
     assert.equal(needConf.status, 409);
     assert.equal(JSON.parse(needConf.body).needs_confirm, true);

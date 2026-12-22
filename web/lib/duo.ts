@@ -88,7 +88,7 @@ const VALID_MODES = new Set<DuoMode>([
   "folded-l",
 ]);
 
-export function isDuoMode(value: string | null | undefined): value is DuoMode {
+function isDuoMode(value: string | null | undefined): value is DuoMode {
   return typeof value === "string" && VALID_MODES.has(value as DuoMode);
 }
 
@@ -118,7 +118,7 @@ export function parseDuoRailParam(search: string): CoverRailSide | null {
   }
 }
 
-export function duoModeLabel(mode: DuoMode): string {
+function duoModeLabel(mode: DuoMode): string {
   if (mode === "none") return "Standard";
   return DUO_MODES.find((m) => m.id === mode)?.label ?? mode;
 }
@@ -206,7 +206,7 @@ function resolveCoverRail(
   return { coverRail, coverRailWidth, coverRailTopClear, coverRailBottomClear };
 }
 
-export function geometryForMode(
+function geometryForMode(
   mode: DuoMode,
   source: DuoGeometry["source"],
   env: Pick<DuoEnv, "width" | "height" | "segments" | "safeArea" | "standalone" | "urlRailOverride" | "screenWidth" | "screenHeight" | "orientationAngle">,

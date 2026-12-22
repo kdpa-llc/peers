@@ -1,6 +1,6 @@
 # Peers: product and UX design
 
-Status: current as of the Soft crew redesign, November 2026.
+Status: current as of December 2026.
 
 ## 1. The idea in one paragraph
 
@@ -53,7 +53,7 @@ phone, and installs as a desktop app.
 | Sources | Permanent incoming material (captures, transcripts, exports, mail) matched by `sources` in the layout. Agents cite them and never rewrite them. |
 | Trail | The chain from a card on a space down to the note sections it was built from and the sources those notes cite. |
 
-## 4. One Canvas
+## 4. The layout
 
 The canvas holds Home, Tasks, Settings, or the current agent's Space, Notes, or Sources.
 A single sidebar runs along its left edge. Chat opens to the right as the agent's companion.
@@ -63,8 +63,8 @@ The open panes share a 12 px gutter. Notes keep a reading measure of up to 720 p
 
 At 820 px and wider, the 64 px rail holds the vault menu, Home, Tasks, Search, Team, agent
 faces and Settings. The rail fits as many faces as it can and shows a count for the rest.
-Team expands that same rail to reveal the vault name, the Agents and Files switch, and a
-scrolling list. Agents groups agents by the vault's layout. Files offers the vault tree,
+Team expands that same rail to reveal the vault name, the Team and Files switch, and a
+scrolling list. Team groups agents by the vault's layout and gives each one status line. Files offers the vault tree,
 Inbox and Recently deleted where available. Each list remembers its own scroll position.
 
 An expanded sidebar can be pinned as a 240–360 px column. It starts pinned at 1440 px and
@@ -368,28 +368,48 @@ confirm it. Agents run on your own plans; Peers does not meter cost.
 
 ## 7. Home
 
-Home (`#/today`) shows **Needs you** and **Changed since you looked** in two columns on
-wide screens. The head shows the date, headline and command field. On an **All quiet** day,
-the team comes into view sooner. Cards for open tasks and upcoming triggers appear when they
-have something to show. Working agents show their current steps in **Your team**.
+Home (`#/today`) puts decisions first. Its title counts them. The first question fills a card
+with the exact answers the agent offered, the passage it cites and the name of who receives the
+reply. Further decisions follow under it. **Waiting** lists approvals that open in T3 and
+**Updates** lists replies and work in progress. **Agenda** shows the next seven days, with past
+deadlines, past schedules and undated next actions one tap away. **Spaces** and **Dashboards**
+open what the agents have built, and **Recent changes** lists what you have not read. A reader
+can pin up to eight notes, spaces or dashboards. On a quiet day the first card returns to a
+recent page or opens search.
+
+An answer, a finished run and an edited note are different events. Home says "Answer sent" when
+the message arrived and shows a change only when a later version of the file exists.
 
 The optional morning brief runs at the owner's chosen time. Its first lines appear on Home
 with a link to the conversation. Owners can also receive the first line as a notification.
 
-Home offers the buttons for a request in place. When two or more things need you, open
-**Go through them** to visit `#/needs`. It shows one request or changed item at a time, with
-the agent's original message, the relevant actions, Previous and Next, and a summary of what
-you handled.
+When two or more things need you, open **Review all** to visit `#/needs`. It shows one request or
+changed item at a time, with the agent's original message, the relevant actions, Previous and
+Next, and a summary of what you handled.
 
-## 8. Command bar
+## 7a. Tasks
 
-Open with ⌘K or Search. The three modes are **Search**, **Ask Vault** and **Capture a note**.
-Search shows recent pages and agents before you type. After you type, it searches page names,
-matching lines, agents and commands. Use the arrow keys to choose a result and Enter to open
-it. Tab cycles the three modes where the vault has an agent.
+Tasks lists open checkboxes and Org headings by date in the vault's time zone. Filter by date,
+agent, type or status. Late tasks lead with how late they are. Open a row to read it in context,
+complete it, change its status or plan its dates. Select several to act on them together. A
+change applies only to the version you reviewed, and each page reports its own result.
 
-Ask Vault opens the conversation. Capture sends a note to Vault and keeps your place. If
-sending fails, the text comes back. If you've typed something else in the meantime, **Put it
+## 7b. New
+
+**New** has three outcomes, and each names what it does. **Note** saves one file or appends to a
+page you choose. **Tasks** turns each line into a task on the page shown. **Ask** sends a message
+to the agent you name. The sheet previews what it will write. A lost connection is checked by the
+id of the attempt, so nothing is written twice.
+
+## 8. Search and commands
+
+Open with ⌘K or Search. Recent pages and agents show before you type. After you type, it searches
+page names, matching lines, tasks, agents and commands, and **All**, **Notes**, **Files**,
+**Tasks** and **Team** narrow the list. Use the arrow keys to choose a result and Enter to open
+it. Back returns to the same list. On a computer, Tab switches between searching, asking the
+vault's agent and writing a note.
+
+If sending fails, the text comes back. If you've typed something else in the meantime, **Put it
 back** adds the failed text below it.
 
 ## 9. Keyboard
@@ -406,85 +426,13 @@ back** adds the failed text below it.
 
 ## 10. Look
 
-Peers uses the **Soft crew** look. Complete measurements and component recipes live in
-[LOOK.md](redesign/LOOK.md).
+[LOOK.md](redesign/LOOK.md) holds the colours, type, sizes and components, and
+`web/styles/tokens.css` is where they are set. Day, Night and System (default) share one
+structure, so only tokens change between themes. System fonts only, so nothing downloads.
+WCAG 2 contrast (at least 4.5:1 for text and 3:1 for dots, icons and field borders in both
+themes) is enforced by [`tests/contrast.test.ts`](../../tests/contrast.test.ts).
 
-### 10.1 Themes and tokens
-Day, Night and System (default). Both themes share structure; only tokens in
-`web/styles/tokens.css` change.
-
-| Token | Day | Night | Use |
-| --- | --- | --- | --- |
-| `--bg` | `#EEF2F7` | `#0E1626` | Window and phone ground |
-| `--panel` | `#FFFFFF` | `#1A2540` | Sidebar, chat pane, tab bar, sheets |
-| `--surface` | `#FFFFFF` | `#1A2540` | Cards, inputs, popovers, menus |
-| `--surface-2` | `#E6ECF4` | `#24304E` | Quiet fills: segmented track, chips, counts |
-| `--hover` | `rgba(20, 33, 61, 0.05)` | `rgba(244, 246, 251, 0.06)` | Row hover |
-| `--active` | `#E4EDFC` | `#2A3A63` | Selected row, active tab pill |
-| `--text` | `#14213D` | `#F4F6FB` | Main text |
-| `--text-2` | `#33415C` | `#D5DBE8` | Running text in cards and chat |
-| `--muted` | `#5C6B84` | `#AEB9D0` | Secondary text (lowest text level) |
-| `--faint` | `#748199` | `#7A88A6` | Icons, rings and non-text marks |
-| `--line` | `#E3E8F0` | `#263353` | Hairlines |
-| `--line-strong` | `#CFD7E3` | `#34426A` | Card borders inside panels |
-| `--field-line` | `#748199` | `#7A88A6` | Input and checkbox borders |
-| `--accent` | `#14213D` | `#FFFFFF` | Primary buttons, selected segment, owner bubbles |
-| `--accent-contrast` | `#FFFFFF` | `#14213D` | Text on `--accent` |
-| `--accent-text` | `#14213D` | `#F4F6FB` | Links and quiet buttons |
-| `--accent-soft` | `#E4EDFC` | `#2A3A63` | Soft navy fill |
-| `--attention` | `#A34A06` | `#FFB36B` | Needs-you text |
-| `--attention-dot` | `#DC6400` | `#FFB36B` | Needs-you dot |
-| `--attention-soft` | `#FDEBD8` | `rgba(255, 179, 107, 0.16)` | Needs-you soft fill |
-| `--working` | `#0E7350` | `#4ADE9A` | Working text |
-| `--working-dot` | `#168E5C` | `#4ADE9A` | Working dot and done ticks |
-| `--info` | `#1F5FD1` | `#7FB0FF` | Replied text |
-| `--info-dot` | `#2F7DF6` | `#7FB0FF` | Replied dot and focus outline |
-| `--danger` | `#B32A18` | `#FF8A7A` | Failed runs, overdue dates, destructive buttons |
-| `--danger-soft` | `#FBE4E0` | `rgba(255, 138, 122, 0.16)` | Danger soft fill |
-| `--success` | `#0E7350` | `#4ADE9A` | Applied notes |
-| `--changed` | `rgba(20, 33, 61, 0.05)` | `rgba(244, 246, 251, 0.06)` | Changed block wash |
-| `--ink` | `#1F5FD1` | `#7FB0FF` | Pen marks on pages |
-| `--highlight` | `rgba(247, 195, 37, 0.38)` | `rgba(247, 195, 37, 0.30)` | Highlighted text |
-| `--code-bg` | `#E6ECF4` | `#24304E` | Code blocks |
-| `--scrim` | `rgba(14, 22, 38, 0.28)` | `rgba(0, 0, 0, 0.5)` | Behind sheets and dialogs |
-| `--toast-bg` | `#14213D` | `#F4F6FB` | Toasts |
-| `--toast-fg` | `#FFFFFF` | `#14213D` | Text on toasts |
-
-Twelve crew colours, unchanged between Day and Night, used only for agent characters:
-
-| Name | Token | Value | | Name | Token | Value |
-| --- | --- | --- | --- | --- | --- | --- |
-| teal | `--hue-teal` | `#12B5A6` | | slate | `--hue-slate` | `#7C8DB0` |
-| indigo | `--hue-indigo` | `#3D5AF1` | | orange | `--hue-orange` | `#FF8A1F` |
-| amber | `--hue-amber` | `#F5A524` | | red | `--hue-red` | `#F2553A` |
-| rose | `--hue-rose` | `#FF6FA3` | | sky | `--hue-sky` | `#3FA9F5` |
-| green | `--hue-green` | `#58B947` | | brown | `--hue-brown` | `#9C6B4F` |
-| violet | `--hue-violet` | `#8B6CF0` | | yellow | `--hue-yellow` | `#F7C325` |
-
-WCAG 2 contrast (at least 4.5:1 for text pairs and 3:1 for dots, icons and field borders in
-both Day and Night) is enforced by [`tests/contrast.test.ts`](../../tests/contrast.test.ts).
-
-### 10.2 Type
-System fonts only, so nothing downloads and there is no serif:
-
-- `--font-display`: `ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif` (Home headline, screen titles, agent names, buttons, tabs)
-- `--font-ui`: `-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif` (UI copy)
-- `--font-read`: same as `--font-ui` (page text)
-- `--font-mono`: `ui-monospace, "SF Mono", Menlo, Consolas, monospace` (code and file paths)
-
-Nine-step scale (desktop / phone): `--fs-tab` 11 / 12 px, `--fs-caption` 12 / 13 px, `--fs-ui`
-14 / 15 px, `--fs-body` 15 / 16 px, `--fs-lead` 17 / 17 px, `--fs-read` 17 / 17 px, `--fs-h2`
-22 / 20 px, `--fs-h1` 30 / 26 px, `--fs-display` 48 / 34 px.
-
-### 10.3 Shape and depth
-Five radii: `--r-tiny` 8 px (tags, keyboard hints), `--r-control` 12 px (inputs, list rows, icon
-buttons, nested cards), `--r-card` 24 px (cards, sidebar, chat pane, popovers), `--r-sheet`
-28 px (bottom sheets, dialogs, palette), `--r-pill` 999 px (buttons, chips, counts, segmented
-controls). Space scale `--sp-1` to `--sp-8`: 4, 8, 12, 16, 20, 24, 32, 48 px. Cards on the
-ground use `--shadow-card`; overlays use `--shadow-pop`; cards inside panels use a
-`--line-strong` border instead of a shadow.
-
-### 10.4 The crew
+### 10.1 The crew
 Every agent is drawn as a soft toy character by `crew()` in `web/ui/crew.ts` ([LOOK.md](redesign/LOOK.md)
 section 2). Its shape says its group (cube, ball, arch in group order, repeating from the
 fourth group; pebble for the vault agent and ungrouped agents). Its colour is its own (one of
@@ -492,7 +440,7 @@ the twelve crew colours, editable in Setup). Its pose says its state (`needs`, `
 `replied`, `quiet`). Meaning never depends on shape or colour alone: groups are written as
 headings and chips, and states are written in words.
 
-### 10.5 Motion
+### 10.2 Motion
 Following [MOTION.md](MOTION.md): nothing pops; fades take at least 150 ms on `--ease`; popovers
 and menus scale from 0.98 and fade in; tab, sidebar and trail switches are instant; picking a
 card to comment on fades its outline in over 150 ms; the phone tab indicator fades in over
@@ -502,9 +450,9 @@ navigation on iPhone.
 
 ## 11. Phone and iPhone Duo
 
-Below 820 px, the phone tab bar has **Home**, **Team**, **New**, **Files** and **Search**.
-New opens a sheet to save a note or ask an agent. Search opens full-screen and returns to
-your tab on close. Opening a page or Settings uses the whole canvas with a slim header.
+Below 820 px, the tab bar has **Home**, **Team**, **Tasks** and **Files**, with **New** as a
+separate button beside it. Search stays at the top of every tab, opens full-screen and returns
+to your tab on close. Opening a page or Settings uses the whole canvas with a slim header.
 
 The floating page dock opens chat as a sheet on a page and offers Comment. The sheet keeps
 its composer above the keyboard, and its slim header holds the conversation picker and More.
@@ -529,7 +477,7 @@ wrapper (Tauri) is a later option if we need a menu bar item or global shortcuts
 ## 13. Accessibility
 
 Every icon-only button and tool has an `aria-label`. Phone tap targets are at least 44 by
-44 px, checked in the browser journey and by `scripts/tap-targets.mjs`. All flows work by
+44 px, checked by the browser suites in `scripts/checks/`. All flows work by
 keyboard, including marking: in Read mode, select text with the keyboard and press ⌘Enter to
 open the note popover. Focus rings are 2 px outlines (`--info-dot`), and focus returns to the
 opener when a menu, popover or palette closes. Status is never colour alone: dots carry labels

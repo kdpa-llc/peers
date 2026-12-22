@@ -63,7 +63,7 @@ test("#26 only validated calendar dates, a known view and opaque project ID surv
   assert.deepEqual(parseTasksRouteHash("#/tasks?agenda=__proto__"), { view: "tasks" });
 });
 
-test("#26 the real Home preview uses the same bounded open rows and revisions as Tasks, with no legacy change", async () => {
+test("#26 the real Home preview uses the same bounded open rows and revisions as Tasks", async () => {
   const fx = await makeVault({ start: "2026-12-11T18:15:00Z", files: {
     "Projects/One/A.org": [
       ...Array.from({ length: 12 }, (_, i) => "* TODO Earlier " + i + "\nDEADLINE: <2026-11-01 Sun>"),
@@ -75,21 +75,18 @@ test("#26 the real Home preview uses the same bounded open rows and revisions as
   } });
   try {
     const { app } = fx;
-    const legacy = app.today();
-    const rooms = app.today(undefined, { rooms: true });
-    const agenda = rooms.agenda as HomeAgenda<{ title: string; source_hash?: string }>;
-    assert.equal(legacy.agenda, undefined);
-    assert.deepEqual(rooms.next_actions, legacy.next_actions);
+    const home = app.today();
+    const agenda = home.agenda as HomeAgenda<{ title: string; source_hash?: string }>;
     assert.equal(agenda.today, today);
     assert.equal(agenda.listed, 500);
-    assert.equal(rooms.tasks_open, 524);
+    assert.equal(home.tasks_open, 524);
     assert.deepEqual(agenda, homeAgenda(app.tasks().tasks, today));
     assert.deepEqual(agenda.preview.map(t => t.title), ["Current", "Soon"]);
     assert.match(agenda.preview[0]!.source_hash!, /^[a-f0-9]{64}$/);
     assert.equal(agenda.deadlines, 12);
     assert.equal(agenda.scheduled, 0);
     fx.clock.advance(86_400_000);
-    const next = app.today(undefined, { rooms: true }).agenda as typeof agenda;
+    const next = app.today().agenda as typeof agenda;
     assert.equal(next.today, "2026-12-12");
     assert.equal(next.scheduled, 1);
     assert.equal(next.week, 1);

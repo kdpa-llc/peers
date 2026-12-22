@@ -1,10 +1,15 @@
 # The layout contract: rail, canvas, panes
 
-This file is the contract of the new layout. A brief cites it by section (C2.3 is section 2.3).
-Where a mockup and this file differ, this file wins. Where this file is silent, today's
-behaviour stays.
+These are the detailed layout rules, written in batches in November and December 2026. Code
+comments and tests cite them by section (C2.3 and LAYOUT §2.3 are both section 2.3).
 
-The look does not change: `../LOOK.md` holds colours, type, radii, buttons and the crew.
+[Rooms](../rooms/IMPLEMENTATION.md) replaced some of them. Read the [guide](../rooms/IMPLEMENTATION.md)
+and the [specification](../rooms/SPEC.md) for Home (8, 12.1 to 12.6, 14.2), the Team tab (14.3), the
+new sheet (14.4), search (10, 12.7, 14.5) and the phone's tab bar (14.1). What still applies: the parts of
+the window (2 to 6), an agent's pages (9, 13, 15), the iPhone Duo (11), comments (16), the sidebar
+(17), the morning brief (18), requests (19), live steps (20) and the tablet drawer (21).
+
+[LOOK.md](../LOOK.md) holds colours, type, radii, buttons and the crew.
 
 ## 1. Scope
 
@@ -144,28 +149,6 @@ dock shows. `bot-collapsed` stays for the Duo styles.
 
 Keys do nothing while the owner types in a field, except ⌘K, ⌘B, ⌘J and their older forms
 ⌘\\ and ⌘⇧\\.
-
-## 7. What each batch adds to this contract
-
-The lead extends this file before each batch starts.
-
-| Batch | Adds |
-| --- | --- |
-| L1 | Sections 1 to 6 |
-| L2 | Section 8, Home |
-| L3 | Section 10, the command bar |
-| L4 | Section 9, an agent's pages: the one-row header, the notes margin, room for the dock in a space |
-| L5a | Section 14, the phone, part one: the tab bar with the centre button, Home, the Team tab, the new sheet, search |
-| L5b | Section 15, the phone, part two: an agent's page and the chat sheet. Drafted on 2 Dec 2026, checked against the merged code of L4 and L7c before the batch starts |
-| L6 | Section 21: the companion as a drawer below 1181 px, overlay inertness, night/day contrast audit, command-bar/key polish, refreshed screenshots and design docs |
-| L7a | Section 11, the iPhone Duo, part one: the rails, the cover's column, the deck |
-| L7b | Section 12, the iPhone Duo, part two: Home and the command bar in each position |
-| L7c | Section 13, the iPhone Duo, part three: an agent's pages in each position |
-| C1, C2 | Section 16, one way to comment |
-| L8 | Section 17, one sidebar: the rail expands into the team panel, and Home scrolls to the window's edge |
-| M1 | Section 18, the morning brief |
-| T1a, T1b | Section 19, going through what needs you: one thing at a time with what is behind it, and a question answered from an agent's face |
-| R2 | Section 20, what a working agent does right now |
 
 ## 8. Home
 
@@ -1030,7 +1013,7 @@ positions, and the phone and the upright cover without a column are kept out of 
 `usesUnifiedPageHeader`, which sends them to an older header. After this section the phone
 is one more position of `pageHeaderFor`, the upright cover without a column is unified too,
 and the older header is gone with every branch that asked for it (the second half of
-`header()` in `web/ui/page.ts`, the "legacy" kind in `web/ui/spacehead.ts`, and the same
+`header()` in `web/ui/page.ts`, the older space head in `web/ui/spacehead.ts`, and the same
 question in the notes screen and the menus). The spec gets what the phone's form needs and
 no position had before: the name over a sub-line in place of the path and the name in one
 line, and the state of a space drawn as that sub-line.
@@ -1719,7 +1702,7 @@ is laid over a neighbour to get there.
   needs the owner, the list by group. So the faces do not travel: the rail's faces go and
   the list comes in one step, with a fade of 160 ms where motion is allowed.
 - No width is animated. The look's motion rules allow no transition on a layout property
-  and no fade under 150 ms (`scripts/motion-check.mjs`), and this section follows them: an
+  and no fade under 150 ms (`scripts/checks/motion.mjs`), and this section follows them: an
   earlier draft of it asked for a width that changes in 160 ms and a fade of 120 ms, and
   that was wrong. The sidebar takes its wide width in one frame. What the eye follows is
   the wide part being uncovered from the rail's edge to the right, in 160 ms with `--ease`,
@@ -2196,7 +2179,7 @@ Specified on 6 Dec 2026 for the final batch of this plan. Applies to ordinary mo
 In ordinary mode (`820 px <= width <= 1180 px`, `html[data-duo-mode="none"]`):
 
 - **Form:** A pure helper (`companionFormFor` in `web/lib/agents.ts`) chooses `"column"` at
-  `1181 px` and wider, `"drawer"` for `820–1180 px` in ordinary mode, and `"legacy"` outside
+  `1181 px` and wider, `"drawer"` for `820–1180 px` in ordinary mode, and `"compact"` outside
   ordinary mode. Root gets class `companion-drawer` when ordinary mode is in `"drawer"` form.
 - **Geometry:** While `companion-open` and `companion-drawer` are both active, `.bot-pane` stands
   as a right-side overlay drawer (`position: fixed`, inset `var(--gutter) var(--gutter) var(--gutter) auto`,
@@ -2256,4 +2239,4 @@ Whenever an overlay with a scrim covers the canvas — `panel-peek` (in ordinary
   surface meets WCAG AA (`4.5:1` normal text, `3:1` large text and control borders) in both Day
   and Night themes while preserving the look of `LOOK.md`.
 - **Documents & screenshots:** `docs/design/PRODUCT.md`, `docs/design/TECHNICAL.md`, `CHANGELOG.md`,
-  and `docs/design/screenshots/` match the completed One Canvas app.
+  and `docs/design/screenshots/` match the app.

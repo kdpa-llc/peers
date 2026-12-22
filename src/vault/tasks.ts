@@ -1,5 +1,5 @@
 /**
- * Open tasks across the vault's Markdown and Org pages (SPEC S4.5, S4.1).
+ * Open tasks across the vault's Markdown and Org pages.
  *
  * Parses each eligible page with `parsePage` + `pageTasks`, caches open tasks per path by
  * `(mtime, size)`, drops removed or skipped entries, and returns tasks ordered by date,

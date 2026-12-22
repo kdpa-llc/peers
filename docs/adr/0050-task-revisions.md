@@ -10,7 +10,7 @@ list](../specs/task-list.schema.json) supplies a source version and warns
 about repeated titles across all tasks on that page, including closed
 ones. These fields are derived together before limiting the results.
 
-Send the source version on Rooms changes. Validate the file once before
+Send the source version with every change. Validate the file once before
 processing each batch from bottom to top. A changed file needs review.
 Other files in that batch can still succeed. For older clients without
 a version, allow line movement only when the title is unique even among

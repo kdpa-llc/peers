@@ -3,7 +3,7 @@
  * (LAYOUT.md C10, C12.7) and the phone's full-screen Search form (LAYOUT.md C14.5).
  * Shares the Vault sending path with the phone's New sheet.
  */
-import { groupAgents, stripPageExt } from "../lib/agents.ts";
+import { groupAgents } from "../lib/agents.ts";
 import {
   CAPTURE_STARTERS, COMMAND_BAR_MODES, modeKeyHints, modePlaceholder, nextCommandMode, resolveSearchActiveIndex,
   TextSearchController, type CommandBarMode,
@@ -11,24 +11,22 @@ import {
 import { h, replace } from "../lib/dom.ts";
 import { DUO_MODES } from "../lib/duo.ts";
 import { icon } from "../lib/icons.ts";
-import { fileIcon } from "./rooms-file-icon.ts";
+import { fileIcon } from "./file-icon.ts";
 import { api } from "../lib/api.ts";
-import { roomsEnabled } from "../lib/rooms.ts";
-import { currentSpacesInventory, openRoomsSpaces } from "./rooms-spaces.ts";
+import { currentSpacesInventory, openSpaces } from "./spaces.ts";
 import {
   anchorShift, BEST_MATCH_TIER, WEAK_TIER, bodyOnly, checkPath, disambiguators, exactCommand, folderOf, isNoteKind,
   plainExcerpt, rankFiles, rankTasks, relocateTask, startTrail, taskId, taskScope, titleOf,
-} from "../lib/rooms-search.ts";
+} from "../lib/search.ts";
 import { allFiles, go, isDuoNewHome, isMobile, isOrdinaryMode, loadTasks, recentPages, selectBot, sendNewMessage, setDuoPreference, setTheme, showChat, store } from "../state.ts";
 import type { BotStatus, SearchResult, TaskView, TreeNode } from "../types.ts";
 import { crew } from "./crew.ts";
 import { newFolder } from "./menus.ts";
 import { closeNewSheet, openNewSheet } from "./newsheet.ts";
-import { scrollToLine } from "./page.ts";
 import {
-  elsewhereMeta, folderMeta, installSearchTrail, markBackToResults, noRecents, noResults, openResult, resolveResultPath, roomsSearch,
-  ROOMS_GROUP_LABEL, rowText, scopeLine, searchingLine, taskMeta, type RowStatus,
-} from "./rooms-search.ts";
+  elsewhereMeta, folderMeta, installSearchTrail, markBackToResults, noRecents, noResults, openResult,
+  resolveResultPath, GROUP_LABEL, rowText, scopeLine, searchingLine, taskMeta, type RowStatus,
+} from "./search.ts";
 import { dispatchVaultSend } from "./today.ts";
 import { sectionFolders } from "./tree.ts";
 
@@ -41,24 +39,24 @@ type Item = {
   restoreFocus?: boolean;
   keepOpen?: boolean;
   run: () => void;
-  /** Rooms search: the file this row opens, its matching line, and its title for the trail. */
+  /** Search: the file this row opens, its matching line, and its title for the trail. */
   path?: string;
   line?: number;
   title?: string;
-  /** Rooms search: the path was checked after the search and opens as shown. */
+  /** Search: the path was checked after the search and opens as shown. */
   checked?: boolean;
   best?: boolean;
-  /** Rooms search: a task hit's identity (file, line, text), so two tasks in one file stay two. */
+  /** Search: a task hit's identity (file, line, text), so two tasks in one file stay two. */
   taskId?: string;
   taskVersion?: Pick<TaskView, "source_hash" | "duplicate_title">;
 };
 
-type RoomsFilter = "all" | "notes" | "files" | "tasks" | "team";
-const ROOMS_FILTERS: readonly { id: RoomsFilter; label: string }[] = [
+type SearchFilter = "all" | "notes" | "files" | "tasks" | "team";
+const SEARCH_FILTERS: readonly { id: SearchFilter; label: string }[] = [
   { id: "all", label: "All" }, { id: "notes", label: "Notes" }, { id: "files", label: "Files" },
   { id: "tasks", label: "Tasks" }, { id: "team", label: "Team" },
 ];
-const isRoomsFilter = (v: unknown): v is RoomsFilter => ROOMS_FILTERS.some((f) => f.id === v);
+const isSearchFilter = (v: unknown): v is SearchFilter => SEARCH_FILTERS.some((f) => f.id === v);
 
 const SEARCH_NO_ANSWER = "Search did not answer.";
 
@@ -92,29 +90,6 @@ function withMatch(text: string, query: string): Node {
   return document.createTextNode(text);
 }
 
-function pageItem(group: string, f: TreeNode): Item {
-  const parts = f.path.split("/");
-  const isAppIndex = f.kind === "app" && parts.length > 1 && /^index\.(html?|openui)$/i.test(parts[parts.length - 1]!);
-  const label = isAppIndex ? parts[parts.length - 2]! : stripPageExt(f.name);
-  const folder = (isAppIndex ? parts.slice(0, -2) : parts.slice(0, -1)).join("/") || "Vault";
-  return {
-    key: `${group}:${f.path}`,
-    group,
-    label,
-    sub: folder,
-    icon: icon(
-      f.kind === "pdf" ? "pdf"
-        : f.kind === "image" || f.kind === "svg" ? "image"
-        : f.kind === "audio" ? "audio"
-        : f.kind === "video" ? "video"
-        : f.kind === "app" ? "app"
-        : "file",
-      16,
-    ),
-    run: () => go({ view: "page", path: f.path }),
-  };
-}
-
 function agentItem(b: BotStatus): Item {
   return {
     key: `agent:${b.id}`,
@@ -134,16 +109,11 @@ function agentItem(b: BotStatus): Item {
   };
 }
 
-/**
- * Rooms capture trial (SPEC §4): the command bar's capture mode opens New on Note with the
- * text instead of sending it to Vault to file. Saving always names its destination first.
- */
-const roomsCapture = (): boolean => roomsEnabled("capture");
 const modeLabel = (mode: CommandBarMode): string =>
-  roomsCapture() && mode === "capture" ? "New note" : COMMAND_BAR_MODES.find((m) => m.id === mode)?.label ?? "Search";
+  mode === "capture" ? "New note" : COMMAND_BAR_MODES.find((m) => m.id === mode)?.label ?? "Search";
 const modeHint = (mode: CommandBarMode): string =>
-  roomsCapture() && mode === "capture" ? "Write a note…"
-    : roomsSearch() && mode === "search" ? "Search your vault"
+  mode === "capture" ? "Write a note…"
+    : mode === "search" ? "Search your vault"
     : modePlaceholder(mode);
 
 let open = false;
@@ -225,16 +195,15 @@ export function openPalette(
   let includeHidden = Boolean(opts.hidden && s0.layout?.hidden?.length);
   let textResults: Item[] = [];
   let textResultsQuery = "";
-  // Rooms search trial: ranked names and body hits, one row per path, rows that stay put.
-  const rs = roomsSearch();
+  // Ranked names and body hits, one row per path, rows that stay put.
   let textRaw: SearchResult[] = [];
-  let wantKey: string | null = rs ? opts.focusKey ?? null : null;
-  let wantOffset: number | null = rs && typeof opts.offset === "number" ? opts.offset : null;
-  let filter: RoomsFilter = rs && isRoomsFilter(opts.filter) ? opts.filter : "all";
+  let wantKey: string | null = opts.focusKey ?? null;
+  let wantOffset: number | null = typeof opts.offset === "number" ? opts.offset : null;
+  let filter: SearchFilter = isSearchFilter(opts.filter) ? opts.filter : "all";
   let offTasks: (() => void) | null = null;
   let settleOffset: number | null = null;
   // Returning to a list: rank it with the recent pages it was ranked with, until the query changes.
-  let frozenRecent: readonly string[] | null = rs && opts.recent ? opts.recent : null;
+  let frozenRecent: readonly string[] | null = opts.recent ? opts.recent : null;
   const frozenQuery = initial.trim();
   let rankedRecent: readonly string[] = [];
   let pressing = false;
@@ -289,25 +258,23 @@ export function openPalette(
   closeActivePalette = close;
   scrim.addEventListener("click", () => close());
   document.addEventListener("keydown", onDocKey, true);
-  if (rs) {
-    document.addEventListener("pointerup", onPressEnd, true);
-    document.addEventListener("pointercancel", onPressEnd, true);
-    results.addEventListener("pointerdown", () => { pressing = true; });
-    installSearchTrail({
-      openResults: (req) => {
-        closePalette({ restoreFocus: false });
-        openPalette(req.query, {
-          mode: "search", focusKey: req.focusKey, hidden: req.hidden, filter: req.filter, offset: req.offset, recent: req.recent,
-        });
-      },
-      isOpen: () => isPaletteOpen(),
-    });
-    // Open tasks are hits too: use the list in memory, load it once if this tab has none yet.
-    offTasks = store.on(["tasks", "tasksError"], () => {
-      if (open && mode === "search") buildSearch(true);
-    });
-    if (!s0.tasks) void loadTasks().catch(() => {});
-  }
+  document.addEventListener("pointerup", onPressEnd, true);
+  document.addEventListener("pointercancel", onPressEnd, true);
+  results.addEventListener("pointerdown", () => { pressing = true; });
+  installSearchTrail({
+    openResults: (req) => {
+      closePalette({ restoreFocus: false });
+      openPalette(req.query, {
+        mode: "search", focusKey: req.focusKey, hidden: req.hidden, filter: req.filter, offset: req.offset, recent: req.recent,
+      });
+    },
+    isOpen: () => isPaletteOpen(),
+  });
+  // Open tasks are hits too: use the list in memory, load it once if this tab has none yet.
+  offTasks = store.on(["tasks", "tasksError"], () => {
+    if (open && mode === "search") buildSearch(true);
+  });
+  if (!s0.tasks) void loadTasks().catch(() => {});
 
   if (duoBar && hasVault) {
     sendBtn = h("button", {
@@ -385,10 +352,9 @@ export function openPalette(
           : []),
         hiddenToggleBtn)
     : null;
-  const filterButtons = new Map<RoomsFilter, HTMLButtonElement>();
-  const filtersRow = rs
-    ? h("div", { class: ["cb-modes", "rs-filters", mode !== "search" && "hidden"], role: "group", "aria-label": "Show" },
-        ROOMS_FILTERS.map((f) => {
+  const filterButtons = new Map<SearchFilter, HTMLButtonElement>();
+  const filtersRow = h("div", { class: ["cb-modes", "rs-filters", mode !== "search" && "hidden"], role: "group", "aria-label": "Show" },
+        SEARCH_FILTERS.map((f) => {
           const btn = h("button", {
             class: "chip",
             type: "button",
@@ -404,8 +370,7 @@ export function openPalette(
           }, f.label) as HTMLButtonElement;
           filterButtons.set(f.id, btn);
           return btn;
-        }))
-    : null;
+        }));
   const panel = allowModes ? h("div", { class: "cb-panel hidden" }) : null;
   const foot = (phoneSearch || isCover) ? null : h("div", { class: "cb-foot", "aria-hidden": "true" });
   const box = h("div", {
@@ -414,19 +379,19 @@ export function openPalette(
     "aria-modal": "true",
     "aria-label": allowModes ? "Command bar" : "Search",
   }, head, modesRow, filtersRow, results, panel, foot);
-  if (rs) box.classList.add("rs-bar");
+  box.classList.add("rs-bar");
 
-  const hasSpaces = roomsEnabled("decisions") && currentSpacesInventory().active.length > 0;
+  const hasSpaces = currentSpacesInventory().active.length > 0;
   const commands = (): (Item & { label: string })[] => [
     { key: "cmd:home", group: "Commands", label: "Home", icon: icon("home", 16), run: () => go({ view: "today" }) },
     { key: "cmd:tasks", group: "Commands", label: "Tasks", icon: icon("tasks", 16), run: () => go({ view: "tasks" }) },
-    ...(roomsEnabled("tasks") ? [{
+    ...([{
       key: "cmd:agenda", group: "Commands", label: "Agenda", sub: "The next seven days and earlier dates",
       icon: icon("calendar", 16), run: () => go({ view: "tasks", agenda: "week" }),
-    }] : []),
+    }]),
     ...(hasSpaces ? [{
       key: "cmd:spaces", group: "Commands", label: "Spaces", sub: "Browse all spaces",
-      icon: icon("app", 16), run: () => openRoomsSpaces({ opener }),
+      icon: icon("app", 16), run: () => openSpaces({ opener }),
     }] : []),
     // One "New folder in …" per section folder (Projects, Areas, or whatever the vault has).
     ...sectionFolders().map((f) => ({
@@ -445,13 +410,11 @@ export function openPalette(
       run: () => setDuoPreference(m.id),
     })),
     { key: "cmd:settings", group: "Commands", label: "Settings", icon: icon("settings", 16), run: () => go({ view: "settings" }) },
-    ...(roomsCapture()
-      ? [
+    ...([
           { key: "cmd:new:note", group: "Commands", label: "New note", sub: "Save a file in the vault", icon: icon("pen", 16), run: () => openNewSheet({ mode: "note" }) },
           { key: "cmd:new:tasks", group: "Commands", label: "Add tasks", sub: "One per line, to a page you choose", icon: icon("tasks", 16), run: () => openNewSheet({ mode: "tasks" }) },
           { key: "cmd:new:ask", group: "Commands", label: "Ask an agent", sub: "Starts a new conversation", icon: icon("comment", 16), run: () => openNewSheet({ mode: "ask" }) },
-        ]
-      : []),
+        ]),
   ];
 
   const score = (text: string, query: string): number => {
@@ -464,40 +427,17 @@ export function openPalette(
     return i === qq.length ? 10 - t.length / 100 : 0;
   };
 
-  const toTextItems = (query: string, rows: SearchResult[]): Item[] =>
-    rows.slice(0, 8).map((x) => {
-      const excerpt = withMatch(cleanLine(x.excerpt ?? "", true) || x.path, query);
-      const totalHits = x.total_hits ?? x.hits?.length ?? 1;
-      const more = Math.max(0, totalHits - 1);
-      const label = more > 0
-        ? h("span", { style: { display: "flex", flexDirection: "column", minWidth: "0" } },
-            excerpt,
-            h("span", { class: "muted", style: { fontSize: "var(--fs-caption)" } }, `and ${more} more in this page`))
-        : excerpt;
-      return {
-        key: `text:${x.path}:${x.line ?? 0}`,
-        group: "In pages",
-        label,
-        sub: stripPageExt(x.path),
-        icon: icon("search", 16),
-        run: () => {
-          go({ view: "page", path: x.path });
-          if (typeof x.line === "number" && x.line > 0) scrollToLine(x.path, x.line);
-        },
-      };
-    });
-
   const sendVaultFromBar = (kind: "ask" | "capture", rawText: string, returnMode: CommandBarMode): void => {
     const text = rawText.trim();
     if (!text) return;
-    if (kind === "capture" && roomsCapture()) {
+    if (kind === "capture") {
       // Never file a note through a message: New shows the file and name before saving.
       // Focus returns to the bar's opener first, so closing New lands there too.
       close();
       openNewSheet({ mode: "note", text: rawText });
       return;
     }
-    close({ restoreFocus: kind === "capture" });
+    close({ restoreFocus: false });
     void dispatchVaultSend(kind, text, sendNewMessage, (restored, _err, setAction) => {
       if (isPaletteOpen()) {
         let used = false;
@@ -516,11 +456,11 @@ export function openPalette(
   };
 
   const activateItem = (item: Item): void => {
-    if (rs && item.path && !item.checked) {
+    if (item.path && !item.checked) {
       void openChecked(item);
       return;
     }
-    if (rs && item.path) {
+    if (item.path) {
       recordTrail(item);
       markBack(item);
     }
@@ -645,7 +585,7 @@ export function openPalette(
       if (!open || mode !== "search") return;
       textResultsQuery = query;
       textRaw = rows;
-      textResults = rs ? [] : toTextItems(query, rows);
+      textResults = [];
       buildSearch(true);
       if (pendingEnter && query === input.value.trim()) {
         pendingEnter = false;
@@ -677,8 +617,7 @@ export function openPalette(
   });
 
   const actionsFor = (query: string): Item[] =>
-    roomsCapture()
-      ? [
+    [
           ...(hasVault
             ? [{
                 key: "action:ask",
@@ -705,29 +644,9 @@ export function openPalette(
             icon: icon("tasks", 16),
             run: () => openNewSheet({ mode: "tasks", text: query }),
           },
-        ]
-      : hasVault
-      ? [
-          {
-            key: "action:ask",
-            group: "Actions",
-            label: `Ask Vault about "${query}"`,
-            icon: icon("comment", 16),
-            restoreFocus: false,
-            run: () => sendVaultFromBar("ask", query, "search"),
-          },
-          {
-            key: "action:capture",
-            group: "Actions",
-            label: `Capture "${query}" as a note`,
-            icon: icon("pen", 16),
-            restoreFocus: true,
-            run: () => sendVaultFromBar("capture", query, "search"),
-          },
-        ]
-      : [];
+        ];
 
-  const roomsFileItem = (f: TreeNode, title: string, folder: string, query: string, dup: string, recent = false): Item => ({
+  const fileItem = (f: TreeNode, title: string, folder: string, query: string, dup: string, recent = false): Item => ({
     key: `${recent ? "recent" : "file"}:${f.path}`,
     group: recent ? "Recent" : "Notes",
     path: f.path,
@@ -737,7 +656,7 @@ export function openPalette(
     run: () => openResult(f.path),
   });
 
-  const roomsBodyItem = (x: SearchResult, query: string, title: string, folder: string, dup: string): Item => {
+  const bodyItem = (x: SearchResult, query: string, title: string, folder: string, dup: string): Item => {
     const total = x.total_hits ?? x.hits?.length ?? 1;
     const excerpt = plainExcerpt(cleanLine(x.excerpt ?? "", true));
     return {
@@ -761,7 +680,7 @@ export function openPalette(
     };
   };
 
-  const roomsTaskItem = (t: TaskView, query: string): Item => {
+  const taskItem = (t: TaskView, query: string): Item => {
     const f = { path: t.path, name: t.path.split("/").pop() ?? t.path };
     const id = taskId(t);
     return {
@@ -773,19 +692,19 @@ export function openPalette(
       taskId: id,
       taskVersion: { source_hash: t.source_hash, duplicate_title: t.duplicate_title },
       label: rowText({ title: withMatch(t.title, query), meta: taskMeta(t, titleOf(f), folderOf(f)), path: t.path }),
-      icon: icon("roomsTasks", 21),
+      icon: icon("tasks", 21),
       // Opening a task only shows its line: no checkbox changes, no message to an agent.
       run: () => openResult(t.path, t.line),
     };
   };
 
-  /** Rooms search list: exact command, best match, notes, files, text, tasks, team, commands, do. */
-  const buildRooms = (preserveSelection: boolean): void => {
+  /** Search list: exact command, best match, notes, files, text, tasks, team, commands, do. */
+  const buildResults = (preserveSelection: boolean): void => {
     const prevKey = preserveSelection && userMoved && active >= 0 ? items[active]?.key : undefined;
     const prevActive = active;
     const query = input.value.trim();
     const s = store.get();
-    const show = (kind: RoomsFilter): boolean => filter === "all" || filter === kind;
+    const show = (kind: SearchFilter): boolean => filter === "all" || filter === kind;
     if (frozenRecent && query !== frozenQuery) frozenRecent = null;
     const recent = frozenRecent && query ? [...frozenRecent] : recentPages();
     rankedRecent = recent;
@@ -801,7 +720,7 @@ export function openPalette(
       const dups = disambiguators(rows);
       const recentItems = rows.flatMap((r, i): Item[] => {
         if (!show(isNoteKind(r.f.kind) ? "notes" : "files")) return [];
-        const item = roomsFileItem(r.f, r.title, r.folder, "", dups[i]!, true);
+        const item = fileItem(r.f, r.title, r.folder, "", dups[i]!, true);
         if (!r.present) {
           // Kept in the list so it can be resolved: moved, deleted with versions, or gone.
           item.icon = icon("history", 18);
@@ -834,14 +753,14 @@ export function openPalette(
     ranked.forEach((r, i) => {
       const kind = isNoteKind(r.file.kind) ? "notes" : "files";
       if (!show(kind)) return;
-      const item = roomsFileItem(r.file, r.title, r.folder, query, dups[i]!);
+      const item = fileItem(r.file, r.title, r.folder, query, dups[i]!);
       if (i === 0 && r.tier <= BEST_MATCH_TIER) best = { ...item, group: "Best match", best: true };
       else if (r.tier >= WEAK_TIER) weak.push({ ...item, group: "In folder names" });
       else if (kind === "notes") notes.push(item);
       else others.push({ ...item, group: "Files" });
     });
     const inText = show("notes") || show("files")
-      ? body.map((x, j) => roomsBodyItem(x, query, bodyNames[j]!.title, bodyNames[j]!.folder, dups[ranked.length + j]!))
+      ? body.map((x, j) => bodyItem(x, query, bodyNames[j]!.title, bodyNames[j]!.folder, dups[ranked.length + j]!))
       : [];
     const all = commands();
     const exact = filter === "all" ? exactCommand(all, query) : undefined;
@@ -864,7 +783,7 @@ export function openPalette(
       : [];
     const taskList = s.tasks;
     const tasks = show("tasks") && taskList
-      ? rankTasks(taskList.tasks, query, filter === "tasks" ? 40 : 5).map((t) => roomsTaskItem(t, query))
+      ? rankTasks(taskList.tasks, query, filter === "tasks" ? 40 : 5).map((t) => taskItem(t, query))
       : [];
     const scope = show("tasks") ? taskScope(taskList, s.tasksError) : "";
     const tasksPending = show("tasks") && !taskList && !s.tasksError;
@@ -914,69 +833,12 @@ export function openPalette(
   };
 
   const buildSearch = (preserveSelection = false): void => {
-    if (rs) {
-      buildRooms(preserveSelection);
-      return;
-    }
-    const prevKey = preserveSelection && userMoved && active >= 0 ? items[active]?.key : undefined;
-    const prevActive = active;
-    const query = input.value.trim();
-    const s = store.get();
-    if (!query) {
-      const filesByPath = new Map(allFiles().map((f) => [f.path, f]));
-      const recent: Item[] = [];
-      for (const path of recentPages()) {
-        const f = filesByPath.get(path);
-        if (f) recent.push(pageItem("Recent", f));
-      }
-      const { active: activeBots, quiet } = groupAgents(s.bots, {});
-      const agents = [...activeBots, ...quiet].map(agentItem);
-      const cmds = commands().slice(0, 3);
-      items = [...recent, ...agents, ...cmds];
-      active = items.length ? Math.min(Math.max(0, active), items.length - 1) : -1;
-      renderResults();
-      return;
-    }
+    buildResults(preserveSelection);
+    return;
     // Pages, PDFs, images and apps; an app's own code and manifest are not pages.
-    const pages = allFiles()
-      .filter((f) => f.kind !== "other" && f.name !== "peers.app.json")
-      .map((f) => ({ f, sc: score(f.path, query) }))
-      .filter((x) => x.sc > 0)
-      .sort((a, b) => b.sc - a.sc)
-      .slice(0, 8)
-      .map(({ f }) => pageItem("Pages", f));
-    const bots = s.bots
-      .filter((b) => score(b.name, query) > 0)
-      .slice(0, 5)
-      .map(agentItem);
-    const botSettings = query.length > 1 ? s.bots
-      .filter((b) => score(`${b.name} settings`, query) > 0 && /set|mem|trig|conf/i.test(query))
-      .slice(0, 3)
-      .map((b) => ({
-        key: `bot-settings:${b.id}`,
-        group: "Agents",
-        label: `${b.name} settings`,
-        sub: "instructions, memory, triggers",
-        icon: icon("sliders", 16),
-        run: () => go({ view: "bot", id: b.id }),
-      }))
-      : [];
-    const cmds = commands().filter((c) => score(c.label, query) > 0).slice(0, 8);
-    const actions = actionsFor(query);
-    items = [...pages, ...textResults, ...bots, ...botSettings, ...cmds, ...actions];
-    const resolved = resolveSearchActiveIndex(items, {
-      ordinary: true,
-      preserveSelection,
-      userMoved,
-      prevKey,
-      prevActive,
-    });
-    active = resolved.active;
-    userMoved = resolved.userMoved;
-    renderResults();
   };
 
-  /** Where a row sits in the visible list, to keep it still across a re-render (rooms only). */
+  /** Where a row sits in the visible list, to keep it still across a re-render. */
   const rowTop = (key: string | undefined): number | null => {
     if (!key) return null;
     const row = [...results.querySelectorAll<HTMLElement>(".item")].find((r) => r.dataset.key === key);
@@ -985,33 +847,31 @@ export function openPalette(
 
   const renderResults = (): void => {
     // A row never moves under a press: the list changes once the finger or button is up.
-    if (rs && pressing) {
+    if (pressing) {
       deferredRender = true;
       return;
     }
     deferredRender = false;
     let anchorKey: string | undefined;
-    if (rs) {
-      const top = results.getBoundingClientRect().top;
-      const shown = [...results.querySelectorAll<HTMLElement>(".item")];
-      const focused = userMoved && active >= 0 ? items[active]?.key : undefined;
-      anchorKey = focused && shown.some((r) => r.dataset.key === focused)
-        ? focused
-        : results.scrollTop > 0 ? shown.find((r) => r.getBoundingClientRect().bottom > top + 1)?.dataset.key : undefined;
-    }
+    const top = results.getBoundingClientRect().top;
+    const shown = [...results.querySelectorAll<HTMLElement>(".item")];
+    const focused = userMoved && active >= 0 ? items[active]?.key : undefined;
+    anchorKey = focused && shown.some((r) => r.dataset.key === focused)
+      ? focused
+      : results.scrollTop > 0 ? shown.find((r) => r.getBoundingClientRect().bottom > top + 1)?.dataset.key : undefined;
     const anchorBefore = rowTop(anchorKey);
     let lastGroup = "";
-    const nodes: Node[] = [...(rs ? lead : [])];
+    const nodes: Node[] = [...(lead)];
     items.forEach((it, i) => {
       if (it.group !== lastGroup) {
         nodes.push(it.group === SEARCH_NO_ANSWER
           ? searchAlert
-          : h("div", { class: "group" }, rs ? ROOMS_GROUP_LABEL[it.group] ?? it.group : it.group));
+          : h("div", { class: "group" }, GROUP_LABEL[it.group] ?? it.group));
         lastGroup = it.group;
       }
       nodes.push(h("button", {
         id: `command-bar-option-${encodeURIComponent(it.key)}`,
-        class: ["item", i === active && "active", rs && "rs-row", it.best && "rs-best"], role: "option", tabindex: -1,
+        class: ["item", i === active && "active", "rs-row", it.best && "rs-best"], role: "option", tabindex: -1,
         dataset: { key: it.key },
         "aria-selected": i === active ? "true" : "false",
         onmousedown: (e: MouseEvent) => e.preventDefault(),
@@ -1020,7 +880,7 @@ export function openPalette(
           if (it.group === "Actions" || pressing) return;
           // WebKit emits a zero-distance move when results change under a
           // stationary cursor. Keep the keyboard selection until the mouse moves.
-          if (rs && userMoved && e.movementX === 0 && e.movementY === 0) return;
+          if (userMoved && e.movementX === 0 && e.movementY === 0) return;
           if (active !== i) {
             pendingEnter = false;
             userMoved = true;
@@ -1028,11 +888,11 @@ export function openPalette(
             renderResults();
           }
         },
-      }, it.icon ?? null, ...(rs && typeof it.label === "string"
+      }, it.icon ?? null, ...(typeof it.label === "string"
         ? [h("span", null, rowText({ title: it.label, meta: it.sub ? [it.sub] : [] }))]
         : [h("span", null, it.label), it.sub ? h("span", { class: "sub" }, it.sub) : null])));
     });
-    if (rs && tail) nodes.push(tail);
+    if (tail) nodes.push(tail);
     const alertIndex = nodes.indexOf(searchAlert);
     if (alertIndex >= 0 && searchAlert.parentNode === results) {
       // Moving the alert out and back in would announce the same failure again.
@@ -1113,9 +973,7 @@ export function openPalette(
       } else if (mode === "capture") {
         replace(
           panel,
-          h("p", { class: "cb-note" }, roomsCapture()
-            ? "Enter opens New with this text. You choose the file before anything is saved."
-            : "Enter sends this note to Vault to file. You stay where you are."),
+          h("p", { class: "cb-note" }, "Enter opens New with this text. You choose the file before anything is saved."),
         );
       }
     }

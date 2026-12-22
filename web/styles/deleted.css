@@ -54,22 +54,15 @@
 }
 
 .recently-deleted-row {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  width: 100%;
-  min-height: 36px;
-  padding: var(--sp-1) var(--sp-2);
-  border-radius: var(--r-control);
-  color: var(--muted);
+  display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: 36px;
+  padding: var(--sp-1) var(--sp-2); border-radius: var(--r-control); color: var(--muted); text-align: left;
   font: 600 var(--fs-ui) / 1.25 var(--font-ui);
-  text-align: left;
 }
 
 .recently-deleted-row:hover,
 .recently-deleted-row:focus-visible {
-  background: var(--hover);
   color: var(--text);
+  background: var(--hover);
 }
 
 .recently-deleted-row .file-icon {
@@ -147,11 +140,11 @@
 }
 
 .deleted-row {
+  border-top: 1px solid var(--line);
   display: flex;
   align-items: center;
   gap: var(--sp-2);
   padding: var(--sp-2) var(--sp-2);
-  border-top: 1px solid var(--line);
 }
 
 .deleted-row:first-child {
@@ -257,6 +250,8 @@ html[data-duo-mode] .menu.deleted-row-menu {
   border-top: 0;
   padding-top: var(--sp-1);
 }
+html[data-duo-mode]:not([data-duo-mode="none"]) .recently-deleted-row { min-height: var(--tap); height: auto; }
+@media (pointer: coarse) { .recently-deleted-row { min-height: var(--tap); } }
 
 /* ------------------------------------------------------------ Phone, touch and Duo */
 
@@ -273,11 +268,7 @@ html[data-duo-mode] .menu.deleted-row-menu {
     min-height: var(--tap);
     min-width: var(--tap);
   }
-
-  .recently-deleted-row {
-    min-height: var(--tap);
-    padding: var(--sp-2) var(--sp-3);
-  }
+  .recently-deleted-row { min-height: var(--tap); padding: var(--sp-2) var(--sp-3); }
 
   .deleted-row-menu button {
     min-height: var(--tap);
@@ -333,10 +324,6 @@ html[data-duo-mode] .menu.deleted-row-menu {
 }
 
 @media (pointer: coarse) {
-  .recently-deleted-row {
-    min-height: var(--tap);
-  }
-
   .deleted-page-actions .btn {
     min-height: var(--tap);
     min-width: var(--tap);
@@ -365,11 +352,6 @@ html[data-duo-mode] .menu.deleted-row-menu {
     min-height: var(--tap);
     min-width: var(--tap);
   }
-}
-
-html[data-duo-mode]:not([data-duo-mode="none"]) .recently-deleted-row {
-  min-height: var(--tap);
-  height: auto;
 }
 
 html[data-duo-mode]:not([data-duo-mode="none"]) .deleted-page-actions .btn {

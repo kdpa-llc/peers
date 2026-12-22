@@ -1,8 +1,9 @@
-/** Pure Home helpers for L2: homeColumns (C8.2), teamVisibleCount and teamRowInfo (C8.5). */
+/** Pure Home helpers: the layout for each window and fold, and teamRowInfo (C8.5). */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  homeColumns, homeLayoutFor, leadAfterAnswer, resolveLeadAskKey, sliceNeedsWithLead, teamRowInfo, teamVisibleCount,
+  homeLayoutFor,
+  teamRowInfo,
 } from "../web/lib/agents.ts";
 import {
   AskFlightTracker, ChoicePressGuard, didChoiceButtonsMove, parseTransformOffset, RedrawHold, type ChoiceButtonBox, type HoldClock,
@@ -26,80 +27,6 @@ function bot(overrides: Partial<BotStatus> = {}): BotStatus {
     ...overrides,
   };
 }
-
-test("homeColumns assigns cards to Left and Right, omits empty, promotes team, and spans single card (C8.2)", () => {
-  // All five cards present
-  assert.deepEqual(
-    homeColumns({ needs: true, changes: true, team: true, next: true, coming: true }),
-    { left: ["needs", "changes"], right: ["team", "next", "coming"], spanAll: false },
-  );
-
-  // Quiet Home with changes: changes stays left, team stays right
-  assert.deepEqual(
-    homeColumns({ needs: false, changes: true, team: true, next: true, coming: false }),
-    { left: ["changes"], right: ["team", "next"], spanAll: false },
-  );
-
-  // Quiet Home without changes: Your team moves to the left column
-  assert.deepEqual(
-    homeColumns({ needs: false, changes: false, team: true, next: true, coming: true }),
-    { left: ["team"], right: ["next", "coming"], spanAll: false },
-  );
-
-  // Only Your team exists -> spans both columns
-  assert.deepEqual(
-    homeColumns({ needs: false, changes: false, team: true, next: false, coming: false }),
-    { left: ["team"], right: [], spanAll: true },
-  );
-
-  // Only Needs you exists -> spans both columns
-  assert.deepEqual(
-    homeColumns({ needs: true, changes: false, team: false, next: false, coming: false }),
-    { left: ["needs"], right: [], spanAll: true },
-  );
-
-  // Only Next actions exists -> spans both columns
-  assert.deepEqual(
-    homeColumns({ needs: false, changes: false, team: false, next: true, coming: false }),
-    { left: ["next"], right: [], spanAll: true },
-  );
-
-  // Nothing present
-  assert.deepEqual(
-    homeColumns({ needs: false, changes: false, team: false, next: false, coming: false }),
-    { left: [], right: [], spanAll: false },
-  );
-
-  // Needs + Team only (no changes, no next, no coming)
-  assert.deepEqual(
-    homeColumns({ needs: true, changes: false, team: true, next: false, coming: false }),
-    { left: ["needs"], right: ["team"], spanAll: false },
-  );
-
-  // Needs + Team + Next (no changes): Next balances the left column under Needs
-  assert.deepEqual(
-    homeColumns({ needs: true, changes: false, team: true, next: true, coming: false }),
-    { left: ["needs", "next"], right: ["team"], spanAll: false },
-  );
-});
-
-test("teamVisibleCount shows 6 with Needs you, 10 without, and all when expanded (C8.5)", () => {
-  assert.equal(teamVisibleCount(0, true, false), 0);
-  assert.equal(teamVisibleCount(-2, false, false), 0);
-  assert.equal(teamVisibleCount(4, true, false), 4);
-  assert.equal(teamVisibleCount(6, true, false), 6);
-  assert.equal(teamVisibleCount(9, true, false), 6);
-  assert.equal(teamVisibleCount(9, true, true), 9);
-  assert.equal(teamVisibleCount(9, false, false), 9);
-  assert.equal(teamVisibleCount(10, false, false), 10);
-  assert.equal(teamVisibleCount(14, false, false), 10);
-  assert.equal(teamVisibleCount(14, false, true), 14);
-  // Short card (C12.4): 4 rows with Needs you, 10 when quiet, all when expanded.
-  assert.equal(teamVisibleCount(9, true, false, 4), 4);
-  assert.equal(teamVisibleCount(9, true, true, 4), 9);
-  assert.equal(teamVisibleCount(9, false, false, 4), 9);
-  assert.equal(teamVisibleCount(14, false, false, 4), 10);
-});
 
 test("homeLayoutFor maps ordinary mode and every iPhone Duo position to its C8/C12 layout", () => {
   // Ordinary mode (C8): 2 columns >= 960, 1 column below; rows, full card, command field in head.
@@ -231,77 +158,6 @@ test("homeLayoutFor maps ordinary mode and every iPhone Duo position to its C8/C
   assert.equal(laptop.commandField, "none");
   assert.equal(laptop.headForm, "inline");
   assert.equal(laptop.headSettings, false);
-});
-
-test("resolveLeadAskKey, leadAfterAnswer, and sliceNeedsWithLead follow C12.3 lead stability rules", () => {
-  const asks = [
-    { key: "ask:a:t1:m1" },
-    { key: "ask:b:t2:m2" },
-    { key: "ask:c:t3:m3" },
-    { key: "ask:d:t4:m4" },
-    { key: "ask:e:t5:m5" },
-  ];
-  assert.equal(resolveLeadAskKey([], null), null);
-  assert.equal(resolveLeadAskKey([], "ask:a:t1:m1"), null);
-
-  // First request becomes lead when Home comes into view.
-  const initial = resolveLeadAskKey(asks.slice(0, 3), null);
-  assert.equal(initial, "ask:a:t1:m1");
-
-  // A new first request arrives before the lead: the lead stays and the new one is a compact row.
-  const withNewFirst = [{ key: "ask:new:t9:m9" }, ...asks.slice(0, 3)];
-  assert.equal(resolveLeadAskKey(withNewFirst, initial), "ask:a:t1:m1");
-
-  // Picking C via "Answer" makes C the lead.
-  assert.equal(resolveLeadAskKey(asks.slice(0, 3), "ask:c:t3:m3"), "ask:c:t3:m3");
-
-  // The lead is answered somewhere else (disappears): the first remaining request becomes the lead.
-  assert.equal(resolveLeadAskKey([asks[1]!, asks[2]!], "ask:a:t1:m1"), "ask:b:t2:m2");
-  assert.equal(resolveLeadAskKey([asks[0]!, asks[2]!], "ask:b:t2:m2"), "ask:a:t1:m1");
-
-  // C picked while B's answer is in flight: when B finishes, C stays the lead.
-  assert.equal(leadAfterAnswer("ask:c:t3:m3", "ask:b:t2:m2"), "ask:c:t3:m3");
-  // When the current lead itself finishes, lead resets so the first remaining request takes over.
-  assert.equal(leadAfterAnswer("ask:b:t2:m2", "ask:b:t2:m2"), null);
-
-  // Home left and opened again, or cover column face tapped (`null`): first request is the lead.
-  assert.equal(resolveLeadAskKey(withNewFirst, null), "ask:new:t9:m9");
-
-  // Five requests with the lead pushed to the fifth place: it takes the fourth place when cut to four,
-  // and expanding inserts restBeforeLead before the lead and restAfterLead after to restore list order at once.
-  const cutFifth = sliceNeedsWithLead(asks, "ask:e:t5:m5", 4);
-  assert.deepEqual(cutFifth.shown.map((a) => a.key), [
-    "ask:a:t1:m1",
-    "ask:b:t2:m2",
-    "ask:c:t3:m3",
-    "ask:e:t5:m5",
-  ]);
-  assert.deepEqual(cutFifth.rest.map((a) => a.key), ["ask:d:t4:m4"]);
-  assert.deepEqual(cutFifth.restBeforeLead.map((a) => a.key), ["ask:d:t4:m4"]);
-  assert.deepEqual(cutFifth.restAfterLead.map((a) => a.key), []);
-
-  // Eight requests with the lead at index 4: expanding reproduces exact list order without moving lead on next tick.
-  const eight = [...asks, { key: "ask:f:t6:m6" }, { key: "ask:g:t7:m7" }, { key: "ask:h:t8:m8" }];
-  const cutEight = sliceNeedsWithLead(eight, "ask:e:t5:m5", 4);
-  const expanded = [
-    ...cutEight.shown.slice(0, -1),
-    ...cutEight.restBeforeLead,
-    cutEight.shown[cutEight.shown.length - 1]!,
-    ...cutEight.restAfterLead,
-  ];
-  assert.deepEqual(expanded.map((a) => a.key), eight.map((a) => a.key));
-
-  // Lead already among the first four keeps normal slicing order.
-  const cutFirstFour = sliceNeedsWithLead(asks, "ask:b:t2:m2", 4);
-  assert.deepEqual(cutFirstFour.shown.map((a) => a.key), [
-    "ask:a:t1:m1",
-    "ask:b:t2:m2",
-    "ask:c:t3:m3",
-    "ask:d:t4:m4",
-  ]);
-  assert.deepEqual(cutFirstFour.rest.map((a) => a.key), ["ask:e:t5:m5"]);
-  assert.deepEqual(cutFirstFour.restBeforeLead.map((a) => a.key), []);
-  assert.deepEqual(cutFirstFour.restAfterLead.map((a) => a.key), ["ask:e:t5:m5"]);
 });
 
 test("teamRowInfo follows C8.5 line precedence, state, shimmer and stale tag", () => {

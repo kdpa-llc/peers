@@ -9,7 +9,7 @@ Accepted.
 Crew faces use a grey PNG for their hard-light background and for their alpha mask. On
 WebKit the background uses a no-CORS request and the mask uses CORS. Applying them to
 new elements repeatedly fetched the same PNG. The service worker answered those requests
-from its cache when it controlled the page. See the [W1 measurements](../../scripts/crew-request-probe.md).
+from its cache when it controlled the page.
 
 ## Decision
 

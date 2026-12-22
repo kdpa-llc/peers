@@ -5,7 +5,7 @@
  */
 import { api } from "./api.ts";
 
-export type LiveHandlers = {
+type LiveHandlers = {
   onEvent(type: string, data: any): void;
   onResync(): void;
   onStatus(status: "live" | "connecting" | "offline"): void;

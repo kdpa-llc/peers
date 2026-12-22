@@ -3,12 +3,11 @@ import { agentLine, dockLine, teamRowInfo } from "../lib/agents.ts";
 import { h, onOutside, replace, type Child } from "../lib/dom.ts";
 import { readSafeAreaInsets } from "../lib/duo-browser.ts";
 import { icon } from "../lib/icons.ts";
-import { roomsEnabled } from "../lib/rooms.ts";
 import { finishAfterMotion } from "../lib/motion.ts";
 import { currentCommentTools, go, isDuoOpenRail, isMobile, selectBot, showChat, store, type State, type Tool } from "../state.ts";
 import type { BotStatus } from "../types.ts";
 
-export const EFFORT_LABELS: Record<string, string> = {
+const EFFORT_LABELS: Record<string, string> = {
   low: "Low",
   medium: "Medium",
   high: "High",
@@ -24,19 +23,8 @@ export function formatEffort(id: string, label?: string): string {
   return raw ? raw[0]!.toUpperCase() + raw.slice(1) : "";
 }
 
-/** One status mark for a bot: working, needs you, failed, paused, or nothing. */
-export function statusDot(bot: BotStatus | undefined): HTMLElement | null {
-  if (!bot) return null;
-  if (bot.state === "working") return h("span", { class: "dot working", title: "Working", role: "img", "aria-label": "working" });
-  if (bot.state === "waiting" || (bot.open_asks ?? 0) > 0 || bot.needs_review) return h("span", { class: "dot attention", title: "Needs you", role: "img", "aria-label": "needs you" });
-  if (bot.last_error) return h("span", { class: "dot error", title: `Last run failed: ${bot.last_error}`, role: "img", "aria-label": "last run failed" });
-  if (bot.paused || bot.archived || bot.state === "paused") return h("span", { class: "dot paused", title: "Paused", role: "img", "aria-label": "paused" });
-  if (bot.unread > 0) return h("span", { class: "dot changed", title: `${bot.unread} unread`, role: "img", "aria-label": "unread messages" });
-  return null;
-}
-
 /** What an agent looks after, in a few words: its folder or page, or the whole vault. */
-export function whereText(bot: Pick<BotStatus, "kind" | "path">): string {
+function whereText(bot: Pick<BotStatus, "kind" | "path">): string {
   return bot.kind === "vault" || !bot.path ? "The whole vault" : bot.path;
 }
 
@@ -56,16 +44,6 @@ export function stateText(bot: BotStatus, activity?: string): string {
 export function statusText(bot: BotStatus, activity?: string): string {
   if (bot.state === "working") return stateText(bot, activity);
   return `${stateText(bot, activity)} · ${whereText(bot)}`;
-}
-
-/** A small pill for what is worth noticing about an agent; nothing when it is simply idle. */
-export function statePill(bot: BotStatus): HTMLElement | null {
-  if (bot.state === "working") return h("span", { class: "state-pill working" }, h("span", { class: "dot working" }), "Working");
-  if (bot.needs_review || bot.state === "waiting" || (bot.open_asks ?? 0) > 0) return h("span", { class: "state-pill attention" }, "Needs you");
-  if (bot.last_error) return h("span", { class: "state-pill error", title: bot.last_error }, "Failed");
-  if (bot.unread > 0) return h("span", { class: "state-pill unread" }, `${bot.unread} new`);
-  if (bot.paused || bot.state === "paused") return h("span", { class: "state-pill" }, "Paused");
-  return null;
 }
 
 /** Shared markup tool choices used across the mobile dock, cover rail, and tabletop deck. */
@@ -95,10 +73,10 @@ export function draftNoteCount(s: Pick<State, "page" | "notes">): number {
 }
 
 /** Open an agent consistently across Home, Agents, and search lists. */
-export function openAgent(bot: BotStatus): void {
+function openAgent(bot: BotStatus): void {
   // On Team the name opens the assigned place. A page agent and a
   // folder with a front page both have a destination without a Space.
-  const entry = bot.space?.entry ?? (roomsEnabled("team") ? bot.front : undefined);
+  const entry = bot.space?.entry ?? (bot.front);
   if (entry) {
     selectBot(bot.id);
     go({ view: "page", path: entry });
@@ -337,12 +315,30 @@ export function placeOverlayInDuo(
   return true;
 }
 
+let pressed: HTMLElement | null = null;
+if (typeof document !== "undefined") {
+  document.addEventListener("click", (e) => {
+    pressed = e.target instanceof Element ? e.target.closest<HTMLElement>("button, a[href], [tabindex]") : null;
+    setTimeout(() => { pressed = null; });
+  }, true);
+}
+
+/**
+ * What gets the focus back when an overlay closes. Safari does not focus a button when it is tapped:
+ * the focus stays on the body or goes to the sheet around the button.
+ */
+export function overlayOpener(anchor?: HTMLElement | null): HTMLElement | null {
+  const active = document.activeElement;
+  const opener = anchor ?? pressed;
+  return active instanceof HTMLElement && active !== document.body && !(opener && active.contains(opener)) ? active : opener;
+}
+
 let closeMenu: (() => void) | undefined;
 
 export function openMenu(items: MenuItem[], at: MenuAnchor): void {
   closeMenu?.();
   const sheet = isMobile() && items.filter((item) => item !== "divider").length > 4;
-  const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const previous = overlayOpener();
   const scrim = sheet ? h("div", { class: "scrim" }) : null;
   const el = h("div", { class: ["menu", sheet && "sheet"], role: "menu" });
   const buttons: HTMLButtonElement[] = [];
@@ -422,7 +418,7 @@ export function openMenu(items: MenuItem[], at: MenuAnchor): void {
 export function openModal(build: (close: () => void) => Child, opts: { label: string; onClose?: () => void }): () => void {
   const scrim = h("div", { class: "scrim" });
   const box = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": opts.label, tabindex: -1 });
-  const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const previous = overlayOpener();
   let closed = false;
   const focusables = (): HTMLElement[] =>
     [...box.querySelectorAll<HTMLElement>(

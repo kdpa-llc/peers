@@ -5,7 +5,6 @@ import {
   SENDING_GRACE_MS,
   SETTLING_MAX_MS,
   trimThinkingTail,
-  workLabel,
   workPhase,
 } from "../web/lib/chat.ts";
 import {
@@ -15,47 +14,6 @@ import {
   reduceScrollState,
   WHEEL_INTENT_MS,
 } from "../web/lib/thread-scroll.ts";
-
-test("workLabel follows priority: sending > running step/activity > writing > thinking > starting", () => {
-  assert.equal(workLabel("sending", null, "Editing foo.md", "Working"), "Sending…");
-  assert.equal(
-    workLabel(
-      "working",
-      { startedAt: "2026-04-01T00:00:00Z", steps: [{ id: "1", summary: "Reading notes.md", status: "running" }] },
-      "Editing Plans.md",
-      undefined,
-    ),
-    "Editing Plans.md",
-  );
-  assert.equal(
-    workLabel(
-      "working",
-      { startedAt: "2026-04-01T00:00:00Z", steps: [{ id: "1", summary: "Reading notes.md", status: "running" }] },
-      undefined,
-      undefined,
-    ),
-    "Reading notes.md",
-  );
-  assert.equal(
-    workLabel(
-      "working",
-      { startedAt: "2026-04-01T00:00:00Z", steps: [], text: "Hello world" },
-      undefined,
-      undefined,
-    ),
-    "Writing…",
-  );
-  assert.equal(
-    workLabel(
-      "working",
-      { startedAt: "2026-04-01T00:00:00Z", steps: [], thinking: "Checking outline" },
-      undefined,
-      undefined,
-    ),
-    "Thinking…",
-  );
-  assert.equal(workLabel("working", null, undefined, undefined), "Starting…");
-});
 
 test("workPhase handles working, sending grace period, and settling window cleanly", () => {
   const now = 100_000;

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://kdpa-llc.github.io/peers/specs/recent-changes.schema.json",
   "title": "Home recent changes",
-  "description": "Recent changes in Rooms Home. Both lists are independently limited to the 30 newest visible files unread by this viewer. When the all-files list already contains only notes, or no notes are unread, recent_notes is omitted.",
+  "description": "Recent changes on Home. Both lists are independently limited to the 30 newest visible files unread by this viewer. When the all-files list already contains only notes, or no notes are unread, recent_notes is omitted.",
   "type": "object",
   "required": [
     "changes"

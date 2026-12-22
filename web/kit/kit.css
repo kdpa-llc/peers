@@ -4,38 +4,38 @@
   color-scheme: light;
 
   /* Colour (LOOK L1.1) */
-  --bg: #F4F5F7;
+  --bg: #F1F6F8;
   --panel: #FFFFFF;
   --surface: #FFFFFF;
-  --surface-2: #EAECEF;
-  --hover: rgba(15, 23, 42, 0.045);
-  --active: #EBF1FE;
-  --text: #111827;
-  --text-2: #334155;
-  --muted: #4B5769;
-  --faint: #6B778C;
-  --line: #E5E9F0;
-  --line-strong: #CBD3DF;
-  --field-line: #64748B;
-  --accent: #18233A;
+  --surface-2: #EDF3F6;
+  --hover: rgba(16, 38, 56, 0.045);
+  --active: #D8F4EC;
+  --text: #102638;
+  --text-2: #2F4759;
+  --muted: #4E6375;
+  --faint: #62788A;
+  --line: #DEE8ED;
+  --line-strong: #C2D2DB;
+  --field-line: #62788A;
+  --accent: #00675F;
   --accent-contrast: #FFFFFF;
-  --accent-text: #2452B8;
-  --accent-soft: #EBF1FE;
+  --accent-text: #006259;
+  --accent-soft: #EBFAF5;
   --attention: #A84A06;
   --attention-dot: #EA580C;
   --attention-soft: #FFF4E8;
   --working: #047857;
   --working-dot: #0C8C5D;
-  --info: #2563EB;
-  --info-dot: #3B82F6;
-  --danger: #B91C1C;
+  --info: #1B55BA;
+  --info-dot: #18746A;
+  --danger: #A9291B;
   --danger-soft: #FEF2F2;
   --success: #047857;
-  --code-bg: #EAECEF;
+  --code-bg: #EDF3F6;
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 16px rgba(15, 23, 42, 0.045);
   --shadow-pop: 0 14px 36px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.07);
 
-  /* Type (LOOK L1.3) */
+  /* Type (LOOK L1.3). In px, because the kit gives html the body size, so a rem would be 15 px here. */
   --font-display: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
   --font-read: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
@@ -71,65 +71,11 @@
 
 html[data-theme="night"] {
   color-scheme: dark;
-  --bg: #0D111A;
-  --panel: #151B28;
-  --surface: #151B28;
-  --surface-2: #1E2738;
-  --hover: rgba(241, 245, 249, 0.06);
-  --active: #212F49;
-  --text: #F1F5F9;
-  --text-2: #CBD5E1;
-  --muted: #9AA8BE;
-  --faint: #6E7E99;
-  --line: #232D40;
-  --line-strong: #324059;
-  --field-line: #7B8EAE;
-  --accent: #F1F5F9;
-  --accent-contrast: #0D111A;
-  --accent-text: #7CB3FF;
-  --accent-soft: #1E2D4A;
-  --attention: #FDBA74;
-  --attention-dot: #FB923C;
-  --attention-soft: rgba(251, 146, 60, 0.15);
-  --working: #34D399;
-  --working-dot: #34D399;
-  --info: #7CB3FF;
-  --info-dot: #7CB3FF;
-  --danger: #FCA5A5;
-  --danger-soft: rgba(248, 113, 113, 0.15);
-  --success: #34D399;
-  --code-bg: #1E2738;
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 20px rgba(0, 0, 0, 0.25);
-  --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.3);
-}
-
-/* Inside the Rooms interface, the same tokens take its colours. The :where()
-   keeps the specificity of the rules above, so a space's own tokens still win. */
-html:where([data-look="rooms"])[data-theme="day"] {
-  --bg: #F1F6F8;
-  --surface-2: #EDF3F6;
-  --hover: rgba(16, 38, 56, 0.045);
-  --active: #D8F4EC;
-  --text: #102638;
-  --text-2: #2F4759;
-  --muted: #4E6375;
-  --faint: #62788A;
-  --line: #DEE8ED;
-  --line-strong: #C2D2DB;
-  --field-line: #62788A;
-  --accent: #00675F;
-  --accent-text: #006259;
-  --accent-soft: #E1F6EF;
-  --info: #1B55BA;
-  --info-dot: #18746A;
-  --danger: #A9291B;
-  --code-bg: #EDF3F6;
-}
-html:where([data-look="rooms"])[data-theme="night"] {
   --bg: #0B1620;
   --panel: #142432;
   --surface: #142432;
   --surface-2: #203442;
+  --hover: rgba(241, 245, 249, 0.06);
   --active: #133D3A;
   --text: #F1F7FA;
   --text-2: #D3E0E8;
@@ -141,10 +87,20 @@ html:where([data-look="rooms"])[data-theme="night"] {
   --accent: #8AEBD7;
   --accent-contrast: #082925;
   --accent-text: #87EAD4;
-  --accent-soft: #17393A;
+  --accent-soft: #163032;
+  --attention: #FDBA74;
+  --attention-dot: #FB923C;
+  --attention-soft: rgba(251, 146, 60, 0.15);
+  --working: #34D399;
+  --working-dot: #34D399;
   --info: #9DC6FF;
   --info-dot: #90CEBF;
+  --danger: #FFAB9F;
+  --danger-soft: rgba(248, 113, 113, 0.15);
+  --success: #34D399;
   --code-bg: #203442;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 20px rgba(0, 0, 0, 0.25);
+  --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.3);
 }
 
 /* Base */
@@ -481,7 +437,7 @@ button.pk-from:hover, .pk-from[role="button"]:hover, .pk-picked .pk-from {
   font: 600 var(--fs-caption) / 1.4 var(--font-ui);
 }
 
-/* Comment mode (T7.5, MOTION.md: space.pick) */
+/* Comment mode (MOTION.md: space.pick) */
 
 html.pk-commenting[data-pk-tool="point"] [data-card] {
   cursor: pointer;

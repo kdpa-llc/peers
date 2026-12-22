@@ -72,12 +72,10 @@ try {
     "docs/specs/assistant-tools.schema.json",
     "dist/vault/markdown.js",
     "dist/vault/org.js",
-    "dist/rooms/index.html",
-    "dist/rooms/standard.html",
-    "dist/rooms/preferred.html",
-    "dist/rooms/client.js",
-    "dist/rooms/style.css",
-    "dist/rooms/crew/cube-needs.webp",
+    "dist/web/index.html",
+    "dist/web/client.js",
+    "dist/web/style.css",
+    "dist/web/crew/cube-needs.webp",
     "web/index.html",
     "web/app.ts",
     "web/ui/rail.ts",
@@ -100,7 +98,7 @@ try {
   ]) {
     assert.ok(paths.has(expected), `packed artifact is missing ${expected}`);
   }
-  // Keep both the source client and the optional optimized build (ADRs 0002, 0043).
+  // The package holds the built client and its source files (ADRs 0002, 0043).
   // Server TypeScript sources and tests stay out.
   assert.ok(![...paths].some((p) => p.startsWith("src/") || p.startsWith("tests/")),
     "packed artifact must not contain Node TypeScript sources or tests");
@@ -142,20 +140,13 @@ try {
     for (let i = 0; i < 100 && !/\?pair=/.test(vaultLog); i++) await new Promise((r) => setTimeout(r, 100));
     assert.ok(vaultLog.includes("?pair="), "vault did not start before the deadline");
     const base = `http://127.0.0.1:${port}`;
-    const trial = await (await fetch(base + "/?rooms=all")).text();
-    assert.match(trial, /data-rooms-assets="built"/);
-    assert.match(trial, /src="\/web\/rooms\/client\.js"/);
-    assert.doesNotMatch(trial, /src="\/web\/app\.ts"/);
-    const fallback = await (await fetch(base + "/?rooms=off")).text();
-    assert.match(fallback, /src="\/web\/app\.ts"/);
-    assert.equal(await (await fetch(base + "/?rooms=reading")).text(), fallback);
-    // The default home is the same shell with only the JS entry exchanged.
-    const standard = fallback.replace('src="/web/app.ts"', 'src="/web/rooms/client.js"');
-    assert.equal(await (await fetch(base + "/")).text(), standard);
-    assert.equal(await (await fetch(base + "/index.html")).text(), standard);
-    assert.doesNotMatch(standard, /data-rooms-assets|\/web\/rooms\/style\.css/);
+    const shell = await (await fetch(base + "/")).text();
+    assert.match(shell, /src="\/web\/client\.js"/);
+    assert.match(shell, /href="\/web\/style\.css"/);
+    assert.doesNotMatch(shell, /src="\/web\/app\.ts"/);
+    assert.equal(await (await fetch(base + "/index.html")).text(), shell);
     for (const [file, type] of [["client.js", /javascript/], ["style.css", /text\/css/]]) {
-      const url = base + "/web/rooms/" + file;
+      const url = base + "/web/" + file;
       const response = await fetch(url, { headers: { "Accept-Encoding": "gzip" } });
       assert.equal(response.status, 200);
       assert.match(response.headers.get("content-type"), type);
@@ -166,7 +157,7 @@ try {
       assert.ok(etag);
       assert.equal((await fetch(url, { headers: { "Accept-Encoding": "gzip", "If-None-Match": etag } })).status, 304);
       if (file !== "style.css") continue;
-      const art = new Set(body.match(/\/web\/rooms\/crew\/[a-z-]+\.webp\?v=[a-f0-9]{16}/g));
+      const art = new Set(body.match(/\/web\/crew\/[a-z-]+\.webp\?v=[a-f0-9]{16}/g));
       assert.equal(art.size, 18);
       for (const path of art) {
         const image = await fetch(base + path);

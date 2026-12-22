@@ -18,10 +18,11 @@ Object.defineProperties(globalThis, {
   window: { value: fakeWindow },
   location: { value: { search: "" } },
   screen: { value: {} },
+  navigator: { value: { onLine: true } },
   matchMedia: { value: () => ({ matches: false }) },
 });
 
-const { answerAsk, loadConversation, loadToday, store } = await import("../web/state.ts");
+const { answerAsk, forgetDecisions, loadConversation, loadToday, store } = await import("../web/state.ts");
 const viewer = { id: "r1", name: "Reader", role: "owner" as const };
 
 function transcript(text: string, working = false): Conversation {
@@ -56,14 +57,16 @@ function control(t: TestContext) {
 }
 
 for (const status of [200, 409]) {
-  test(`#32 original Home requests a fresh list after answer response ${status}`, async (t) => {
+  test(`#32 Home requests a fresh list after answer response ${status}`, async (t) => {
+    forgetDecisions();
     store.set({ botId: "a1", threadId: null, user: viewer, needsPairing: false, today: null });
     let previous!: (response: Response) => void;
     const requests: string[] = [];
     t.mock.method(globalThis, "fetch", (path: string) => {
       requests.push(path);
       if (requests.length === 1) return new Promise<Response>((resolve) => { previous = resolve; });
-      if (path === "/api/bots/a1/messages") return Promise.resolve(Response.json({}, { status }));
+      if (path === "/api/bots/a1/messages") return Promise.resolve(Response.json({ thread_id: "c1" }, { status }));
+      if (path.startsWith("/api/threads/c1/decision?")) return Promise.resolve(Response.json({ state: "already-answered" }));
       return Promise.resolve(Response.json({ needs_you: { asks: [] } }));
     });
     const oldList = loadToday();
@@ -71,7 +74,9 @@ for (const status of [200, 409]) {
     await new Promise<void>((resolve) => setImmediate(resolve));
     previous(Response.json({ needs_you: { asks: [{ message_id: "q1", thread_id: "c1" }] } }));
     await Promise.all([answer, oldList]);
-    assert.deepEqual(requests, ["/api/today", "/api/bots/a1/messages", "/api/today"]);
+    // A conflict checks the question first: it can also mean superseded or still being sent.
+    const sent = requests.map((path) => path.split("?")[0]);
+    assert.deepEqual(sent, ["/api/today", "/api/bots/a1/messages", ...(status === 409 ? ["/api/threads/c1/decision"] : []), "/api/today"]);
     assert.deepEqual(store.get().today?.needs_you.asks, []);
   });
 }

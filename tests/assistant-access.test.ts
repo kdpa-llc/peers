@@ -112,9 +112,8 @@ test("#35 capture, owner rewrite, two-way isolation, exact replay, receipts and 
   await f.tool(a.token,"peers_propose_capture",{...draft,text:"Different"},true);
   await f.tool(a.token,"peers_propose_capture",{...draft,request_id:nonce()},true);
   assert.equal((await f.list()).proposals.length,1);
-  assert.deepEqual((await f.get("/api/today?rooms=1")).data.connection_reviews.map((p:any)=>p.id),[id]);
-  assert.equal((await f.get("/api/today")).data.connection_reviews,undefined);
-  assert.equal((await f.get("/api/today?rooms=1")).data.connection_reviews[0].reason,undefined);
+  assert.deepEqual((await f.get("/api/today")).data.connection_reviews.map((p:any)=>p.id),[id]);
+  assert.equal((await f.get("/api/today")).data.connection_reviews[0].reason,undefined);
   await f.tool(b.token,"peers_proposal_status",{proposal_id:id},true);
   const review=await f.admin("review",{id});
   assert.ok(review.after.includes(draft.text));

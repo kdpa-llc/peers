@@ -29,7 +29,7 @@ test("the brief tells the agent what it looks after and is hidden from the owner
   assert.equal(shown.text, "What is the launch date?");
 });
 
-test("the brief includes the space paragraph after apps only when a space is provided (T7.12)", () => {
+test("the brief includes the space paragraph after apps only when a space is provided", () => {
   const base = {
     botName: "Website Relaunch",
     kind: "folder" as const,

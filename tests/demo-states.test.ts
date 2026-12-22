@@ -1,4 +1,4 @@
-/** Demo states (T0.3): PEERS_DEMO_STATES holds demo agents in fixed states for screenshots. */
+/** Demo states: PEERS_DEMO_STATES holds demo agents in fixed states for screenshots. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -197,7 +197,7 @@ test("applyDemoStates with asks puts one open question in today().needs_you.asks
     assert.equal(today.needs_you.asks[0]!.bot_id, alphaId);
     assert.equal(today.needs_you.asks[0]!.bot, "Alpha");
     assert.equal(today.needs_you.asks[0]!.question, "Move mobile QA two days earlier?");
-    assert.deepEqual(today.needs_you.asks[0]!.answers, ["Move QA to Tue 9 Mar", "Keep Thu 11 Mar"]);
+    assert.deepEqual(today.needs_you.asks[0]!.answers, ["Propose Tue 9 Mar", "Keep Thu 11 Mar"]);
     assert.equal(today.needs_you.replies.length, 0);
   } finally {
     await fx.close();

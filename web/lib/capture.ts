@@ -1,4 +1,4 @@
-/** Direct file operations for the Rooms trial. CONTRACT_TESTS #17. */
+/** Direct file operations for capture (CONTRACT_TESTS #17). */
 import { api, q } from "./api.ts";
 
 export type CaptureDraft =
@@ -13,7 +13,7 @@ export type CapturePreview = {
   lines: number[]; // 1-based lines of created entries
   insert: string; // exact text being added
 };
-export type CaptureRequest = { id: string; draft: CaptureDraft; version: string };
+type CaptureRequest = { id: string; draft: CaptureDraft; version: string };
 export type CaptureReceipt = {
   id: string; path: string; kind: CaptureDraft["kind"]; hash: string;
   lines: number[]; count: number; can_undo: boolean; undone: boolean;

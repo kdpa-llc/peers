@@ -3,7 +3,7 @@
  * here knows PARA: top-level folders without an agent become sections (Projects, Areas…),
  * and any folder or page with an agent shows its avatar. The layout decides the rest.
  */
-import { h, replace } from "../lib/dom.ts";
+import { h, replace, setText } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { COMPACT_TREE_COLLAPSED_KEY, findTreeNode, needsCount, sidebarScrollEventTop, stripPageExt } from "../lib/agents.ts";
 import {
@@ -11,10 +11,9 @@ import {
 } from "../state.ts";
 import type { TreeNode } from "../types.ts";
 import { agentStateMark } from "./common.ts";
-import { roomsEnabled } from "../lib/rooms.ts";
-import { currentSpacesInventory, openRoomsSpaces } from "./rooms-spaces.ts";
-import { fileIcon, folderIcon } from "./rooms-file-icon.ts";
-import { roomTools } from "./rooms-tools.ts";
+import { currentSpacesInventory, openSpaces } from "./spaces.ts";
+import { fileIcon, folderIcon } from "./file-icon.ts";
+import { roomTools } from "./header-tools.ts";
 import { renderAgents } from "./agents.ts";
 import { crew } from "./crew.ts";
 import { openRecentlyDeleted, renderRecentlyDeletedRow } from "./deleted.ts";
@@ -146,7 +145,7 @@ export function mountTree(pane: HTMLElement, rail: RailSlots): void {
 
   const render = (): void => {
     const s = store.get();
-    vaultName.textContent = s.vault?.name || "Vault";
+    setText(vaultName, s.vault?.name || "Vault");
     demoPill.classList.toggle("hidden", !s.demo);
     const ordinary = isOrdinaryMode(s);
     const inRail = ordinary || isDuoOpenRail(s);
@@ -177,16 +176,16 @@ export function mountTree(pane: HTMLElement, rail: RailSlots): void {
     }
     const agentsOn = s.sideView === "agents";
     (inRail ? rail.rail : pane).dataset.sideView = s.sideView;
-    agentsTab.textContent = roomsEnabled("shell") ? "Team" : "Agents";
+    setText(agentsTab, "Team");
     agentsTab.setAttribute("aria-selected", agentsOn ? "true" : "false");
     agentsTab.classList.toggle("on", agentsOn);
     filesTab.setAttribute("aria-selected", agentsOn ? "false" : "true");
     filesTab.classList.toggle("on", !agentsOn);
-    const roomsPhone = roomsEnabled("shell") && isPhoneTabMode(s);
+    const phoneTabs = isPhoneTabMode(s);
     const priorFocus = document.activeElement instanceof HTMLElement && scroll.contains(document.activeElement)
       ? document.activeElement.dataset.path : undefined;
     const wasTeam = teamVisible;
-    teamVisible = roomsPhone && agentsOn && s.route.view === "today" && s.screen === "root" && s.tab === "agents";
+    teamVisible = phoneTabs && agentsOn && s.route.view === "today" && s.screen === "root" && s.tab === "agents";
     const returning = teamVisible && !wasTeam ? teamOpener : undefined;
     // A status update redraws the list too. Follow the actual control by id
     // rather than its previous index, including when a thread changes order.
@@ -201,27 +200,27 @@ export function mountTree(pane: HTMLElement, rail: RailSlots): void {
       pendingScroll = { view: "agents", top: scroll.scrollTop };
     }
     const wasVisible = filesVisible;
-    filesVisible = roomsPhone && !agentsOn && s.route.view === "today" && s.screen === "root" && s.tab === "files";
-    const folder = roomsPhone && s.filesFolder ? findTreeNode(s.tree, s.filesFolder) : undefined;
+    filesVisible = phoneTabs && !agentsOn && s.route.view === "today" && s.screen === "root" && s.tab === "files";
+    const folder = phoneTabs && s.filesFolder ? findTreeNode(s.tree, s.filesFolder) : undefined;
     const directory = folder?.type === "dir" ? folder : undefined;
     const nextFolder = directory?.path ?? "";
     const enteringFiles = filesVisible && (!wasVisible || lastFolder !== nextFolder);
     const focusPath = enteringFiles ? fileOpeners.get(nextFolder) : priorFocus;
-    if (roomsPhone && !agentsOn && lastFolder !== nextFolder) {
+    if (phoneTabs && !agentsOn && lastFolder !== nextFolder) {
       folderPositions.set(lastFolder, scrollPositions.files);
       lastFolder = nextFolder;
       pendingScroll = { view: "files", top: folderPositions.get(lastFolder) ?? 0 };
     } else if (enteringFiles && focusPath) {
       pendingScroll = { view: "files", top: folderPositions.get(nextFolder) ?? 0 };
     }
-    if (!inRail && roomsPhone) {
+    if (!inRail && phoneTabs) {
       const n = s.bots.filter((b) => !b.archived).length;
       const parent = directory?.path.split("/").slice(0, -1).join("/") ?? "";
       const parentName = parent.split("/").pop() || "Files";
       const title = agentsOn ? "Team" : directory?.name ?? "Files";
       replace(bigTitle,
         h("div", { class: "room-directory-top" },
-          agentsOn ? h("span", { class: "room-place" }, icon("roomsTeam", 20), n === 1 ? "1 agent" : n + " agents")
+          agentsOn ? h("span", { class: "room-place" }, icon("agents", 20), n === 1 ? "1 agent" : n + " agents")
             : directory
               ? h("button", {
                   class: "room-parent", type: "button", title: parent || "Files",
@@ -241,7 +240,7 @@ export function mountTree(pane: HTMLElement, rail: RailSlots): void {
       replace(nav);
     } else if (!inRail) {
       replace(bigTitle,
-        h("h1", null, agentsOn ? roomsEnabled("shell") ? "Team" : "Your team" : "Files"),
+        h("h1", null, agentsOn ? "Team" : "Files"),
         !agentsOn
           ? h("button", { class: "icon-btn", "aria-label": "New folder", title: "New folder", onclick: () => void newFolder("") }, icon("plus", 18))
           : null);
@@ -249,9 +248,9 @@ export function mountTree(pane: HTMLElement, rail: RailSlots): void {
     }
     if (agentsOn) renderAgents(scroll, {
       phoneTab: isPhoneTabMode(s),
-      ...(roomsPhone && !inRail ? { filterHost: bigTitle.querySelector<HTMLElement>(".room-directory-heading")! } : {}),
+      ...(phoneTabs && !inRail ? { filterHost: bigTitle.querySelector<HTMLElement>(".room-directory-heading")! } : {}),
     });
-    else replace(scroll, roomsPhone ? renderPhoneFiles(directory) : renderTree());
+    else replace(scroll, phoneTabs ? renderPhoneFiles(directory) : renderTree());
     // A redraw can shorten the shown list all the way to no scroll range.
     if (!pendingScroll && scrollPositions[renderedView] > 0 && scroll.clientHeight) {
       scrollPositions[renderedView] = Math.min(scrollPositions[renderedView], scroll.scrollHeight - scroll.clientHeight);
@@ -341,7 +340,7 @@ export function closeTreePane(): void {
     store.set({ treeOpen: false, ...(form === "column" ? { duoInlineTreeHidden: true } : {}) });
   }
   // A shortcut can close the sidebar while another overlay owns the focus.
-  if (form !== "legacy" && !document.activeElement?.closest(".palette, .menu, .modal, .popover")) {
+  if (form !== "compact" && !document.activeElement?.closest(".palette, .menu, .modal, .popover")) {
     focusRailToggle();
   }
 }
@@ -349,7 +348,7 @@ export function closeTreePane(): void {
 export function toggleTreePane(): void {
   const s = store.get();
   const form = sidebarForm(s);
-  if (form !== "legacy") {
+  if (form !== "compact") {
     if (form !== "narrow") closeTreePane();
     else if (canDuoInlineTree(s)) store.set({ duoInlineTreeHidden: false, treeOpen: false });
     else store.set({ treeOpen: true });
@@ -364,18 +363,13 @@ export function toggleTreePane(): void {
   persist(COMPACT_TREE_COLLAPSED_KEY, v ? "1" : "0");
 }
 
-export function renderFilesPaneContent(): Node {
-  return renderTree();
-}
-
 /** Open the same library from the file browser, even when Home is busy. */
 function spacesShortcut(): HTMLElement | null {
-  if (!roomsEnabled("decisions") || !roomsEnabled("shell")) return null;
   const total = currentSpacesInventory().active.length;
   if (!total) return null;
   return h("button", {
     type: "button", class: "room-folder-front room-files-spaces", "aria-haspopup": "dialog",
-    onclick: (event: MouseEvent) => openRoomsSpaces({ opener: event.currentTarget as HTMLElement }),
+    onclick: (event: MouseEvent) => openSpaces({ opener: event.currentTarget as HTMLElement }),
   }, icon("app", 19), "All spaces", h("span", null, String(total)), icon("chevronRight", 16));
 }
 
@@ -548,7 +542,7 @@ function node(n: TreeNode, current: string, depth: number): Node {
     oncontextmenu: (e: MouseEvent) => { e.preventDefault(); openFolderMenu(n, botId, { x: e.clientX, y: e.clientY }, { inFilesTree: true }); },
   },
     h("span", { class: "twisty" }, icon(open ? "chevronDown" : "chevronRight", 12)),
-    bot ? crew(bot, 22) : roomsEnabled("shell") && !s.apps.includes(n.path)
+    bot ? crew(bot, 22) : !s.apps.includes(n.path)
       ? folderIcon(n.path === s.inbox ? "inbox" : n.path === s.archive ? "archive" : isSource(n.path) ? "source" : "folder", 21)
       : h("span", { class: "file-icon" }, icon(s.apps.includes(n.path) ? "app" : "folder", 15)),
     h("span", { class: "label" }, n.name),

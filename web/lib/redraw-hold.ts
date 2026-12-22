@@ -14,7 +14,7 @@ export type HoldClock = {
   clearTimeout: (handle: unknown) => void;
 };
 
-export type RedrawHoldOptions = {
+type RedrawHoldOptions = {
   maxHoldMs?: number;
   maxScrollHoldMs?: number;
   postReleaseMs?: number;
@@ -218,7 +218,7 @@ export class RedrawHold {
   }
 }
 
-export type AskFlightTrackerOptions = {
+type AskFlightTrackerOptions = {
   settleMs?: number;
   onExpire?: (key: string) => void;
   clock?: HoldClock;
@@ -297,7 +297,7 @@ export class AskFlightTracker {
   }
 }
 
-export type ChoicePressGuardOptions = {
+type ChoicePressGuardOptions = {
   clearAfterLiftMs?: number;
   clock?: HoldClock;
 };

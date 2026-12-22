@@ -9,7 +9,7 @@ line and SHA-256 all match one open row. This is navigation only. The frame
 does not receive any data. Editing still goes through the existing task
 review and source checks. Avoid fuzzy relocation and any fallback by title
 or task reference. A stale link offers the reader the original note. Older
-clients and disabled trials retain the normal source link from ADR 0046.
+clients keep the normal source link from ADR 0046.
 
 ## Compare a Space card with its sources
 

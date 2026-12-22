@@ -77,7 +77,7 @@ function firstPageIn(root: string, folder: string): string | undefined {
 }
 
 /**
- * Create a space folder for a folder or page agent: manifest (P1) and starter page (T7.12).
+ * Create a space folder for a folder or page agent: manifest and starter page.
  * Refuses the vault agent, archived agents, and agents that already have a space.
  */
 export function createSpace(

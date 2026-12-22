@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://kdpa-llc.github.io/peers/specs/task-versions.schema.json",
   "title": "Task versions",
-  "description": "Optional expect_hashes field on an existing task action or batch. Required for a Rooms deletion. Each affected vault path maps to the lower-case SHA-256 of the reviewed bytes.",
+  "description": "The expect_hashes field on an existing task action or batch. Required for a deletion and for a change of dates, optional for the other actions. Each affected vault path maps to the lower-case SHA-256 of the reviewed bytes.",
   "type": "object",
   "minProperties": 1,
   "maxProperties": 200,

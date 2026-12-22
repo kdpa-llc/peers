@@ -3,57 +3,70 @@
 :root {
   color-scheme: light;
 
-  /* Colour (LOOK L1.1) */
-  --bg: #F4F5F7;
-  --panel: #FFFFFF;
+  /* Colour */
+  --bg: #F1F6F8;
   --surface: #FFFFFF;
-  --surface-2: #EAECEF;
-  --hover: rgba(15, 23, 42, 0.045);
-  --active: #EBF1FE;
-  --text: #111827;
-  --text-2: #334155;
-  --muted: #4B5769;
-  --faint: #6B778C;
-  --line: #E5E9F0;
-  --line-strong: #CBD3DF;
-  --field-line: #64748B;
-  --input-border: #7E8BA0;
-  --bubble-mine-bg: #E8EFFC;
-  --bubble-mine-fg: #111827;
-  --accent: #18233A;
+  --panel: var(--surface); /* app frames and older artifacts use this name */
+  --surface-2: #EDF3F6;
+  --active: #D8F4EC;
+  --text: #102638;
+  --muted: #4E6375;
+  --line: #DEE8ED;
+  --field-line: #62788A;
+  --edge: #18746A;
+  --accent: #00675F;
   --accent-contrast: #FFFFFF;
-  --accent-text: #2452B8;
-  --accent-soft: #EBF1FE;
+  --accent-text: #006259;
+  --accent-soft: #EBFAF5;
+  --danger: #A9291B;
+  --warning: #FFF3D8;
+  --warning-ink: #754613;
+  --message: var(--accent);
+  --on-message: var(--accent-contrast);
+  --answer: #FFFFFF;
+  --answer-rim: transparent;
+  --sky: #CEF1FB;
+  --sun: #BD6600;
+  --hover: rgba(16, 38, 56, 0.045);
+  --text-2: #2F4759;
+  --faint: #62788A;
+  --line-strong: #C2D2DB;
   --attention: #A84A06;
   --attention-dot: #EA580C;
   --attention-soft: #FFF4E8;
   --working: #047857;
   --working-dot: #0C8C5D;
-  --info: #2563EB;
-  --info-dot: #3B82F6;
-  --danger: #B91C1C;
+  --info: #1B55BA;
+  --info-dot: #18746A;
   --danger-soft: #FEF2F2;
   --success: #047857;
-  --changed: rgba(15, 23, 42, 0.045);
   --ink: #2563EB;
   --highlight: rgba(247, 195, 37, 0.38);
-  --code-bg: #EAECEF;
+  --code-bg: #EDF3F6;
   --scrim: rgba(15, 23, 42, 0.28);
   --toast-bg: #18233A;
   --toast-fg: #FFFFFF;
+  --shadow-rest: 0 2px 5px rgb(20 54 73 / 5%), 0 0 0 1px rgb(20 54 73 / 4%);
+  --shadow-lift: 0 5px 16px rgb(18 54 70 / 9%), 0 1px 4px rgb(18 54 70 / 7%);
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 16px rgba(15, 23, 42, 0.045);
   --shadow-pop: 0 14px 36px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.07);
-  /* Old name, kept because the stylesheets use it. */
-  --shadow-float: var(--shadow-card);
   --crew-shadow: rgba(20, 33, 61, 0.22);
   --shimmer-base: var(--surface-2);
   --shimmer-sheen: rgba(255, 255, 255, 0.72);
   --shimmer-glint: #49566C;
 
+  /* The Home illustration */
+  --coast-cloud: #FFFFFF;
+  --coast-ridge: #9EDCCB;
+  --coast-hill: #79C6B8;
+  --coast-water: #D0F3EE;
+  --coast-bank: #50AA94;
+  --coast-wood: #2F8C79;
+
   /* A resting answer is still readable while pointer input is held. */
   --resting-answer-opacity: 0.75;
 
-  /* Crew colours (LOOK L1.2): the same in day and night. Red, sky, brown and yellow come in C2. */
+  /* Crew colours (LOOK L1.2): the same in day and night. */
   --hue-teal: #12B5A6;
   --hue-indigo: #3D5AF1;
   --hue-amber: #F5A524;
@@ -67,26 +80,27 @@
   --hue-brown: #9C6B4F;
   --hue-yellow: #F7C325;
 
-  /* Type (LOOK L1.3). Desktop sizes; the phone sizes are in the block at the end. */
+  /* Type. Sizes follow the reader's browser text size; the phone block below makes them larger. */
   --font-display: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
   --font-read: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  --fs-tab: 11px;
-  --fs-caption: 12px;
-  --fs-ui: 14px;
-  --fs-body: 15px;
-  --fs-lead: 17px;
-  --fs-read: 17px;
-  --fs-h2: 22px;
-  --fs-h1: 30px;
-  --fs-display: 48px;
-  --fs-home-title: 34px;
+  --fs-tab: 0.6875rem;
+  --fs-caption: 0.75rem;
+  --fs-ui: 0.875rem;
+  --fs-body: 0.9375rem;
+  --fs-lead: 1.0625rem;
+  --fs-read: 1.0625rem;
+  --fs-h2: 1.375rem;
+  --fs-h1: 1.875rem;
+  --fs-display: 3rem;
+  --fs-home-title: 2.125rem;
 
   /* Shape (LOOK L1.4) */
   --r-tiny: 6px;
   --r-control: 10px;
   --r-card: 18px;
+  --r-room: 20px;
   --r-sheet: 24px;
   --r-pill: 999px;
 
@@ -100,11 +114,10 @@
   --sp-7: 32px;
   --sp-8: 48px;
 
-  /* Sizes (LOOK L1.4). The code resizes --tree-w, so --side-w follows it. */
+  /* Sizes (LOOK L1.4). The code resizes --tree-w. */
   --app-rail-w: 64px;
   --canvas-max: 1280px;
   --tree-w: 280px;
-  --side-w: var(--tree-w);
   --bot-w: 380px;
   --rail-w: 44px;
   --head-h: 56px;
@@ -119,59 +132,70 @@
 
 :root[data-theme="night"] {
   color-scheme: dark;
-  --bg: #0D111A;
-  --panel: #151B28;
-  --surface: #151B28;
-  --surface-2: #1E2738;
+  --bg: #0B1620;
+  --surface: #142432;
+  --surface-2: #203442;
+  --active: #133D3A;
+  --text: #F1F7FA;
+  --muted: #B3C6D3;
+  --line: #2A404E;
+  --field-line: #A5BFCE;
+  --edge: #90CEBF;
+  --accent: #8AEBD7;
+  --accent-contrast: #082925;
+  --accent-text: #87EAD4;
+  --accent-soft: #163032;
+  --danger: #FFAB9F;
+  --warning: #382811;
+  --warning-ink: #FFDA95;
+  --message: #155B56;
+  --on-message: #F0FFFA;
+  --answer: #26534D;
+  --answer-rim: #6BA69C;
+  --sky: #15334A;
+  --sun: #FFE393;
   --hover: rgba(241, 245, 249, 0.06);
-  --active: #212F49;
-  --text: #F1F5F9;
-  --text-2: #CBD5E1;
-  --muted: #9AA8BE;
-  --faint: #6E7E99;
-  --line: #232D40;
-  --line-strong: #324059;
-  --field-line: #7B8EAE;
-  --input-border: #5E7296;
-  --bubble-mine-bg: #233350;
-  --bubble-mine-fg: #F1F5F9;
-  --accent: #F1F5F9;
-  --accent-contrast: #0D111A;
-  --accent-text: #7CB3FF;
-  --accent-soft: #1E2D4A;
+  --text-2: #D3E0E8;
+  --faint: #8CA5B5;
+  --line-strong: #3C5665;
   --attention: #FDBA74;
   --attention-dot: #FB923C;
   --attention-soft: rgba(251, 146, 60, 0.15);
   --working: #34D399;
   --working-dot: #34D399;
-  --info: #7CB3FF;
-  --info-dot: #7CB3FF;
-  --danger: #FCA5A5;
+  --info: #9DC6FF;
+  --info-dot: #90CEBF;
   --danger-soft: rgba(248, 113, 113, 0.15);
   --success: #34D399;
-  --changed: rgba(241, 245, 249, 0.06);
   --ink: #7CB3FF;
   --highlight: rgba(247, 195, 37, 0.30);
-  --code-bg: #1E2738;
+  --code-bg: #203442;
   --scrim: rgba(0, 0, 0, 0.55);
   --toast-bg: #F1F5F9;
   --toast-fg: #0D111A;
+  --shadow-rest: 0 2px 7px rgb(0 8 16 / 16%), 0 0 0 1px rgb(182 236 245 / 6%);
+  --shadow-lift: 0 4px 15px rgb(0 6 14 / 30%), 0 0 0 1px rgb(180 237 250 / 9%);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 20px rgba(0, 0, 0, 0.25);
   --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.3);
   --crew-shadow: rgba(0, 0, 0, 0.5);
   --shimmer-base: var(--surface-2);
   --shimmer-sheen: rgba(244, 246, 251, 0.14);
   --shimmer-glint: rgba(255, 255, 255, 0.92);
+  --coast-cloud: #4A7486;
+  --coast-ridge: #35666C;
+  --coast-hill: #25515C;
+  --coast-water: #2B676A;
+  --coast-bank: #164B4D;
+  --coast-wood: #0C3437;
 }
 
 @media (max-width: 819px) {
   :root {
-    --fs-tab: 12px;
-    --fs-caption: 13px;
-    --fs-ui: 15px;
-    --fs-body: 16px;
-    --fs-h2: 22px;
-    --fs-h1: 26px;
-    --fs-display: 34px;
+    --fs-tab: 0.75rem;
+    --fs-caption: 0.8125rem;
+    --fs-ui: 0.9375rem;
+    --fs-body: 1rem;
+    --fs-h1: 1.625rem;
+    --fs-display: 2.125rem;
   }
 }

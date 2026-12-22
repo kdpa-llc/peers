@@ -1,10 +1,9 @@
 /**
  * Pure rules for the phone chat form and shared chat composer (LAYOUT.md C15.3).
  */
-import type { BotStatus, LiveWork, ThreadView } from "../types.ts";
-import { cleanOneLine } from "./agents.ts";
+import type { BotStatus, ThreadView } from "../types.ts";
 
-export type PhoneAlertInput = {
+type PhoneAlertInput = {
   bot: Pick<BotStatus, "state" | "needs_review" | "open_asks" | "last_error" | "paused">;
   showThreads: boolean;
   threadId: string | null;
@@ -12,7 +11,7 @@ export type PhoneAlertInput = {
   threads: readonly Pick<ThreadView, "id" | "ask">[];
 };
 
-export type PhoneAlertDecision = {
+type PhoneAlertDecision = {
   show: boolean;
   tone: "" | "attention" | "error";
   /** Optional override when the bot's default statusText would repeat the on-screen ask. */
@@ -57,7 +56,7 @@ export function phoneBotAlert(input: PhoneAlertInput): PhoneAlertDecision {
   return { show: false, tone: "" };
 }
 
-export type ComposerChipsInput = {
+type ComposerChipsInput = {
   phoneForm: boolean;
   hasPage: boolean;
   pageAttached: boolean;
@@ -67,7 +66,7 @@ export type ComposerChipsInput = {
   hasText: boolean;
 };
 
-export type ComposerChipsDecision = {
+type ComposerChipsDecision = {
   showBar: boolean;
   showPageChip: boolean;
   showAddPageChip: boolean;
@@ -109,7 +108,7 @@ export function shouldShowComposerChips(input: ComposerChipsInput): ComposerChip
   };
 }
 
-export type ChatComposerEnterInput = {
+type ChatComposerEnterInput = {
   key: string;
   shiftKey: boolean;
   metaKey: boolean;
@@ -120,7 +119,7 @@ export type ChatComposerEnterInput = {
   mentionsOpen: boolean;
 };
 
-export type ChatComposerEnterAction = "pick-mention" | "send" | "newline";
+type ChatComposerEnterAction = "pick-mention" | "send" | "newline";
 
 /**
  * Decide what Enter does in the chat composer across every form (LAYOUT.md C15.3).
@@ -140,7 +139,7 @@ export function chatComposerEnterAction(input: ChatComposerEnterInput): ChatComp
   return "newline";
 }
 
-export type MergedChatDraft = {
+type MergedChatDraft = {
   text: string;
   selectionStart: number;
   selectionEnd: number;
@@ -269,7 +268,7 @@ export function mergeFailedChatDraft(
 
 export type WorkPhase = "sending" | "working" | "settling" | "none";
 
-export type WorkPhaseInput = {
+type WorkPhaseInput = {
   working: boolean;
   lastMessageRole?: string;
   lastMessagePending?: boolean;
@@ -306,25 +305,6 @@ export function workPhase(input: WorkPhaseInput): WorkPhase {
     && input.now - input.lastSendAt < SENDING_GRACE_MS;
   if (pendingSend || recentSend) return "sending";
   return "none";
-}
-
-/**
- * Pick the single concise live status label shown on the work line.
- * Activity wins when present so live engine steps (and e2e overrides) always surface;
- * falls back to the active tool step, "Writing…", "Thinking…", or "Starting…".
- */
-export function workLabel(
-  phase: WorkPhase,
-  live: LiveWork | null | undefined,
-  threadActivity?: string | null,
-  botActivity?: string | null,
-): string {
-  if (phase === "sending") return "Sending…";
-  const activity = cleanOneLine(threadActivity ?? undefined) || cleanOneLine(botActivity ?? undefined);
-  const running = live?.steps.findLast((s) => s.status === "running");
-  if (running) return activity || running.summary;
-  if (live?.text && !activity) return "Writing…";
-  return activity || (live?.text ? "Writing…" : live?.thinking ? "Thinking…" : "Starting…");
 }
 
 /** Trim live thinking text to its last ~maxChars on a clean word boundary for inline preview. */

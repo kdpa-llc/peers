@@ -3,11 +3,12 @@
  * nothing else talks to the server.
  */
 import { decisionKey, deliveryLabel, type DecisionReceipt, type DecisionStatus, type Delivery } from "./lib/decisions.ts";
-import { applyRooms, roomsEnabled, roomsOffered, roomsRequested } from "./lib/rooms.ts";
 import { api, newKey, q } from "./lib/api.ts";
 import { ChatDrafts, isLocalChatThread, shouldOpenCreatedThread } from "./lib/chat.ts";
 import {
-  agentNeedsCompanion, applyBotActivity, canDuoSidebarColumn, groupOrder, hasDuoSidebar, homeLayoutFor, levelFor, migrateTreeStorage, nextCompanionState, ownerOfPath, pageHeaderFor, sidebarFormFor, type CompanionAction, type PageHeaderSpec,
+  agentNeedsCompanion, applyBotActivity, canDuoSidebarColumn, groupOrder, hasDuoSidebar, levelFor,
+  migrateTreeStorage, nextCompanionState, ownerOfPath, pageHeaderFor, sidebarFormFor, type CompanionAction,
+  type PageHeaderSpec,
 } from "./lib/agents.ts";
 import { commentToolsFor, isCommenting, type Tool } from "./lib/comments.ts";
 import { type DuoGeometry, type DuoPreference } from "./lib/duo.ts";
@@ -19,11 +20,9 @@ import { parseTasksRouteHash, tasksRouteHash } from "./lib/tasks.ts";
 import type { BotStatus, BotStreamEvent, BriefSettings, BriefStart, BriefStatus, ChatAttachment, Conversation, DeletedPageInfo, Layout, LiveThreadUpdate, Mentioned, Message, Note, PageData, PageVersionsResponse, Route, SourceRow, SpaceCard, SpaceInfo, StateResponse, T3Links, TaskList, ThreadView, TrailNote, TreeNode, UserInfo } from "./types.ts";
 import { confirmDialog } from "./ui/common.ts";
 
-export const HAS_TASKS = true;
-
 export type Theme = "system" | "day" | "night";
 export type { Tool } from "./lib/comments.ts";
-export type TreeMode = "auto" | "pinned" | "floating";
+type TreeMode = "auto" | "pinned" | "floating";
 
 export type State = {
   ready: boolean;
@@ -171,7 +170,7 @@ function savedTheme(): Theme {
 
 function recentKey(): string {
   const { user, vault } = store.get();
-  return user && vault && document.documentElement.hasAttribute("data-rooms")
+  return user && vault
     ? "recent." + vault.id + "." + user.id : "recent";
 }
 
@@ -356,7 +355,7 @@ let levelSwitch: { key: string; depth: number; route: Route; from: string } | un
 
 export function go(route: Route): void {
   const hash = routeHash(route);
-  if (roomsEnabled("reading") && route.view === "page" && location.hash !== hash && !history.state?.roomsSearch) {
+  if (route.view === "page" && location.hash !== hash && !history.state?.roomsSearch) {
     const s = store.get();
     const source = levelFor(s.route, s.page, s.bots);
     if (source && ownerOfPath(route.path, s.owners, s.bots) === source.bot.id) {
@@ -406,10 +405,10 @@ export function replaceRoute(route: Route): void {
 export async function applyRoute(route: Route, hash = routeHash(route), bootHome = false): Promise<void> {
   // Tab changes are root selections. Record the invoking tab on this history entry,
   // so Back from a file, question or setting returns to the same directory.
-  if (route.view === "today" && roomsEnabled("shell") && !history.state?.roomsTab) {
+  if (route.view === "today" && !history.state?.roomsTab) {
     history.replaceState({ ...history.state, roomsTab: store.get().tab, roomsDir: currentFolderKey }, "");
   }
-  const returnTab = route.view === "today" && roomsEnabled("shell") ? history.state?.roomsTab : undefined;
+  const returnTab = route.view === "today" ? history.state?.roomsTab : undefined;
   if (returnTab === "files") currentFolderKey = history.state?.roomsDir ?? "";
   if (routeHistory[routeHistory.length - 1] === hash) {
     // Rerender, not a move.
@@ -474,7 +473,7 @@ export async function applyRoute(route: Route, hash = routeHash(route), bootHome
     } else if (route.view === "tasks") {
       await loadTasks();
     } else if (route.view === "needs") {
-      await loadToday(roomsEnabled("decisions")).catch(() => {});
+      await loadToday(true).catch(() => {});
     }
   }
 }
@@ -544,7 +543,7 @@ export function browseFolder(path: string, how: "enter" | "up" | "reveal" = "ent
 export function finishLevelSwitch(): void {
   const next = levelSwitch;
   levelSwitch = undefined;
-  if (!next || !roomsEnabled("reading")) return;
+  if (!next) return;
   const visit = projectVisit();
   if (!visit || visit.key !== next.key || visit.depth !== 0) return;
   const same = location.hash === next.from;
@@ -560,7 +559,7 @@ export function finishLevelSwitch(): void {
 /** Same-hash folder visits fire popstate, but never hashchange. */
 export function restoreFilesVisit(): void {
   const s = store.get();
-  if (roomsEnabled("shell") && s.route.view === "today" && routeFromHash().view === "today"
+  if (s.route.view === "today" && routeFromHash().view === "today"
     && history.state?.roomsTab && ["home", "agents", "files"].includes(history.state.roomsTab)) {
     void applyRoute({ view: "today" });
   }
@@ -568,7 +567,7 @@ export function restoreFilesVisit(): void {
 
 /** Pick a root tab on the phone. */
 export function showTab(tab: State["tab"]): void {
-  if (roomsEnabled("shell") && store.get().route.view === "today") {
+  if (store.get().route.view === "today") {
     history.replaceState({ ...history.state, roomsTab: tab, roomsDir: currentFolderKey }, "");
   }
   store.set({
@@ -686,7 +685,7 @@ const pendingPins = new Set<string>();
  * a late response or a repeated request cannot toggle the wrong way. */
 export async function setHomePin(path: string, pinned: boolean): Promise<void> {
   const { homePins, user, vault } = store.get();
-  if (!roomsEnabled("decisions") || !homePins || !user || !vault || pendingPins.has(path)
+  if (!homePins || !user || !vault || pendingPins.has(path)
     || homePins.includes(path) === pinned) return;
   pendingPins.add(path);
   const sameReader = () => !store.get().needsPairing && store.get().user?.id === user.id && store.get().vault?.id === vault.id;
@@ -716,18 +715,17 @@ export function loadState(opts?: { timeoutMs?: number; includeHome?: boolean }):
     try {
       const generation = todayGeneration;
       const pinGen = pinGeneration;
-      const endpoint = opts?.includeHome ? "/api/state?rooms=home"
-        : roomsRequested("decisions") ? "/api/state?rooms=pins" : "/api/state";
+      const endpoint = opts?.includeHome ? "/api/state?home=1"
+        : "/api/state";
       const s = await readWithActivity(() => api.get<StateResponse>(endpoint, opts), patchTodayActivity);
-      applyRooms(s.rooms);
-      if (roomsEnabled("shell")) applyTheme(store.get().theme);
-      const bootstrap = opts?.includeHome && generation === todayGeneration && roomsEnabled("decisions") && s.today;
+      applyTheme(store.get().theme);
+      const bootstrap = opts?.includeHome && generation === todayGeneration && s.today;
       const pins = s.home_pins ?? s.today?.home_pins;
       const current = store.get();
       const newReader = current.user?.id !== s.user?.id || current.vault?.id !== s.vault.id;
       store.set({
         ...(newReader || pinGen === pinGeneration && generation === todayGeneration
-          ? { homePins: roomsEnabled("decisions") && Array.isArray(pins) ? pins : null } : {}),
+          ? { homePins: Array.isArray(pins) ? pins : null } : {}),
         ...(bootstrap ? { today: { ...bootstrap, bots: s.bots }, todayError: null } : {}),
         vault: s.vault,
         user: s.user ?? null,
@@ -796,30 +794,27 @@ export function loadToday(fresh = false): Promise<void> {
   const pinGen = pinGeneration;
   todayInFlight = (async () => {
     try {
-      const rooms = roomsEnabled("decisions");
       const route = store.get().route;
-      const visit = rooms && route.view === "needs" && !route.updates;
+      const visit = route.view === "needs" && !route.updates;
       const t = await readWithActivity(() => api.get<{
         home_pins?: string[]; bots?: BotStatus[]; receipts?: DecisionReceipt[]; needs_you?: { asks?: { thread_id: string; message_id: string }[] };
-      }>(rooms ? "/api/today?rooms=1" + (visit ? "&visit=1" : "") : "/api/today"), patchTodayActivity);
+      }>("/api/today" + (visit ? "?visit=1" : "")), patchTodayActivity);
       if (gen !== todayGeneration || store.get().needsPairing) return;
-      if (rooms) {
-        for (const item of t.receipts ?? []) {
-          const key = decisionKey(item.thread_id, item.message_id);
-          const local = deliveries.get(key);
-          if (local && local.state !== "sending" && item.state === "sent") local.state = "sent";
-        }
-        // The server may remove the question while an acceptance is still in transit.
-        // Keep the exact original card pinned and disabled until the POST settles.
-        const asks = t.needs_you?.asks;
-        if (asks) for (const old of store.get().today?.needs_you?.asks ?? []) {
-          const k = decisionKey(old.thread_id, old.message_id);
-          if (deliveries.get(k)?.state === "sending"
-            && !asks.some((a) => decisionKey(a.thread_id, a.message_id) === k)) asks.unshift(old);
-        }
+      for (const item of t.receipts ?? []) {
+        const key = decisionKey(item.thread_id, item.message_id);
+        const local = deliveries.get(key);
+        if (local && local.state !== "sending" && item.state === "sent") local.state = "sent";
+      }
+      // The server may remove the question while an acceptance is still in transit.
+      // Keep the exact original card pinned and disabled until the POST settles.
+      const asks = t.needs_you?.asks;
+      if (asks) for (const old of store.get().today?.needs_you?.asks ?? []) {
+        const k = decisionKey(old.thread_id, old.message_id);
+        if (deliveries.get(k)?.state === "sending"
+          && !asks.some((a) => decisionKey(a.thread_id, a.message_id) === k)) asks.unshift(old);
       }
       store.set({ today: t, todayError: null, ...(pinGen === pinGeneration
-        ? { homePins: rooms && Array.isArray(t.home_pins) ? t.home_pins : null } : {}) });
+        ? { homePins: Array.isArray(t.home_pins) ? t.home_pins : null } : {}) });
     } catch (err) {
       if (gen !== todayGeneration) return;
       if ((err as { status?: number })?.status !== 401) {
@@ -857,7 +852,7 @@ export async function loadSources(botId: string): Promise<void> {
 }
 
 let trailSeq = 0;
-export async function loadTrail(): Promise<void> {
+async function loadTrail(): Promise<void> {
   const s = store.get();
   const t = s.trail;
   if (!t) {
@@ -961,7 +956,7 @@ export async function openPage(path: string, opts: { keepScroll?: boolean } = {}
     }
     // Opening a page is looking at it: what changed stays marked on screen, and is not
     // marked again next time.
-    if (!sameContent && page.change && page.hash && !(roomsEnabled("decisions") && page.change.outside_scope)) {
+    if (!sameContent && page.change && page.hash && !(page.change.outside_scope)) {
       void markSeen(page.path, page.hash);
     }
   } catch (err) {
@@ -1008,7 +1003,7 @@ export async function loadNotes(): Promise<void> {
   if (route.view === "page" && route.path === page.path) store.set({ notes: notes.notes });
 }
 
-export function expandTo(path: string): void {
+function expandTo(path: string): void {
   const parts = path.split("/");
   const expanded = { ...store.get().expanded };
   let changed = false;
@@ -1222,7 +1217,7 @@ export async function loadConversation(threadId: string): Promise<void> {
   let c: Conversation;
   try {
     c = await readWithActivity(
-      () => readWithStream(() => api.get<Conversation>(`/api/threads/${encodeURIComponent(threadId)}${roomsEnabled("decisions") ? "?rooms=1" : ""}`), patchConversationStream),
+      () => readWithStream(() => api.get<Conversation>(`/api/threads/${encodeURIComponent(threadId)}`), patchConversationStream),
       patchConversationActivity,
     );
   } catch (error) {
@@ -1477,7 +1472,7 @@ async function pickDecision(
   let result: Delivery = "sent";
   try {
     const response = await api.post<{ thread_id: string }>(`/api/bots/${q(bot)}/messages`, {
-      text, thread_id: thread, ask_message_id: message, client_key: record.key, rooms: true,
+      text, thread_id: thread, ask_message_id: message, client_key: record.key,
     }, { timeoutMs: 25_000 });
     if (response?.thread_id !== thread) throw new Error("Unverified response");
   } catch (error) {
@@ -1513,11 +1508,7 @@ export async function answerAsk(
   onPostAnswered?: (result: AskAnswerResult) => void,
   opts: { notify?: boolean } = {},
 ): Promise<void> {
-  if (roomsEnabled("decisions") && askMessageId) {
-    if (!roomsOffered("decisions")) {
-      toast("Answers are paused. Copy any drafts, then reload to check the question.", { error: true });
-      return;
-    }
+  if (askMessageId) {
     return pickDecision(botId, threadId, askMessageId, text, onPostAnswered, opts.notify !== false);
   }
   try {
@@ -1525,7 +1516,6 @@ export async function answerAsk(
       text,
       thread_id: threadId,
       client_key: newKey("msg"),
-      ...(askMessageId ? { ask_message_id: askMessageId } : {}),
     });
   } catch (err) {
     if ((err as { status?: number })?.status === 409) {
@@ -1615,7 +1605,7 @@ export function applyTheme(theme: Theme): void {
   const night = theme === "night" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.dataset.theme = night ? "night" : "day";
   const meta = document.querySelector('meta[name="theme-color"]');
-  const tint = roomsEnabled("shell") ? (night ? "#0B1620" : "#F1F6F8") : (night ? "#0E1626" : "#EEF2F7");
+  const tint = night ? "#0B1620" : "#F1F6F8";
   meta?.setAttribute("content", tint);
 }
 
@@ -1814,7 +1804,7 @@ export function isPanelPinnedNow(s: State = store.get()): boolean {
   return sidebarForm(s) === "pinned";
 }
 
-export function applyCompanionAction(
+function applyCompanionAction(
   action: CompanionAction,
   opts: { route?: Route; agentId?: string | null; routeChanged?: boolean } = {},
 ): void {

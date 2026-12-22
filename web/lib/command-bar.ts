@@ -7,7 +7,7 @@ import type { SearchResult } from "../types.ts";
 
 export type CommandBarMode = "search" | "ask" | "capture";
 
-export type CommandBarModeDef = {
+type CommandBarModeDef = {
   id: CommandBarMode;
   label: string;
   placeholder: string;
@@ -57,7 +57,7 @@ export function modeKeyHints(mode: CommandBarMode, hasVault: boolean): string[] 
  * Choose the marked Search row index (C10.3):
  * - In ordinary mode, a row under "Actions" is never marked by itself (-1 when only Actions remain).
  * - When preserving selection after results arrive, keep the row the owner chose when it is still present.
- * - Outside ordinary mode, preserve legacy palette behavior (first row marked).
+ * - Outside ordinary mode, the first row is marked.
  */
 export function resolveSearchActiveIndex(
   items: readonly { key?: string; group: string }[],
@@ -88,7 +88,7 @@ export type VaultSendKind = "home" | "ask" | "capture";
 
 export type VaultSendAction = { label: string; run: () => void };
 
-export type VaultSendDeps = {
+type VaultSendDeps = {
   sendNew: (botId: string, text: string) => Promise<{ threadId?: string }>;
   openChat: (botId: string, threadId?: string) => void;
   notify: (text: string, action: VaultSendAction) => void;
@@ -148,7 +148,7 @@ export type SearchClock = {
   clearTimeout: (handle: unknown) => void;
 };
 
-export type TextSearchOptions = {
+type TextSearchOptions = {
   search: (query: string, signal: AbortSignal) => Promise<SearchResult[]>;
   onResults: (query: string, results: SearchResult[]) => void;
   onError?: (err: unknown) => void;

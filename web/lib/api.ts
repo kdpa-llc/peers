@@ -10,7 +10,7 @@ export class ApiError extends Error {
   }
 }
 
-export type RequestOptions = { timeoutMs?: number; signal?: AbortSignal };
+type RequestOptions = { timeoutMs?: number; signal?: AbortSignal };
 
 let onUnauthorized: () => void = () => {};
 export function setUnauthorizedHandler(fn: () => void): void { onUnauthorized = fn; }

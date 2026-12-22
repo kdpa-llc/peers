@@ -3,7 +3,6 @@ import { h } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { ago } from "../lib/time.ts";
 import { formatLevelCount, levelTabAriaLabel, ownerOfPath, type SpaceLevel } from "../lib/agents.ts";
-import { roomsEnabled } from "../lib/rooms.ts";
 import { allFiles, go, replaceLevel, store } from "../state.ts";
 import type { BotStatus, Route, TreeNode } from "../types.ts";
 import { skeletonLines } from "./common.ts";
@@ -21,7 +20,7 @@ function isUnderSources(path: string, sources: string[]): boolean {
 }
 
 /** Markdown and Org pages owned by `bot`, sorted by path. */
-export function ownedNotes(bot: BotStatus): string[] {
+function ownedNotes(bot: BotStatus): string[] {
   const s = store.get();
   if (!s.tree) return [];
   const out: string[] = [];
@@ -46,13 +45,12 @@ export function levelCounts(bot: BotStatus): { notes?: number; sources?: number 
 }
 
 /**
- * Rooms reading (SPEC §6, Keeping your place): a level switch inside one project replaces the
+ * Keeping your place (SPEC §6): a level switch inside one project replaces the
  * previous level entry, so Back leaves the project in one step instead of walking the levels.
- * Opening an individual file still pushes. Off the trial, every switch pushes as before.
+ * Opening an individual file still pushes.
  */
 function moveTo(route: Route): void {
-  if (roomsEnabled("reading")) replaceLevel(route);
-  else go(route);
+  replaceLevel(route);
 }
 
 function navigateLevel(bot: BotStatus, target: SpaceLevel): boolean {
@@ -179,13 +177,11 @@ export function sourcesView(bot: BotStatus): Node {
       title: src.path,
       onclick: () => go({ view: "page", path: src.path }),
     },
-      roomsEnabled("reading")
-        ? h("span", { class: "room-source-icon" }, icon(sourceIcon(src.kind), 21))
-        : icon(sourceIcon(src.kind), 20),
+      h("span", { class: "room-source-icon" }, icon(sourceIcon(src.kind), 21)),
       h("span", { class: "source-body" },
         h("span", { class: "source-title" }, src.title),
         h("span", { class: "source-meta", title: src.updated_at }, meta)),
-      roomsEnabled("reading") ? icon("chevronRight", 16) : null);
+      icon("chevronRight", 16));
   });
 
   return h("div", { class: "page-frame sources-view" }, ...head, h("div", { class: "sources-list" }, ...rows));

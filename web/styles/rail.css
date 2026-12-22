@@ -12,7 +12,7 @@
 html[data-duo-mode] #app.app:is(.panel-pinned, .panel-peek, .duo-inline-tree) > .app-rail {
   width: var(--ar-wide-w, var(--tree-w));
   border-radius: var(--r-card);
-  background: var(--panel);
+  background: var(--surface);
   box-shadow: var(--shadow-card);
 }
 html[data-duo-mode] #app.app.panel-peek > .app-rail {
@@ -29,7 +29,7 @@ html[data-duo-mode] .app-rail.ar-covering::before {
   z-index: -1;
   width: var(--ar-cover-width);
   border-radius: var(--r-card);
-  background: var(--panel);
+  background: var(--surface);
   box-shadow: var(--shadow-pop);
   pointer-events: none;
 }
@@ -86,13 +86,6 @@ html[data-duo-mode] .app-rail.ar-wide :is(.ar-btn, .ar-settings) {
 html[data-duo-mode] .app-rail.ar-wide .ar-nav .ar-btn {
   width: 100%;
   /* The extra hit area uses the gap above and below the 40 px narrow row. */
-  margin-block: var(--ar-wide-row-margin, -2px);
-}
-html[data-duo-mode] .app-rail.ar-wide .ar-settings {
-  margin-bottom: var(--ar-wide-row-margin, -2px);
-}
-html[data-duo-mode] .app-rail.ar-wide :is(.ar-btn, .ar-settings).active {
-  color: var(--accent-text);
 }
 html[data-duo-mode] .app-rail.ar-wide .ar-word {
   display: block;
@@ -104,7 +97,7 @@ html[data-duo-mode] .app-rail.ar-wide .ar-key {
 html[data-duo-mode] .app-rail.ar-wide .ar-count {
   top: var(--ar-wide-count-top, 3px);
   right: calc(100% - var(--ar-icon-button, 40px) + var(--ar-count-inset, 1px));
-  border-color: var(--panel);
+  border-color: var(--surface);
 }
 html[data-duo-mode] #app.panel-pinned:not(.panel-peek) .app-rail.ar-wide .ar-count {
   position: static;
@@ -136,20 +129,12 @@ html[data-duo-mode] .app-rail .ar-switch-row .side-switch {
   margin: -2px 0;
   padding-block: 0;
 }
-html[data-duo-mode] #app .app-rail .side-switch button,
 html[data-duo-mode] .app-rail :is(.grp-filter .chip, .tree-row) {
   min-height: var(--tap);
-}
-html[data-duo-mode] .app-rail .agent-main {
-  padding-inline-start: calc(var(--ar-face-center, var(--app-rail-w) / 2) - 8px - 17px);
 }
 html[data-duo-mode] .app-rail .agent-main > .crew {
   width: 34px;
   height: 34px;
-}
-html[data-duo-mode] .app-rail .agent-row .row-more {
-  width: var(--tap);
-  height: var(--tap);
 }
 html[data-duo-mode] .app-rail .agent-files {
   margin-left: calc(var(--ar-face-center, var(--app-rail-w) / 2) - 8px);
@@ -166,9 +151,6 @@ html[data-duo-mode] .app-rail .agent-tree-children[data-depth="2"] {
 html[data-duo-mode] .app-rail .agent-tree-children[data-depth="3"] {
   margin-left: 12px;
 }
-html[data-duo-mode] .app-rail .agent-row.nested .agent-main {
-  padding-inline-start: var(--sp-2);
-}
 html[data-duo-mode] .app-rail .agent-row.nested .agent-main > .crew {
   width: 28px;
   height: 28px;
@@ -176,12 +158,6 @@ html[data-duo-mode] .app-rail .agent-row.nested .agent-main > .crew {
 @media (min-width: 820px) and (pointer: fine) {
   html[data-duo-mode="none"] .app-rail .agent-row {
     min-height: var(--tap);
-  }
-  html[data-duo-mode="none"] .app-rail .agent-main {
-    min-height: var(--tap);
-    gap: 10px;
-    padding: 5px var(--sp-2);
-    padding-inline-start: calc(var(--ar-face-center, var(--app-rail-w) / 2) - 8px - 14px);
   }
   html[data-duo-mode="none"] .app-rail .agent-main > .crew {
     width: 28px;
@@ -227,20 +203,12 @@ html[data-duo-mode] .app-rail .agent-row.nested .agent-main > .crew {
     background: var(--accent);
     color: var(--accent-contrast);
   }
-  html[data-duo-mode="none"] .app-rail .agent-row.nested .agent-main {
-    padding-inline-end: 2px;
-  }
   html[data-duo-mode="none"] .app-rail .agent-row.nested .agent-main > .crew {
     width: 26px;
     height: 26px;
   }
   html[data-duo-mode="none"] .app-rail .agent-row.has-children .agent-tree-toggle {
-    min-width: 26px;
     padding: 0;
-  }
-  html[data-duo-mode="none"] .app-rail .agent-row.has-children .row-more {
-    width: 24px;
-    height: 24px;
   }
 }
 
@@ -437,7 +405,7 @@ html[data-duo-mode] .app-rail .ar-dot.working {
   background: var(--working-dot);
 }
 html[data-duo-mode] .app-rail .ar-dot.replied {
-  background: var(--info-dot);
+  background: var(--info);
 }
 
 html[data-duo-mode] .app-rail :is(.ar-more, .ar-settings) {
@@ -462,7 +430,6 @@ html[data-duo-mode] .app-rail .ar-settings {
   margin-top: auto;
 }
 
-
 @media (min-width: 820px) {
   html[data-duo-mode="none"] #app.app > .app-rail {
     position: relative;
@@ -474,7 +441,6 @@ html[data-duo-mode] .app-rail .ar-settings {
     width: var(--app-rail-w);
     min-height: 0;
     padding: var(--sp-2) 0;
-    background: var(--bg);
     overflow: hidden;
     --ar-inset: calc((var(--app-rail-w) - 40px) / 2);
     border-radius: 0;
@@ -577,7 +543,7 @@ html[data-duo-mode] .app-rail .ar-settings {
     background: var(--working-dot);
   }
   html[data-duo-mode="none"] .companion-dock .dock-dot.replied {
-    background: var(--info-dot);
+    background: var(--info);
   }
   html[data-duo-mode="none"] .companion-dock .dock-text {
     flex: 1;

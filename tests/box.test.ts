@@ -136,24 +136,6 @@ test("sign-in links and device codes are found in the CLIs' output", () => {
   assert.deepEqual(parseLoginOutput("codex", "starting…"), {});
 });
 
-test("the box passes only known Rooms opt-outs, with no extra privilege or mount (#10)", () => {
-  for (const runtime of ["apple", "podman", "docker"] as const) {
-    const base = { name: "n", image: "i", vault: "/v", state: "/s", port: 4777, runtime, platform: "darwin" };
-    const args = runArgs({ ...base, roomsDisable: " EVIDENCE, capture, test=ignore, --mount, capture" });
-    checkCommonIsolation(args, "/v", "/s", 4777);
-    assert.deepEqual(args.filter((_, i) => args[i - 1] === "--env"), ["PEERS_ROOMS_DISABLE=evidence,capture"]);
-    assert.ok(args.indexOf("--env") < args.indexOf("i"));
-    assert.ok(runArgs({ ...base, roomsDisable: "all" }).includes("PEERS_ROOMS_DISABLE=all"));
-    assert.deepEqual(runArgs({ ...base, roomsDisable: "unrelated" }), runArgs(base));
-    for (const value of ["0", "1"]) {
-      const defaults = runArgs({ ...base, roomsDefault: value });
-      checkCommonIsolation(defaults, "/v", "/s", 4777);
-      assert.deepEqual(defaults.filter((_, i) => defaults[i - 1] === "--env"), ["PEERS_ROOMS_DEFAULT=" + value]);
-    }
-    assert.deepEqual(runArgs({ ...base, roomsDefault: "1 --mount" }), runArgs(base));
-  }
-});
-
 test("#36 container readiness accepts both onboarding and paired starts on the expected port only", () => {
   const local = "http://127.0.0.1:4777/";
   const onboarding = local + "?pair=ABC123";

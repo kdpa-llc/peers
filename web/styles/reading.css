@@ -1,0 +1,373 @@
+/* Reading: versions, changes since the last visit, links to other notes and the prose measure. No raw agent hue is used as text. */
+
+.page-meta { flex-wrap: wrap; overflow-wrap: anywhere; }
+.rooms-history-btn { margin-left: var(--sp-1); }
+
+/* The shared modal owns width, scroll and fold placement. Let its contents
+   shrink to fit the visible segment, including the shell's padding. */
+:root .modal:has(> .rooms-change) {
+  container: rooms-review / inline-size;
+  width: 720px; overflow: auto; overscroll-behavior: contain;
+  padding: 0 clamp(12px, 4vw, 22px) 16px;
+  scroll-padding: 62px 0 16px;
+  background: var(--surface);
+  color: var(--text);
+}
+:root:not([data-duo-mode="folded-l"]) .modal:has(> .rooms-change) {
+  max-height: calc(100dvh - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+}
+.rooms-change {
+  display: flex; flex-direction: column; gap: 10px; min-width: 0;
+  width: 100%; overflow-wrap: anywhere;
+}
+.rooms-change-title {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 6px;
+  justify-content: space-between; background: var(--surface);
+  padding: 8px 0 4px;
+}
+.rooms-change h2 {
+  margin: 0; color: var(--text);
+  font: 750 1.26rem/1.23 var(--font-display); letter-spacing: -.025em;
+}
+.rooms-change > h2 { margin-top: 18px; }
+.rooms-change-title button {
+  flex: none; display: grid; place-items: center; width: 44px; height: 44px;
+  border-radius: 50%; background: var(--surface-2); color: var(--text);
+}
+:root .rooms-change-lead { margin: 0; color: var(--muted); font: 450 .94rem/1.4 var(--font-ui); }
+.rooms-change-lead b { color: var(--text); }
+.rooms-change-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.rooms-change-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.rooms-change-pair + .rooms-change-pair { border-top: 1px solid var(--line); padding-top: var(--sp-3); }
+.rooms-change-range {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0 8px;
+  color: var(--muted); font: 550 .86rem/1.35 var(--font-ui);
+}
+.rooms-context {
+  padding: 0 4px; min-height: 44px; color: var(--accent-text); font-weight: 650;
+}
+:root .rooms-change-side {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font: 600 .85rem/1.4 var(--font-ui);
+}
+.rooms-passage {
+  min-width: 0; padding: 12px 14px;
+  border-radius: 14px; background: var(--surface-2); color: var(--text);
+  font: 400 1rem/1.48 var(--font-read, var(--font-ui));
+  overflow-wrap: anywhere;
+}
+.rooms-passage p { margin: 0; white-space: pre-wrap; color: inherit; }
+.rooms-passage p + p { margin-top: var(--sp-1); }
+.rooms-passage .rooms-passage-ctx { color: var(--muted); font-size: .92em; }
+.rooms-passage .rooms-passage-gap { color: var(--muted); font-style: italic; }
+.rooms-passage .rooms-passage-ctx:not([hidden]) + .rooms-passage-changed,
+.rooms-passage .rooms-passage-changed + .rooms-passage-ctx { margin-top: 8px; }
+.rooms-passage.is-before .rooms-passage-changed,
+.rooms-passage.is-theirs {
+  border-left: 3px dashed var(--field-line); padding-left: var(--sp-2);
+}
+.rooms-passage.is-after,
+.rooms-passage.is-mine { background: var(--accent-soft); }
+.rooms-passage.is-after .rooms-passage-changed,
+.rooms-passage.is-mine {
+  border-left: 3px solid var(--edge); padding-left: var(--sp-2);
+}
+.rooms-change .btn {
+  min-width: 44px; min-height: 44px; max-width: 100%; height: auto;
+  padding: 10px 14px; white-space: normal; overflow-wrap: anywhere;
+  font: 600 .94rem/1.3 var(--font-ui); border-radius: 16px; justify-content: center;
+}
+.rooms-passage mark {
+  color: var(--text); background: var(--active); font-weight: 650;
+}
+.rooms-passage.is-before mark {
+  color: var(--warning-ink); background: var(--warning);
+}
+.rooms-comment-change { margin-top: 5px; gap: 8px; }
+@container rooms-review (min-width: 580px) {
+  .rooms-change-pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 14px;
+  }
+  .rooms-change-range { grid-column: 1 / -1; grid-row: 1; }
+  .rooms-change-pair > h3 { grid-row: 2; }
+  .rooms-change-pair > .rooms-passage { grid-row: 3; }
+  .rooms-comment-change { grid-column: 2; grid-row: 4; }
+}
+:root .rooms-change-more { margin: 0; color: var(--muted); font: 400 var(--fs-caption) / 1.4 var(--font-ui); }
+.rooms-change-status:empty { display: none; }
+:root .rooms-change-status {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-control);
+  background: var(--attention-soft);
+  color: var(--text);
+  font: 500 var(--fs-caption) / 1.4 var(--font-ui);
+}
+:root .rooms-change-actions { display: flex; gap: var(--sp-2); justify-content: flex-end; }
+.rooms-change-actions .btn,
+.rooms-change-restore .btn,
+.rooms-kept-draft .btn,
+.rooms-review-btn { min-height: var(--tap, 44px); }
+/* Restore and replace sit apart from reading actions. */
+.rooms-change-restore {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--line);
+}
+.rooms-change-restore p { flex: 1 1 220px; margin: 0; color: var(--muted); font: 400 var(--fs-caption) / 1.4 var(--font-ui); }
+.danger-text { color: var(--danger); }
+
+/* A draft kept after a save conflict. */
+.rooms-kept-draft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: var(--sp-2) 0 var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--attention);
+  border-radius: var(--r-control);
+  background: var(--attention-soft);
+  color: var(--text);
+  font: 500 var(--fs-caption) / 1.4 var(--font-ui);
+}
+.rooms-kept-draft span { flex: 1 1 200px; }
+
+/* Who can read a comment, inside the comment sheet. */
+.comment-audience { margin: var(--sp-1) 0 0; color: var(--muted); font: 400 var(--fs-caption) / 1.4 var(--font-ui); }
+
+/* Trail: a missing note is visibly not a quotation. */
+.trail .lvl-item.is-missing { border-style: dashed; }
+
+.rooms-change .actions { margin: 0; align-items: stretch; flex-wrap: wrap; }
+.rooms-change .actions .btn { flex: 1 1 auto; }
+.rooms-change .actions .btn.primary {
+  background: var(--accent); color: var(--accent-contrast);
+}
+:root .rooms-change-restore .btn {
+  color: var(--danger); font-size: .86rem; padding: 4px 0;
+}
+@container rooms-review (max-width: 420px) {
+  .rooms-change-restore { gap: 4px; }
+  .rooms-change-restore p { flex-basis: 132px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rooms-change * { transition: none; animation: none; }
+}
+
+#app .page-meta .src-btn { min-height: 44px; min-width: 44px; }
+#app .page-meta .src-btn::after { inset: 0; }
+
+/* Title and actions share the top of the reading column. */
+.room-page-name {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; margin: 3px 0 2px;
+}
+.room-page-name .page-title {
+  min-width: 0; margin: 3px 0; overflow-wrap: anywhere; color: var(--text);
+  font: 800 clamp(1.72rem, 3vw, 2.1rem)/1.15 var(--font-display); letter-spacing: -.032em;
+}
+#app .room-page-name .edit-btn {
+  display: inline-flex; flex: none; height: auto; min-height: 44px; padding-inline: 14px; margin-left: auto;
+  color: var(--accent-text); background: var(--accent-soft); font: 600 .89rem/1.25 var(--font-ui); border-radius: 24px;
+}
+#app .room-page-name .edit-btn::after { inset: 0; }
+#app .room-page-name + .page-meta {
+  margin: 0 0 18px; color: var(--muted); font: 450 .88rem/1.4 var(--font-ui);
+}
+#app .room-page-name + .page-meta .rooms-history-btn {
+  margin-inline-start: auto; padding-inline: 9px 0; background: transparent; color: var(--accent-text); font: 600 .9rem/1.3 var(--font-ui);
+}
+#app .page-head button.room-note-comment {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 44px; min-height: 44px;
+  padding: 0 11px; color: var(--accent-text); background: var(--surface); box-shadow: var(--shadow-rest); border: 0; border-radius: 22px;
+  font: 650 .89rem/1.25 var(--font-ui);
+}
+#app .page-head button.room-note-comment::after { inset: 0; }
+#app .room-note-comment .head-btn-label { display: inline; }
+#app .room-note-comment .comment-glyph { display: none; }
+#app .dock.is-floating.room-note-dock:not(.is-active) .field {
+  display: flex; align-items: center; gap: 10px; background: var(--accent-soft); padding: 7px 8px 7px 13px;
+  border-radius: 23px; box-shadow: var(--shadow-lift); border: 1px solid var(--line); color: var(--text);
+}
+#app .dock.room-note-dock .room-chat-link {
+  display: inline-flex; margin-left: auto; white-space: nowrap; gap: 5px; align-items: center; flex: none; border-radius: 24px;
+  color: var(--accent-contrast); background: var(--accent); font: 600 .88rem/1.1 var(--font-ui); padding: 12px 14px;
+}
+@media (max-width: 819px) {
+  :root[data-duo-mode="none"] #app .page-pane:has(.note-frame) .page-head,
+  :root[data-duo-mode="none"] #app .page-pane .page-head:has(.level-row) {
+    background: var(--accent-soft); border-color: transparent; border-radius: 0 0 24px 24px;
+  }
+  :root[data-duo-mode="none"] #app .page-pane .page-head .level-row {
+    height: auto; min-height: 62px; max-height: none; padding: 0 16px 10px;
+  }
+  :root[data-duo-mode="none"] #app .page-head .level-row .level-seg {
+    min-height: 50px; height: auto; flex-wrap: wrap; padding: 3px; background: var(--surface-2); border-radius: 17px;
+  }
+  :root[data-duo-mode="none"] #app .page-head .level-row .level-seg button {
+    min-height: max(44px, 1.8em); height: auto; flex: 1 0 max-content; padding: .15em .28em; border-radius: 14px; color: var(--text); font: 600 .91rem/1.2 var(--font-ui);
+  }
+  :root[data-duo-mode="none"] #app .level-row .level-seg button[aria-selected="true"] {
+    background: var(--surface); box-shadow: var(--shadow-rest); color: var(--accent-text);
+  }
+}
+@media (max-width: 355px) {
+  #app .room-note-comment .head-btn-label { display: none; }
+  #app .room-page-name + .page-meta { font-size: .8125rem; gap: 4px; }
+  #app .room-page-name + .page-meta .rooms-history-btn { font-size: .8125rem; padding-inline: 0; }
+  #app .room-note-comment .comment-glyph { display: block; }
+  #app .page-head .room-note-comment { justify-content: center; }
+}
+
+#app .dock.is-floating.room-note-dock:not(.is-active) .field {
+  height: auto; min-height: 56px; max-height: none;
+}
+#app .dock.room-note-dock .room-chat-link { min-height: 44px; }
+
+#app .page-meta .rooms-compare-btn {
+  padding: 0 9px; font-weight: 650; color: var(--accent-text); background: var(--active);
+  border-radius: 12px; flex: none;
+}
+
+/* A short prose measure on wide screens, inside the page frame.
+   Drawing and any visible freehand marks keep the full coordinate space. */
+@media (min-width: 820px) {
+  :root[data-duo-mode="none"] #app .note-frame:not(.has-text-ink) {
+    --room-prose-width: 34rem;
+  }
+  :root[data-duo-mode="none"] #app .note-frame > .room-page-name,
+  :root[data-duo-mode="none"] #app .note-frame > .room-page-name + .page-meta,
+  :root[data-duo-mode="none"] #app .note-frame > .md.page-body {
+    max-width: var(--room-prose-width, none);
+    margin-inline: auto;
+  }
+}
+
+/* A tablet drawer still owns the foreground and leaves the canvas inert.
+   If a complete reading column fits beside it, use the spare margins for
+   the drawer. Keep the same 34rem line breaks when it opens or closes. */
+@media (min-width: calc(37rem + 432px)) and (max-width: 1180px) {
+  :root[data-duo-mode="none"] #app.companion-drawer.companion-open:has(.page-note-layout > .note-frame:not(.has-text-ink)) {
+    --room-drawer: clamp(320px, calc(100vw - var(--app-rail-w) - 4 * var(--gutter) - 37rem), min(420px,var(--bot-w)));
+  }
+  :root[data-duo-mode="none"] #app.companion-drawer.companion-open:has(.page-note-layout > .note-frame:not(.has-text-ink)) > .bot-pane {
+    width: var(--room-drawer);
+  }
+  :root[data-duo-mode="none"] #app.companion-drawer.companion-open:has(.page-note-layout > .note-frame:not(.has-text-ink)) > .companion-scrim {
+    background: color-mix(in srgb, var(--scrim) 54%, transparent);
+  }
+  :root[data-duo-mode="none"] #app.companion-drawer.companion-open .page-note-layout:has(> .note-frame:not(.has-text-ink)) {
+    display: block; margin-inline-end: calc(var(--room-drawer) + var(--gutter));
+  }
+  :root[data-duo-mode="none"] #app.companion-drawer.companion-open .page-note-layout > .note-frame:not(.has-text-ink) {
+    width: 100%; min-height: 100%; margin-inline: 0; padding-inline: 16px;
+  }
+  :root[data-duo-mode="none"] #app.companion-drawer.companion-open:has(.page-note-layout > .note-frame:not(.has-text-ink)) .page-head .level-row {
+    width: calc(100% - var(--room-drawer) - var(--gutter));
+  }
+  :root[data-duo-mode="none"] #app.companion-drawer.companion-open .page-note-layout > .note-frame:not(.has-text-ink) ~ .page-margin {
+    display: none;
+  }
+}
+
+/* Keep the level selector clear of the article on both list and page routes. */
+:root[data-duo-mode="none"] #app .page-head .level-row .level-seg button::after { inset: 0; }
+@media (min-width: 820px) {
+  :root[data-duo-mode="none"] #app .page-head .level-row {
+    min-height: 58px; height: auto; padding-bottom: 9px;
+  }
+  :root[data-duo-mode="none"] #app .page-head .level-row .level-seg {
+    height: auto; min-height: 50px; padding: 3px; border-radius: 17px;
+    background: color-mix(in srgb, var(--field-line) 9%, var(--bg)); flex-wrap: wrap;
+  }
+  :root[data-duo-mode="none"] #app .level-row .level-seg button {
+    border-radius: 14px; min-height: 44px; height: auto; flex: 1 0 max-content; font: 600 .91rem/1.25 var(--font-ui);
+  }
+  :root[data-duo-mode="none"] #app .level-row .level-seg button[aria-selected="true"] {
+    background: var(--surface); color: var(--accent-text); box-shadow: var(--shadow-rest);
+  }
+  :root[data-duo-mode="none"] #app .page-head-row .page-head-id .crumbs { font-size: .9rem; }
+  :root[data-duo-mode="none"] #app .page-head-row .page-head-id .crumbs .current { font-size: 1rem; }
+  :root[data-duo-mode="none"] #app .page-head .page-actions .icon-btn,
+  :root[data-duo-mode="none"] #app .page-head .tool-seg > .note-comment {
+    width: 44px; height: 44px; border-radius: 50%; border: none; box-shadow: var(--shadow-rest);
+    background: var(--surface); color: var(--text);
+  }
+  :root[data-duo-mode="none"] #app .page-head .page-actions .icon-btn:hover,
+  :root[data-duo-mode="none"] #app .page-head .tool-seg > .note-comment:hover { background: var(--active); }
+}
+:root .page-ver-menu { background: var(--surface); border: none; border-radius: 19px; padding: 6px; }
+.page-ver-menu.sheet { width: 100%; max-width: 100%; border-radius: 24px 24px 0 0; padding: 10px 16px max(16px,env(safe-area-inset-bottom)); }
+.rooms-history-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 2px 6px 10px 12px;
+}
+.rooms-history-head h2 { color: var(--text); font: 750 1.34rem/1.2 var(--font-display); letter-spacing: -.028em; margin: 0; }
+:root .page-ver-menu .rooms-history-head .icon-btn {
+  display: grid; place-items: center; flex: none; min-width: 44px; width: 44px; height: 44px; padding: 0;
+  color: var(--muted); border-radius: 50%; background: var(--surface-2);
+}
+.page-ver-menu .rooms-history-head .icon-btn::after { inset: 0; }
+.page-ver-menu .ver-row .btn { min-height: 44px; }
+.page-ver-menu .ver-empty { padding: 16px 12px; }
+:root .page-ver-menu .ver-row { padding-block: 16px; }
+.sources-view h1 { letter-spacing: -.028em; }
+.sources-view .sources-list { padding: 4px 0; }
+.sources-view .source-row {
+  padding: 15px 0; gap: 12px; border-color: var(--line);
+}
+.sources-view .room-source-icon {
+  display: grid; place-items: center; flex: none; width: 39px; height: 42px; border-radius: 12px;
+  background: var(--warning);
+}
+.sources-view .room-source-icon .icon { color: var(--warning-ink); }
+.sources-view .source-title {
+  font: 610 1rem/1.34 var(--font-ui); white-space: normal; overflow-wrap: anywhere; letter-spacing: -.014em;
+}
+.sources-view .source-meta { font-size: .86rem; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
+.sources-view .source-row > svg { flex: none; }
+#app .page-editor .page-editor-bar {
+  background: var(--surface); border-radius: 16px; padding: 8px 0; flex-wrap: wrap; gap: 6px; border: none;
+}
+#app .page-editor-actions { margin-left: auto; }
+#app .page-editor-actions .btn { border-radius: 14px; font-size: .93rem; min-height: 44px; }
+#app .page-editor-input { font-size: 1rem; border-radius: 14px; }
+#app .page-editor-input:focus {
+  border-color: var(--edge); outline: 1px solid var(--edge); outline-offset: 0; box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+@media (max-width: 819px) {
+  :root[data-duo-mode="none"] #app .page-head .page-who.is-stacked:not(.has-sub) .page-agent {
+    font: 680 1rem/1.22 var(--font-ui); letter-spacing: -.016em; white-space: normal;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere;
+  }
+}
+
+/* The page body scrolls inside a separate frame. Keep even fixed controls
+   in a dashboard reachable above the chat dock, including without the kit. */
+@media (max-width: 819px) {
+  :root[data-duo-mode="none"] #app .page-pane:has(> .dock.is-floating:not(.hidden)) > .page-scroll.app-mode {
+    margin-bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+  }
+  :root[data-duo-mode="none"] #app .page-pane:has(> .page-scroll.app-mode)::after {
+    content: none;
+  }
+}
+@media (min-width: 820px) {
+  :root[data-duo-mode="none"] #app.app.has-dock > .page-pane > .page-scroll.app-mode {
+    margin-bottom: calc(64px + var(--sp-4));
+  }
+}
+
+/* An Org heading's dates and properties share one quiet line. */
+.page-body .planning .plan { padding: 1px 10px; border-color: var(--line); }
+.page-body .planning .plan-deadline { border-color: transparent; background: var(--warning); color: var(--warning-ink); }
+.page-body .planning .plan-deadline .plan-k { color: inherit; }
+.page-body .planning:has(+ .org-drawer) { display: inline-flex; vertical-align: top; margin-inline-end: 6px; }
+.page-body .planning + .org-drawer:not([open]) { display: inline-block; vertical-align: top; margin-block-start: 0; }
+.page-body .org-drawer:not([open]) > summary { display: block; width: fit-content; padding: 1px 10px; border-color: var(--line); line-height: 1.6; }
+/* A waving arm reaches past the character's body. Leave room before the title. */
+:root[data-duo-mode="none"] #app .page-head .crew { margin-inline-end: 9px; }

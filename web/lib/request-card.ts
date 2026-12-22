@@ -23,7 +23,7 @@ export function sidebarRequestFor(
   bot: Pick<BotStatus, "id" | "archived">,
   today: { needs_you?: { asks?: readonly TodayAsk[] } } | null,
 ): SidebarRequest | undefined {
-  if (form === "legacy" || bot.archived) return;
+  if (form === "compact" || bot.archived) return;
   return today?.needs_you?.asks?.find((ask): ask is SidebarRequest =>
     ask.bot_id === bot.id && typeof ask.message_id === "string" && ask.message_id.length > 0
     && Array.isArray(ask.answers) && ask.answers.length > 0,

@@ -816,11 +816,11 @@ test("POST /api/bots/:id/messages enforces ask_message_id 409 and POST /api/thre
     assert.equal(stale.status, 410);
     // First answer succeeds; second answer with the same ask_message_id returns 409.
     const ok = await call(port, `/api/bots/${alphaId}/messages`, {
-      method: "POST", headers, body: JSON.stringify({ thread_id: threadId, text: "Move QA to Tue 9 Mar", ask_message_id: askId, client_key: "ans-1" }),
+      method: "POST", headers, body: JSON.stringify({ thread_id: threadId, text: "Propose Tue 9 Mar", ask_message_id: askId, client_key: "ans-1" }),
     });
     assert.equal(ok.status, 200, ok.body);
     const replay = await call(port, `/api/bots/${alphaId}/messages`, {
-      method: "POST", headers, body: JSON.stringify({ thread_id: threadId, text: "Move QA to Tue 9 Mar", ask_message_id: askId, client_key: "ans-1" }),
+      method: "POST", headers, body: JSON.stringify({ thread_id: threadId, text: "Propose Tue 9 Mar", ask_message_id: askId, client_key: "ans-1" }),
     });
     assert.equal(replay.status, 200);
     assert.deepEqual(JSON.parse(replay.body), JSON.parse(ok.body));
@@ -924,7 +924,7 @@ test("static assets include ETag + Content-Length, revalidate with 304, serve bo
 
     const sw = await call(port, "/sw.js");
     assert.equal(sw.headers["service-worker-allowed"], "/");
-    assert.match(sw.body, /peers-shell-v61/);
+    assert.match(sw.body, /peers-shell-v62/);
     assert.match(sw.body, /endsWith\("\.ts"\)/);
     assert.match(sw.body, /endsWith\("\.js"\)/);
     assert.doesNotMatch(sw.body, /"\/web\/boot-guard\.js"/);
@@ -962,23 +962,25 @@ test("static gzip variants have separate validators and never cache API data", a
   });
 });
 
-test("Rooms bootstrap is optional, paired, and contains one home snapshot scoped to the current user", async () => {
+test("the first load is paired and contains one home snapshot scoped to the current user", async () => {
   await withServer(async (port, server, _root, fx) => {
-    const path = "/api/state?rooms=home";
+    const path = "/api/state?home=1";
     assert.equal((await call(port, path)).status, 401);
     const id = fx.app.createUser("Jo", "member").id;
-    const paired = await call(port, "/?pair=" + server.createPairingCode(id) + "&rooms=all&drop=1");
+    const paired = await call(port, "/?pair=" + server.createPairingCode(id) + "&drop=1");
     assert.equal(paired.status, 303);
-    assert.equal(paired.headers.location, "/?rooms=all");
+    assert.equal(paired.headers.location, "/");
     const headers = { cookie: String(paired.headers["set-cookie"]).split(";")[0]! };
     const snapshot = JSON.parse((await call(port, path, { headers })).body);
     assert.equal(snapshot.user.id, id);
     assert.equal("brief" in snapshot.settings, false);
     assert.equal("bots" in snapshot.today, false);
-    const today = JSON.parse((await call(port, "/api/today?rooms=1", { headers })).body);
+    // A tab left open on the version before this one reads the list (ADR 0059).
+    assert.deepEqual(snapshot.rooms, ["decisions", "capture", "tasks", "reading", "team", "account", "shell", "search"]);
+    const today = JSON.parse((await call(port, "/api/today", { headers })).body);
     assert.deepEqual({ ...snapshot.today, bots: snapshot.bots }, today);
     assert.equal("today" in JSON.parse((await call(port, "/api/state", { headers })).body), false);
-    assert.equal((await call(port, "/?pair=no&rooms=madeup")).headers.location, "/");
+    assert.equal((await call(port, "/?pair=no")).headers.location, "/");
   });
 });
 
@@ -1822,13 +1824,7 @@ test("uploadFile, inline PUT /api/file with conflict check, GET /api/file/versio
   });
 });
 
-test("#11 #17: capture HTTP routes recheck access, reconcile the same id and survive a trial rollback", async (t) => {
-  const previous = process.env.PEERS_ROOMS_DISABLE;
-  t.after(() => {
-    if (previous === undefined) delete process.env.PEERS_ROOMS_DISABLE;
-    else process.env.PEERS_ROOMS_DISABLE = previous;
-  });
-  process.env.PEERS_ROOMS_DISABLE = "";
+test("#11 #17: capture HTTP routes recheck access and reconcile the same id", async () => {
   await withServer(async (port, server, root, fx) => {
     const member = fx.app.createUser("Jo", "member");
     const cookie = await pair(port, server, member.id);
@@ -1849,13 +1845,7 @@ test("#11 #17: capture HTTP routes recheck access, reconcile the same id and sur
     const result = (as: string) => call(port, "/api/capture/status?id=" + req.id, { headers: { cookie: as } });
     assert.equal(JSON.parse((await result(owner)).body).state, "missing");
     assert.equal((await post("/api/capture/undo", { id: req.id }, owner)).status, 404);
-    process.env.PEERS_ROOMS_DISABLE = "capture";
-    const state = JSON.parse((await call(port, "/api/state", { headers: { cookie } })).body);
-    assert.ok(!state.rooms.includes("capture"));
-    assert.ok(state.rooms.includes("decisions"));
     assert.equal(JSON.parse((await result(cookie)).body).state, "saved");
-    assert.equal((await post("/api/capture/undo", { id: req.id })).status, 403);
-    process.env.PEERS_ROOMS_DISABLE = "";
     assert.equal((await post("/api/capture/undo", { id: req.id })).status, 200);
     assert.equal(readFileSync(join(root, draft.path), "utf8"), BASE_FILES[draft.path]);
     fx.app.updateUser(member.id, { disabled: true });

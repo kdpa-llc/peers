@@ -63,7 +63,7 @@ export function readSafeAreaInsets(): SafeAreaInsets {
   };
 }
 
-export function readBrowserDuoEnv(preference: DuoPreference): DuoEnv {
+function readBrowserDuoEnv(preference: DuoPreference): DuoEnv {
   const win = window as unknown as {
     viewport?: { segments?: ReadonlyArray<{ left?: number; top?: number; width?: number; height?: number }> };
   };

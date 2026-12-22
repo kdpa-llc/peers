@@ -6,9 +6,9 @@ import { crewPose, crewShape } from "../lib/agents.ts";
 import type { CrewPose, CrewShape } from "../lib/agents.ts";
 import type { BotStatus } from "../types.ts";
 
-export type CrewBot = Pick<BotStatus,
+type CrewBot = Pick<BotStatus,
   "id" | "name" | "color" | "kind" | "path" | "state" | "unread" | "needs_review" | "last_error" | "paused">;
-export type CrewOpts = { grounded?: boolean; label?: boolean; pose?: CrewPose; shape?: CrewShape };
+type CrewOpts = { grounded?: boolean; label?: boolean; pose?: CrewPose; shape?: CrewShape };
 
 const POSE_LABEL: Record<CrewPose, string> = {
   needs: "needs you",
@@ -18,7 +18,7 @@ const POSE_LABEL: Record<CrewPose, string> = {
 };
 
 // Only the packaged client has content-addressed versions of the same drawings.
-declare const __ROOMS_ART__: Record<string, string> | undefined;
+declare const __CREW_ART__: Record<string, string> | undefined;
 const CREW_ASSETS = [
   "cube-needs", "cube-working", "cube-replied", "cube-quiet",
   "ball-needs", "ball-working", "ball-replied", "ball-quiet",
@@ -46,9 +46,8 @@ function loadLocalImage(image: HTMLImageElement, png: Blob): Promise<void> {
 }
 
 async function loadCrewPicture(name: string): Promise<void> {
-  const version = typeof __ROOMS_ART__ !== "undefined" && document.documentElement.dataset.roomsAssets === "built"
-    ? __ROOMS_ART__[name] : undefined;
-  const asset = version ? `/web/rooms/crew/${name}.webp?v=${version}` : `/web/crew/${name}.png`;
+  const version = typeof __CREW_ART__ === "undefined" ? undefined : __CREW_ART__[name];
+  const asset = version ? `/web/crew/${name}.webp?v=${version}` : `/web/crew/${name}.png`;
   const png = await api.getBlob(asset, { timeoutMs: 8_000 });
   const image = new Image();
   const mask = name === "pencil" || name === "speech" ? undefined : new Image();

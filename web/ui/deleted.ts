@@ -9,7 +9,7 @@ import { icon } from "../lib/icons.ts";
 import { agoLong } from "../lib/time.ts";
 import { isMobile, loadTree, store, toast } from "../state.ts";
 import type { DeletedPageInfo, DeletedPageSummary } from "../types.ts";
-import { clampOverlayToDuo, confirmDialog, withButtonLoading } from "./common.ts";
+import { clampOverlayToDuo, confirmDialog, overlayOpener, withButtonLoading } from "./common.ts";
 import { bringBackPage, openPageHistory } from "./menus.ts";
 
 /** Relative time phrasing for deleted pages (kept up to 30 days). */
@@ -18,24 +18,24 @@ export function deletedTimePhrase(isoTime: string | undefined, now = Date.now())
 }
 
 /** Display count for Recently deleted (reads "200+" above 200). */
-export function formatDeletedCount(count: number): string {
+function formatDeletedCount(count: number): string {
   return count > 200 ? "200+" : String(count);
 }
 
 /** Display title for a page path without its note extension. */
-export function pageDisplayName(path: string): string {
+function pageDisplayName(path: string): string {
   const file = path.split("/").pop() ?? path;
   return stripPageExt(file) || file;
 }
 
 /** Parent folder path, or empty string for a root-level page. */
-export function pageFolder(path: string): string {
+function pageFolder(path: string): string {
   const idx = path.lastIndexOf("/");
   return idx > 0 ? path.slice(0, idx) : "";
 }
 
 /** Sentence shown at a deleted page's address. */
-export function deletedSentence(
+function deletedSentence(
   info: Pick<DeletedPageInfo, "deleted_at" | "deleted_by_name">,
   now = Date.now(),
 ): string {
@@ -46,7 +46,7 @@ export function deletedSentence(
 }
 
 /** Secondary metadata line for a row in the "Recently deleted" list. */
-export function deletedMetaLine(
+function deletedMetaLine(
   page: Pick<DeletedPageSummary, "deleted_at" | "deleted_by_name">,
   now = Date.now(),
 ): string {
@@ -135,7 +135,7 @@ export async function openRecentlyDeleted(anchor: HTMLElement): Promise<void> {
   closeDeletedMenu?.();
 
   const sheet = isMobile();
-  const previous = document.activeElement instanceof HTMLElement ? document.activeElement : anchor;
+  const previous = overlayOpener(anchor);
   const scrim = sheet ? h("div", { class: "scrim" }) : null;
   const countBadge = h("span", { class: "count" }, formatDeletedCount(hasMore ? 201 : pages.length));
   const closeBtn = h("button", {

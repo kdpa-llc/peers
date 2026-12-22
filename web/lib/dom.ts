@@ -5,7 +5,7 @@
 
 export type Child = Node | string | number | null | undefined | false | Child[];
 type Listener = (event: any) => void;
-export type Props = {
+type Props = {
   class?: string | (string | false | null | undefined)[];
   style?: Record<string, string | number | undefined>;
   dataset?: Record<string, string | undefined>;
@@ -81,6 +81,17 @@ export function clear(el: Element): void {
   while (el.firstChild) el.removeChild(el.firstChild);
 }
 
+/**
+ * Set a label that is refreshed while the page is in use. Safari drops a click when the text under the
+ * pointer is replaced between press and release, even by the same text, so edit it in place.
+ */
+export function setText(el: Element, text: string): void {
+  const only = el.childNodes.length === 1 ? el.firstChild : null;
+  if (only?.nodeType === 3) {
+    if (only.nodeValue !== text) only.nodeValue = text;
+  } else if (el.textContent !== text) el.textContent = text;
+}
+
 export function replace(el: Element, ...children: Child[]): void {
   clear(el);
   for (const c of children) append(el, c);
@@ -104,11 +115,6 @@ export function frag(...children: Child[]): DocumentFragment {
   return f;
 }
 
-/** Run once after the browser has laid out the next frame. */
-export function nextFrame(): Promise<void> {
-  return new Promise((r) => requestAnimationFrame(() => r()));
-}
-
 export function onOutside(el: Element, fn: () => void): () => void {
   const handler = (e: PointerEvent): void => {
     if (!el.contains(e.target as Node)) fn();
@@ -123,7 +129,7 @@ export function isTyping(target: EventTarget | null): boolean {
   return el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
 }
 
-export const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 export const mod = (e: KeyboardEvent | MouseEvent): boolean => (isMac ? e.metaKey : e.ctrlKey);
 
 export function watchKeyboard(update: () => void): () => void {

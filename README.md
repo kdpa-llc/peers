@@ -77,14 +77,14 @@ Agents are Claude Code, Codex or Antigravity sessions on [T3 Code][t3], signed i
 - 👀 **Changed since you last looked** — changed blocks marked on the page, a dot in the tree, and a list on Home
 - ⏪ **Page history** — Peers keeps up to 20 earlier versions of each note, so you can undo an agent's change, restore an older version or bring back a page deleted in the last 30 days
 - 🔎 **Search and ⌘K** — ranked search across notes, tasks and agents from one command bar
-- ✅ **Tasks across your vault** — open Markdown checkboxes and Org TODOs grouped on Home and the Tasks screen
+- ✅ **Tasks across your vault** — open Markdown checkboxes and Org headings by date, with a seven-day agenda, checked date edits and Undo
 - 📝 **Markdown and Org** — wikilinks, embeds, callouts, front matter; Org task states, priorities, tags, drawers and planning lines; images and PDFs
 - 🧭 **Spaces in three levels** — give any agent a space to compile a calm dashboard from its notes with Peers' shared kit, step between Space, Notes and Sources, trace any card back to its notes and cited sources, comment directly on cards, and roll back kept versions
 - 📊 **Tables, charts and forms in a reply** — agents can answer with live layouts in chat and notes ([ADR 0041](docs/adr/0041-openui-lang.md))
 - 🧩 **Apps in the vault** — ask an agent for a dashboard or a small tool and it builds a web app in a folder; it runs in a sandbox that reads only what it lists and stays offline until you allow a site, with an optional Python or Node server sandboxed in the container
 - ⏰ **Schedules and file triggers** — with guards that stop agents from waking each other in a loop
 - ☀️ **Morning brief and notifications** — both off until you turn them on: one short brief a day on Home, and notifications on your phone when an agent needs you
-- 🏠 **Rooms, an optional new design** — decisions first on Home, a seven-day agenda, pins and faster loading; [try it in one tab](#try-rooms-in-one-tab)
+- 🏠 **A calm Home** — the question an agent needs answered comes first, with its sources and the exact replies to pick, then what waits, what changed, your agenda and your own pins
 - 🔐 **Separate sign-ins** — the agents' Claude Code, Codex and Antigravity accounts live in the container, apart from your own
 - 📱 **Phone and desktop** — an installable web app; HTTPS from the phone through Tailscale Serve, with device pairing
 - 🌗 **Day and night themes** and keyboard shortcuts
@@ -162,10 +162,11 @@ From a clone of this repository, run them as `npm run peers -- <command>`.
 - **Give any folder or page an agent** — right-click it in the sidebar. **Remove agent** keeps its memory and conversations for later.
 - **Send notes** — press `P` for the pen or `A` for an arrow (from the page header on desktop or the **Mark** dock on phone), mark the page, type what you want, press Enter.
 - **Mention** — type `@` in any chat to pick another agent.
-- **Home** — what needs you (replies, agent questions with answers to pick, approvals, failures, broken spaces), working and resting agents, quick capture to your vault agent, pages changed since you looked, your spaces, next actions, and what is coming up.
+- **Home** — questions first, with the answers to pick and the passages they rest on. Then approvals and failures, replies and work in progress, the week's tasks, spaces and dashboards, pages changed since you looked, and your pins.
+- **New** — save a note, add several tasks to one page after a preview, or ask an agent. Each says where it goes before you press it.
 - **People** — open **Settings → People & Devices** to add people, generate per-user pairing codes and links, see who said what in shared chats and card comments, and manage paired devices.
 - **Spaces** — choose **Give this agent a space** from an agent's settings or menu; step between **Space**, **Notes** and **Sources**, click a card's `from …` label to trace its notes and sources, press **Comment** to pin feedback on a card, or open **Version N** to restore an earlier build.
-- **Tasks** — open tasks across Markdown and Org pages, grouped by agent and filterable by Next, Due this week, Waiting, or All.
+- **Tasks** — open tasks across Markdown and Org pages by date. Filter by date, agent, type or status, act on several at once, and undo.
 - **Apps** — ask an agent for a dashboard ("a board of my projects with what is due next"), then open its folder. The bar above it says what it reads and whether it is online; **Allow** gives it the sites it asks for.
 
 **From your phone**
@@ -176,13 +177,13 @@ peers up ~/"Peers Vault" --origin https://<mac>.<tailnet>.ts.net
 peers pair     # type the code on the phone
 ```
 
-### Try Rooms in one tab
+### Everyday use
 
-![Rooms: Home puts the open decision first](docs/design/screenshots/rooms-desktop-home.jpg)
+![Home puts the open decision first](docs/design/screenshots/desktop-home-day.jpg)
 
-Open **Settings → Rooms trial → Try the Rooms design**. Save any drafts first. The tab reloads and the other tabs keep their layout. On a phone, **Home** puts questions first, **Team** shows agents and their conversations, **Tasks** groups open work by date and **Files** opens folders. Use **+ → Note** to save in the vault, **Tasks** to preview several lines on one page or **Ask** to send an agent a message. These actions affect the vault you have open. Start with a demo copy to explore.
+On a phone, **Home** puts questions first, **Team** shows agents and their conversations, **Tasks** groups open work by date and **Files** opens folders. Use **+ → Note** to save in the vault, **Tasks** to preview several lines on one page or **Ask** to send an agent a message. On a computer the same places are in the sidebar.
 
-In Rooms, open **All spaces** from Home or Files, or search for the **Spaces** command. Browse agent Spaces by group or choose **Dashboards** for standalone views. On a long note, **Sections** searches the visible headings. On a project note or Space, open **More → Tasks for …** for that agent’s live list. Use **All tasks** to widen the list. If you give an Org task a short reference in a `:TID:` property, such as `T042`, Tasks and Search show it and find it. The property is optional. If several tasks share a reference, each keeps its own file and position.
+**Find a space.** Open **All spaces** from Home or Files, or search for the **Spaces** command. Browse agent spaces by group or choose **Dashboards** for standalone views. On a long note, **Sections** searches the visible headings. On a project note or space, open **More → Tasks for …** for that agent’s live list. Use **All tasks** to widen the list. If you give an Org task a short reference in a `:TID:` property, such as `T042`, Tasks and Search show it and find it. The property is optional. If several tasks share a reference, each keeps its own file and position.
 
 **Pin something you use every day.** Open an Org or Markdown note, Space or dashboard and choose **More → Pin to Home**. You can also tap a pin in **All spaces**. Up to eight shortcuts follow you across your paired devices. Other readers keep their own list.
 
@@ -197,8 +198,6 @@ Org files can set their own task states with `#+TODO:`. Peers uses those states 
 An unchecked box stays open when its Org heading is closed. Tasks and Search show the heading’s keyword beside the box. In Tasks, choose **Under closed headings** to review these items together. Opening one leaves the source unchanged.
 
 A dashboard can [link to a passage or an open task](web/kit/GUIDE.md). A task link opens the details for the exact source version. If it has changed, choose **Open note** to review the current text.
-
-You can switch back in Settings. New installations start with the original design. To open Rooms from the usual address on one installation, set `PEERS_ROOMS_DEFAULT=1` when starting the server. The preference applies to all viewers there. Use `?rooms=off` for the original design in one tab. See the [trial guide and checks](docs/design/redesign/rooms/IMPLEMENTATION.md) for screen examples, recovery and rollout limits.
 
 ### Sharing a vault (multi-user)
 
@@ -289,8 +288,6 @@ In the app, `<script src="_peers/peers.js"></script>` gives `peers.text(path)`, 
 | `PEERS_BOX_STATE` | Where the container's state lives on the host (default `~/Library/Application Support/Peers/box` on macOS, `$XDG_DATA_HOME/peers/box` or `~/.local/share/peers/box` on Linux) |
 | `PEERS_CONTAINER_RUNTIME` | Container runtime override (`apple`, `podman` or `docker`) |
 | `PEERS_CONTAINER_BIN` | Container CLI command override (infers runtime when `PEERS_CONTAINER_RUNTIME` is unset) |
-| `PEERS_ROOMS_DEFAULT` | Set to `1` for a new `peers up` container or installed `peers serve` process to open Rooms for fresh visits. Set to `0` for the original design. A URL or tab choice takes priority. |
-| `PEERS_ROOMS_DISABLE` | Withhold specific trials in a new `peers up` container or `peers serve` process. Use `all` or a comma-separated list of `decisions`, `evidence`, `capture`, `tasks`, `reading`, `team`, `account`, `shell` and `search`. |
 | `PEERS_PORT` | Port for `peers serve` |
 | `PEERS_STATE_DIR` / `PEERS_AGENT_HOMES` | State and the agents' sign-in folders for `peers serve` |
 | `PEERS_T3_BIN` | The `t3` executable for `peers serve` (set in the image) |
@@ -324,7 +321,7 @@ Design: [`docs/design/`](docs/design/README.md). Decisions: [`docs/adr/`](docs/a
 ## 🔒 Security
 
 **Outside assistants are off by default.** Owners can inspect a filtered excerpt
-in Rooms under Settings → Connections. That preview stays in the private app.
+under Settings → Connections. That preview stays in the private app.
 An optional [isolated exchange](docs/ASSISTANTS.md) can connect Grok Bot and
 Claude to approved copies. It requires a new, empty vault, separate state and
 an operator-managed HTTPS service. Keep the private Peers server off the Internet.
@@ -397,8 +394,7 @@ npm test                  # unit and contract tests, deterministic (demo agents,
 npm run typecheck         # server and web client
 npm run build             # compiled JavaScript in dist/
 npm run test:package      # pack, install in a clean folder, run the installed command
-npm run test:e2e          # browser journey in desktop Chromium and phone WebKit (needs playwright-core)
-npm run test:rooms        # the optional Rooms design, in Chromium and WebKit (needs playwright-core)
+npm run test:browser      # the app in Chromium and WebKit, from phone to desktop (needs playwright-core)
 python3 scripts/validate-schemas.py   # needs: pip install jsonschema
 ```
 

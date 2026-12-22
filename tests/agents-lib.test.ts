@@ -1,4 +1,4 @@
-/** Pure functions for agent lines, sorting and Home summaries (SPEC S3.2, S4.1). */
+/** Pure functions for agent lines, sorting and Home summaries. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -19,8 +19,6 @@ import {
   findTreeNode,
   groupAgents,
   groupOrder,
-  homeHeadline,
-  homeSubline,
   levelFor,
   needsCount,
   needsYouAgentCount,
@@ -245,39 +243,6 @@ test("sendToOrder puts the vault agent first, then others by latest activity, om
   );
   // With no non-archived agents, the list is empty.
   assert.deepEqual(sendToOrder([bot({ id: "arch", archived: true })]), []);
-});
-
-test("homeHeadline formats zero, singular and plural counts", () => {
-  assert.equal(homeHeadline(0), "All quiet");
-  assert.equal(homeHeadline(1), "1 thing needs you");
-  assert.equal(homeHeadline(4), "4 things need you");
-});
-
-test("homeSubline formats working, changes and fallback forms", () => {
-  assert.equal(
-    homeSubline({ working: 2, changes: 3, agents: 5 }),
-    "2 agents working · 3 pages changed since you looked",
-  );
-  assert.equal(
-    homeSubline({ working: 1, changes: 1, agents: 5 }),
-    "1 agent working · 1 page changed since you looked",
-  );
-  assert.equal(
-    homeSubline({ working: 1, changes: 0, agents: 5 }),
-    "1 agent working",
-  );
-  assert.equal(
-    homeSubline({ working: 0, changes: 2, agents: 5 }),
-    "2 pages changed since you looked",
-  );
-  assert.equal(
-    homeSubline({ working: 0, changes: 0, agents: 1 }),
-    "1 agent is looking after your vault.",
-  );
-  assert.equal(
-    homeSubline({ working: 0, changes: 0, agents: 6 }),
-    "6 agents are looking after your vault.",
-  );
 });
 
 test("agentGroup extracts the top folder for nested agents and null otherwise", () => {
@@ -584,22 +549,21 @@ test("agentDestination prefers space entry, then front page, then page-agent pat
   assert.equal(agentDestination(undefined), null);
 });
 
-
 test("companion form follows LAYOUT §21.1 at both breakpoints", () => {
-  assert.equal(companionFormFor({ ordinary: false, width: 819 }), "legacy");
+  assert.equal(companionFormFor({ ordinary: false, width: 819 }), "compact");
   for (const width of [820, 1000, 1024, 1180]) {
     assert.equal(companionFormFor({ ordinary: true, width }), "drawer");
   }
   for (const width of [1181, 1440]) {
     assert.equal(companionFormFor({ ordinary: true, width }), "column");
   }
-  assert.equal(companionFormFor({ ordinary: false, width: 951 }), "legacy");
+  assert.equal(companionFormFor({ ordinary: false, width: 951 }), "compact");
 });
 
 test("sidebar form follows LAYOUT §17.1 across layout and companion states", () => {
   const base = { ordinary: true, floating: true, treeOpen: false, companionBlocksPin: false };
-  assert.equal(sidebarFormFor({ ...base, ordinary: false, floating: false }), "legacy");
-  assert.equal(sidebarFormFor({ ...base, ordinary: false, treeOpen: true }), "legacy");
+  assert.equal(sidebarFormFor({ ...base, ordinary: false, floating: false }), "compact");
+  assert.equal(sidebarFormFor({ ...base, ordinary: false, treeOpen: true }), "compact");
   assert.equal(sidebarFormFor(base), "narrow");
   assert.equal(sidebarFormFor({ ...base, treeOpen: true }), "peek");
   assert.equal(sidebarFormFor({ ...base, floating: false }), "pinned");
@@ -607,7 +571,6 @@ test("sidebar form follows LAYOUT §17.1 across layout and companion states", ()
   assert.equal(sidebarFormFor({ ...base, floating: false, companionBlocksPin: true }), "narrow");
   assert.equal(sidebarFormFor({ ...base, floating: false, companionBlocksPin: true, treeOpen: true }), "peek");
 });
-
 
 test("sidebar saves a genuine scroll to zero and skips clamps during a move", () => {
   const list = { clientHeight: 500, scrollHeight: 1500, scrollTop: 300 };
@@ -618,7 +581,6 @@ test("sidebar saves a genuine scroll to zero and skips clamps during a move", ()
   assert.equal(sidebarScrollEventTop({ ...atTop, clientHeight: 0 }, false), undefined);
   assert.equal(sidebarScrollEventTop(atTop, true), undefined);
 });
-
 
 test("Duo sidebar form follows LAYOUT §17.5 across positions, routes and chat states", () => {
   const base = { ordinary: false, floating: false, treeOpen: false, companionBlocksPin: false };
@@ -636,7 +598,7 @@ test("Duo sidebar form follows LAYOUT §17.5 across positions, routes and chat s
   for (const mode of ["none", "closed-portrait", "closed-landscape", "folded-l"] as const) {
     assert.equal(sidebarFormFor({
       ...base, treeOpen: true, duo: { mode, view: "tasks", chatClosed: true, columnHidden: false },
-    }), "legacy");
+    }), "compact");
   }
 });
 

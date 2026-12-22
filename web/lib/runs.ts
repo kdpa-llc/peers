@@ -183,7 +183,7 @@ export function stepIsLinkable(
   return treeHasFile(tree, step.target_path);
 }
 
-export type DayBarVisual = {
+type DayBarVisual = {
   percent: number;
   state: "empty" | "reported" | "unreported";
 };

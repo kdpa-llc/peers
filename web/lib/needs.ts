@@ -1,6 +1,6 @@
 type Reply = { threadId: string; at?: string };
 export type Need = { key: string; reply?: Reply };
-export type NeedResult = { kind: "answered"; choice: string } | { kind: "read" } | { kind: "settled" } | { kind: "newer-reply" };
+type NeedResult = { kind: "answered"; choice: string } | { kind: "read" } | { kind: "settled" } | { kind: "newer-reply" };
 type Entry<T> = { item: T; result?: NeedResult; unavailable?: boolean };
 export type NeedsQueue<T> = {
   entries: readonly Entry<T>[];
@@ -84,16 +84,7 @@ export function recordNeedsRead<T extends Need>(queue: NeedsQueue<T>, read: Repl
   return entry ? settleNeed(queue, entry.item.key, { kind: "read" }) : queue;
 }
 
-export function needsSummary<T>(queue: NeedsQueue<T>): string {
-  const answered = queue.entries.filter(({ result }) => result?.kind === "answered" || result?.kind === "read").length;
-  const left = queue.entries.filter(({ result, unavailable }) => !result && !unavailable).length;
-  return [
-    answered ? `${answered} answered` : "",
-    left || !answered ? `${left} left for later` : "",
-  ].filter(Boolean).join(", ");
-}
-
-export type NeedsKey = "previous" | "next" | "open" | "done" | 0 | 1 | 2;
+type NeedsKey = "previous" | "next" | "open" | "done" | 0 | 1 | 2;
 type KeyPress = {
   key: string;
   repeat: boolean;

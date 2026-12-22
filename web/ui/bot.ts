@@ -7,16 +7,15 @@
 import { COMMENT_STATES, commentActionTarget, commentPlaceLabel, ownsComment } from "../lib/comment-places.ts";
 import { isCommenting } from "../lib/comments.ts";
 import { parseMarkdown } from "../../src/vault/markdown.ts";
-import { h, replace, watchKeyboard } from "../lib/dom.ts";
+import { h, replace, setText, watchKeyboard } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { renderBlocks } from "../lib/md-dom.ts";
 import { api, q } from "../lib/api.ts";
-import { agentDestination, agentGroup, cleanOneLine, crewShape, HEADER_GIVE_RIGHT_STEPS, levelFor, selectGiveStepFrom, stripPageExt } from "../lib/agents.ts";
-import { chatComposerEnterAction, isLocalChatThread, phoneBotAlert, SETTLING_MAX_MS, shouldShowComposerChips, workLabel, workPhase, type WorkPhase } from "../lib/chat.ts";
+import { agentDestination, agentGroup, crewShape, HEADER_GIVE_RIGHT_STEPS, levelFor, selectGiveStepFrom, stripPageExt } from "../lib/agents.ts";
+import { chatComposerEnterAction, isLocalChatThread, phoneBotAlert, SETTLING_MAX_MS, shouldShowComposerChips, workPhase, type WorkPhase } from "../lib/chat.ts";
 import { CHOICE_REST_MS, didChoiceButtonsMove, RedrawHold, type ChoiceButtonBox } from "../lib/redraw-hold.ts";
-import { roomsEnabled } from "../lib/rooms.ts";
 import { answerAsk, deliveryState } from "../state.ts";
-import { evidence, outcomeNotice } from "./rooms-decision.ts";
+import { evidence, outcomeNotice } from "./decision.ts";
 import {
   canEditSharedBotSettings,
   composerAudienceNote,
@@ -24,11 +23,11 @@ import {
   modelScopePresentation,
   ModelSaveQueue,
   resolveProviderAvailability,
-  roomsWorkLabel,
+  workLabel,
   recordedStop,
   sanitizeLiveStep,
   type ProviderStatus,
-} from "../lib/rooms-team.ts";
+} from "../lib/team.ts";
 import { attachThreadScroll, type ThreadScroll } from "../lib/thread-scroll.ts";
 import { ago, clock, stamp } from "../lib/time.ts";
 import { chatSheetHeight, readKeyboardViewport } from "../lib/viewport.ts";
@@ -42,7 +41,7 @@ import { agentStateMark, canMarkCurrentPage, formatEffort, markToolsFor, openMen
 import { crew } from "./crew.ts";
 import { focusCompanionDock } from "./dock.ts";
 import { canSendScopedChoiceClick, deferHomeRedraw, measureHomeChoiceButtons, renderBookHomeRight } from "./home.ts";
-import { archiveFolder, openChatMenu, removeAgent, restoreFolder, revealInFiles, stopBot } from "./menus.ts";
+import { archiveFolder, openChatMenu, removeAgent, restoreFolder, revealInFiles } from "./menus.ts";
 import {
   onStopStateChange,
   renderFailedRunCard,
@@ -50,7 +49,7 @@ import {
   renderStoppedRunCard,
   stopConversationThread,
   stopTracker,
-} from "./rooms-team.ts";
+} from "./team.ts";
 import { commentButton, commentTray, deleteComment, redoComment, sendCommentAgain } from "./comments.ts";
 import { openCommentCount, pageComments } from "./comment-places.ts";
 import { onCommentDraftsChanged } from "./comment-drafts.ts";
@@ -688,7 +687,7 @@ export function mountBot(pane: HTMLElement): void {
     if (kbOpen) {
       const isSideSheet = s.duo.mode === "closed-landscape";
       const sheetH = sheetOpen
-        ? chatSheetHeight(room, true, isSideSheet || (roomsEnabled("team") && s.duo.mode === "none"))
+        ? chatSheetHeight(room, true, isSideSheet || (s.duo.mode === "none"))
         : Math.max(0, Math.floor(room));
       pane.classList.add("kb-open");
       pane.classList.toggle("kb-tight", room < 220);
@@ -744,7 +743,7 @@ export function mountBot(pane: HTMLElement): void {
         syncVisualViewport();
         queueMicrotask(() => {
           if (!isSheetOpen() || closing) return;
-          if (layoutChange && roomsEnabled("shell")) {
+          if (layoutChange) {
             // The field might already have blurred before resize. Give the shell a
             // chance to restore a live caret. Otherwise focus the dialog without
             // opening a keyboard the reader just dismissed.
@@ -1288,7 +1287,7 @@ export function mountBot(pane: HTMLElement): void {
         }, icon("x", 18))
       : null;
     const ordinary = !phone && s.duo.mode === "none";
-    const pinInMenu = roomsEnabled("team") && ordinary && Boolean(bot);
+    const pinInMenu = ordinary && Boolean(bot);
     const pinPaneBtn = ordinary && !pinInMenu
       ? h("button", {
           class: ["icon-btn companion-pin-btn", s.companionPinned && "active"],
@@ -1318,7 +1317,7 @@ export function mountBot(pane: HTMLElement): void {
     });
     const statusLabel = stateText(bot);
     const current = s.threads.find((t) => t.id === s.threadId)
-      ?? (roomsEnabled("team") && s.conversation?.thread.id === s.threadId ? s.conversation.thread : undefined);
+      ?? (s.conversation?.thread.id === s.threadId ? s.conversation.thread : undefined);
     const others = s.threads.filter((t) => t.id !== s.threadId && t.unread).length;
     const moreBtn = h("button", {
       class: "icon-btn",
@@ -1371,16 +1370,13 @@ export function mountBot(pane: HTMLElement): void {
       hidePaneBtn,
       closeBtn,
     ].filter((el): el is HTMLButtonElement => Boolean(el));
-    const roomsTeam = roomsEnabled("team");
-    const nameEl = roomsTeam
-      ? h("button", {
+    const nameEl = h("button", {
           type: "button",
           class: "rooms-head-agent-link",
           title: `Open ${bot.name} settings`,
           "aria-label": `${bot.name} settings`,
           onclick: () => go({ view: "bot", id: bot.id }),
-        }, h("span", null, bot.name), pinInMenu && s.companionPinned ? icon("pin", 13) : icon("chevronRight", 13))
-      : h("span", null, bot.name);
+        }, h("span", null, bot.name), pinInMenu && s.companionPinned ? icon("pin", 13) : icon("chevronRight", 13));
     replace(head,
       h("div", { class: "bot-id" },
         backBtn,
@@ -1611,9 +1607,9 @@ export function mountBot(pane: HTMLElement): void {
       ? s.conversation
       : null;
     const current = s.threads.find((t) => t.id === s.threadId)
-      ?? (roomsEnabled("team") && s.conversation?.thread.id === s.threadId ? s.conversation.thread : undefined);
+      ?? (s.conversation?.thread.id === s.threadId ? s.conversation.thread : undefined);
     const hasAsk = conv ? Boolean(conv.thread.ask) : Boolean(current?.ask);
-    if (hasAsk !== lastConvHasAsk || (roomsEnabled("team") && conv?.thread.archived)) {
+    if (hasAsk !== lastConvHasAsk || (conv?.thread.archived)) {
       lastConvHasAsk = hasAsk;
       renderHead();
     }
@@ -1713,7 +1709,6 @@ const archivedThreadsCache = new Map<string, ThreadView[]>();
 function threadList(bot: BotStatus): Node {
   const s = store.get();
   const phoneChat = isPhoneChat(s);
-  const roomsTeam = roomsEnabled("team");
   const newRow = phoneChat
     ? h("div", { class: "conv-row conv-row-new", role: "listitem" },
         h("button", {
@@ -1726,12 +1721,10 @@ function threadList(bot: BotStatus): Node {
             h("div", { class: "conv-name" }, "New conversation"))))
     : null;
   const renderThreadRow = (t: ThreadView, isArchived = false): HTMLElement => {
-    const stepText = roomsTeam
-      ? (sanitizeLiveStep(t.activity) || "Working")
-      : (cleanOneLine(t.activity) || "Working…");
+    const stepText = sanitizeLiveStep(t.activity) || "Working";
     const statusNode = t.state === "working"
       ? [h("span", { class: "shimmer-text working" }, stopTracker.isStopping(t.id) ? "Stopping…" : stepText), " · "]
-      : t.state === "waiting" ? (roomsTeam ? "Waiting in T3 · " : "Waiting for approval · ")
+      : t.state === "waiting" ? ("Waiting in T3 · ")
       : t.ask ? "Asks you · "
       : t.state === "failed" ? "Failed · "
       : "";
@@ -1768,46 +1761,44 @@ function threadList(bot: BotStatus): Node {
       h("div", { class: "conv-meta" }, "Draft")))));
 
   let archivedSection: HTMLElement | null = null;
-  if (roomsTeam) {
-    const archivedHost = h("div", { class: "rooms-archived-list" });
-    const cached = archivedThreadsCache.get(bot.id);
-    const isOpen = archivedThreadsOpen.has(bot.id);
-    const renderArchived = (list: ThreadView[]): void => {
-      if (!list.length) {
-        replace(archivedHost, h("p", { class: "muted rooms-archived-note" }, "No archived conversations."));
-        return;
-      }
-      replace(archivedHost, list.map((t) => renderThreadRow(t, true)));
-    };
-    const fetchArchived = (): void => {
-      if (!cached) replace(archivedHost, h("p", { class: "muted rooms-archived-note" }, "Loading past conversations…"));
-      void api.get<{ threads: ThreadView[] }>(`/api/bots/${encodeURIComponent(bot.id)}/threads?archived=1`)
-        .then((res) => {
-          const archivedOnly = res.threads.filter((t) => t.archived);
-          archivedThreadsCache.set(bot.id, archivedOnly);
-          if (archivedHost.isConnected) renderArchived(archivedOnly);
-        })
-        .catch(() => {
-          if (archivedHost.isConnected && !cached) {
-            replace(archivedHost, h("p", { class: "muted rooms-archived-note" }, "Could not load past conversations."));
-          }
-        });
-    };
-    if (cached) renderArchived(cached);
-    const details = h("details", { class: "rooms-archived-threads", open: isOpen },
-      h("summary", null, "Past conversations"),
-      archivedHost) as HTMLDetailsElement;
-    if (isOpen) fetchArchived();
-    details.addEventListener("toggle", () => {
-      if (details.open) {
-        archivedThreadsOpen.add(bot.id);
-        fetchArchived();
-      } else {
-        archivedThreadsOpen.delete(bot.id);
-      }
-    });
-    archivedSection = details;
-  }
+  const archivedHost = h("div", { class: "rooms-archived-list" });
+  const cached = archivedThreadsCache.get(bot.id);
+  const isOpen = archivedThreadsOpen.has(bot.id);
+  const renderArchived = (list: ThreadView[]): void => {
+    if (!list.length) {
+      replace(archivedHost, h("p", { class: "muted rooms-archived-note" }, "No archived conversations."));
+      return;
+    }
+    replace(archivedHost, list.map((t) => renderThreadRow(t, true)));
+  };
+  const fetchArchived = (): void => {
+    if (!cached) replace(archivedHost, h("p", { class: "muted rooms-archived-note" }, "Loading past conversations…"));
+    void api.get<{ threads: ThreadView[] }>(`/api/bots/${encodeURIComponent(bot.id)}/threads?archived=1`)
+      .then((res) => {
+        const archivedOnly = res.threads.filter((t) => t.archived);
+        archivedThreadsCache.set(bot.id, archivedOnly);
+        if (archivedHost.isConnected) renderArchived(archivedOnly);
+      })
+      .catch(() => {
+        if (archivedHost.isConnected && !cached) {
+          replace(archivedHost, h("p", { class: "muted rooms-archived-note" }, "Could not load past conversations."));
+        }
+      });
+  };
+  if (cached) renderArchived(cached);
+  const details = h("details", { class: "rooms-archived-threads", open: isOpen },
+    h("summary", null, "Past conversations"),
+    archivedHost) as HTMLDetailsElement;
+  if (isOpen) fetchArchived();
+  details.addEventListener("toggle", () => {
+    if (details.open) {
+      archivedThreadsOpen.add(bot.id);
+      fetchArchived();
+    } else {
+      archivedThreadsOpen.delete(bot.id);
+    }
+  });
+  archivedSection = details;
 
   return h("div", { class: "conv-list", role: "list" },
     newRow,
@@ -1977,7 +1968,7 @@ function updateModelChip(): void {
   const bot = botById(s.botId);
   if (!bot || chatRefs.botId !== bot.id) return;
   const { chipLabel, fullTitle, ariaLabel } = formatModelSummary(bot, s);
-  chatRefs.modelChipText.textContent = chipLabel;
+  setText(chatRefs.modelChipText, chipLabel);
   chatRefs.modelChip.title = fullTitle;
   chatRefs.modelChip.setAttribute("aria-label", ariaLabel);
 }
@@ -1997,19 +1988,15 @@ function modelMenu(bot: BotStatus, composer: HTMLElement, chip: HTMLButtonElemen
     return;
   }
   const s0 = store.get();
-  const roomsTeam = roomsEnabled("team");
   const hasThread = Boolean(openThreadFor(s0));
   const canEditDefaults = canEditSharedBotSettings(s0.user);
-  const describeScope = roomsTeam || !canEditDefaults;
   const working = (s: typeof s0) => openThreadFor(s)?.state === "working"
     || (s.conversation?.thread.id === s.threadId && s.conversation?.thread.state === "working");
   const scopeFor = (threadWorking: boolean) => modelScopePresentation({
     botName: bot.name, hasOpenThread: hasThread, threadWorking, canEditDefaults, userCount: s0.users.length,
   });
   let scopeInfo = scopeFor(working(s0));
-  const titleText = describeScope
-    ? scopeInfo.currentScopeTitle
-    : (hasThread ? "Model for this conversation" : "Model for the next conversation");
+  const titleText = scopeInfo.currentScopeTitle;
   const initial = activeModel(bot, s0);
   let state: ModelValue = { ...initial };
   let models: ModelChoice[] = modelsCache ?? [];
@@ -2082,16 +2069,12 @@ function modelMenu(bot: BotStatus, composer: HTMLElement, chip: HTMLButtonElemen
     },
   }) as HTMLInputElement;
 
-  const alsoFooter = describeScope
-    ? h("div", { class: "also-foot rooms-model-defaults" },
+  const alsoFooter = h("div", { class: "also-foot rooms-model-defaults" },
         h("div", { class: "lbl" }, scopeInfo.defaultsTitle),
         scopeInfo.canEditDefaults
           ? h("label", { class: "also" }, alsoInput, h("span", null, `Also use for new conversations with ${bot.name}`))
           : null,
-        h("div", { class: "note" }, scopeInfo.defaultsNote))
-    : h("div", { class: "also-foot" },
-        h("label", { class: "also" }, alsoInput, h("span", null, `Also use for new conversations with ${bot.name}`)),
-        h("div", { class: "note" }, "This conversation changes from your next message."));
+        h("div", { class: "note" }, scopeInfo.defaultsNote));
 
   const pop = h("div", { class: "pop model-pop", role: "dialog", "aria-label": titleText },
     heading,
@@ -2207,7 +2190,7 @@ function modelMenu(bot: BotStatus, composer: HTMLElement, chip: HTMLButtonElemen
 
   const renderControls = (focusFirst: boolean): void => {
     const rawProviders = providersCache ?? store.get().engine?.providers ?? [];
-    const availability = roomsTeam ? resolveProviderAvailability(rawProviders, models) : [];
+    const availability = resolveProviderAvailability(rawProviders, models);
     const ready = rawProviders.filter((p) => p.ready).map((p) => p.provider);
     const providers = ready.length ? ready : [...new Set(models.map((m) => m.provider))];
     const activeProvider = state.provider && providers.includes(state.provider)
@@ -2217,7 +2200,7 @@ function modelMenu(bot: BotStatus, composer: HTMLElement, chip: HTMLButtonElemen
     const locked = waitingForEarlier || !scopeInfo.canChangeCurrent;
     showSaving();
     scopeBanner.classList.toggle("is-locked", locked);
-    scopeBanner.classList.toggle("hidden", !locked && !describeScope);
+    scopeBanner.classList.remove("hidden");
     alsoInput.disabled = locked;
     if (locked) alsoInput.checked = false;
     const providerItems = providers.map((p) => ({
@@ -2247,13 +2230,9 @@ function modelMenu(bot: BotStatus, composer: HTMLElement, chip: HTMLButtonElemen
     } else {
       replace(providerWrap);
     }
-    if (roomsTeam) {
-      const notes = renderProviderAvailability(availability);
-      replace(providerStatusWrap, notes);
-      providerStatusWrap.classList.toggle("hidden", !notes);
-    } else {
-      providerStatusWrap.classList.add("hidden");
-    }
+    const notes = renderProviderAvailability(availability);
+    replace(providerStatusWrap, notes);
+    providerStatusWrap.classList.toggle("hidden", !notes);
     renderModelsAndEfforts();
     if (focusFirst) {
       const target = pop.querySelector<HTMLElement>('[role="radio"]:not([disabled])[tabindex="0"], button:not([disabled]), input:not([disabled])');
@@ -2373,33 +2352,8 @@ function chatView(bot: BotStatus): Node {
   const audienceEl = h("div", { class: "rooms-audience hidden", role: "status", "aria-live": "polite" });
   let pendingAttachments: ChatAttachment[] = [];
   let uploadingAttachments = 0;
-  const roomsPhone = phoneChat && roomsEnabled("team") && store.get().duo.mode === "none";
+  const phoneTabs = phoneChat && store.get().duo.mode === "none";
   const input = h("textarea", { rows: 1, placeholder: `Message ${bot.name}`, "aria-label": `Message ${bot.name}` }) as HTMLTextAreaElement;
-  let sendBtnMode: "send" | "stop" = "send";
-  const stopCurrentConversation = (btn: HTMLButtonElement): void => {
-    const curBot = botById(bot.id) ?? bot;
-    if (roomsEnabled("team")) {
-      const s = store.get();
-      const openConv = s.conversation?.thread.id === s.threadId ? s.conversation.thread : openThreadFor(s);
-      if (openConv && openConv.state === "working" && !isLocalChatThread(openConv.id)) {
-        void stopConversationThread(openConv.id, curBot);
-        return;
-      }
-      return;
-    }
-    void withButtonLoading(btn, () => stopBot(curBot), "");
-  };
-  const stopBtnLabel = h("span", null, "Stop");
-  const stopBtn = phoneChat || roomsEnabled("team")
-    ? null
-    : h("button", {
-        class: "composer-stop hidden",
-        type: "button",
-        title: "Stop",
-        "aria-label": "Stop",
-        dataset: { tap: "extended" },
-        onclick: () => stopCurrentConversation(stopBtn!),
-      }, icon("stop", 12), stopBtnLabel) as HTMLButtonElement;
   const sendBtn = h("button", {
     class: "send-btn",
     type: "button",
@@ -2526,7 +2480,7 @@ function chatView(bot: BotStatus): Node {
     : null;
   // Keep the input and its controls mounted while the software keyboard
   // comes and goes. The compact layout only changes the grid positions.
-  const phoneCompose = roomsPhone
+  const phoneCompose = phoneTabs
     ? h("div", { class: "composer-row room-compose" }, input, composerAdd, modelChip, sendBtn)
     : null;
   const attachBtn = phoneChat
@@ -2593,11 +2547,6 @@ function chatView(bot: BotStatus): Node {
     }
   };
   const updateAudience = (): void => {
-    if (!roomsEnabled("team")) {
-      audienceEl.classList.add("hidden");
-      if (audienceEl.textContent) audienceEl.textContent = "";
-      return;
-    }
     const s = store.get();
     const mentioned = extractMentionedBots(input.value, s.bots, bot.id);
     const text = composerAudienceNote(mentioned.map((b) => b.name), s.users.length);
@@ -2609,39 +2558,12 @@ function chatView(bot: BotStatus): Node {
     if (audienceEl.textContent !== text) audienceEl.textContent = text;
     audienceEl.classList.remove("hidden");
   };
+  // The labelled control on the active turn stops that run. Send keeps one
+  // place, so deleting the last character never turns it into Stop.
   const syncSendButton = (): void => {
-    const s = store.get();
-    const curBot = botById(bot.id) ?? bot;
-    const conv = s.conversation?.thread.id === s.threadId
-      ? s.conversation
-      : null;
-    const roomsTeam = roomsEnabled("team");
-    const openConvId = conv?.thread.id ?? (s.threadId && !isLocalChatThread(s.threadId) ? s.threadId : null);
-    const working = roomsTeam
-      ? conv?.thread.state === "working"
-      : (curBot.state === "working" || conv?.thread.state === "working");
-    const stopping = roomsTeam && working && stopTracker.isStopping(openConvId);
     const hasText = Boolean(input.value.trim()) || pendingAttachments.length > 0;
-    if (stopBtn) {
-      stopBtn.classList.toggle("hidden", !working);
-    }
-    // In Rooms the labelled control on the active turn stops that run. Keep
-    // Send in one place so deleting the last character never turns it into Stop.
-    const nextMode: "send" | "stop" = !roomsTeam && phoneChat && working && !hasText ? "stop" : "send";
-    if (nextMode !== sendBtnMode) {
-      sendBtnMode = nextMode;
-      replace(sendBtn, nextMode === "stop" ? icon("stop", 14) : icon("send", 15));
-    }
-    sendBtn.classList.toggle("is-stop", nextMode === "stop");
-    if (nextMode === "stop") {
-      sendBtn.disabled = stopping;
-      sendBtn.title = stopping ? "Stopping…" : (roomsTeam ? "Stop this conversation" : "Stop");
-      sendBtn.setAttribute("aria-label", stopping ? "Stopping…" : (roomsTeam ? "Stop this conversation" : "Stop"));
-    } else {
-      sendBtn.disabled = !hasText || uploadingAttachments > 0;
-      sendBtn.title = !phoneChat && hasFinePointer() ? "Send (Enter)" : "Send";
-      sendBtn.setAttribute("aria-label", "Send");
-    }
+    sendBtn.disabled = !hasText || uploadingAttachments > 0;
+    sendBtn.title = !phoneChat && hasFinePointer() ? "Send (Enter)" : "Send";
   };
   const updateContextChips = (): void => {
     if (!composer.isConnected && chatRefs?.input !== input) return;
@@ -2859,10 +2781,6 @@ function chatView(bot: BotStatus): Node {
     }
   });
   sendBtn.addEventListener("click", () => {
-    if (sendBtnMode === "stop") {
-      stopCurrentConversation(sendBtn);
-      return;
-    }
     void send();
   });
   const composer = phoneChat
@@ -2879,10 +2797,8 @@ function chatView(bot: BotStatus): Node {
           attChips,
           ctxChips,
           h("div", { class: "composer-row" }, input),
-          h("div", { class: "composer-tools" }, modelChip, h("span", { class: "grow" }), attachBtn, mentionBtn, stopBtn, sendBtn)),
-        h("div", { class: "composer-hint" }, roomsEnabled("team")
-          ? "Enter sends · Shift+Enter for a new line"
-          : "Enter sends · Shift+Enter adds a line · Paste or drop files · @ brings in another agent"));
+          h("div", { class: "composer-tools" }, modelChip, h("span", { class: "grow" }), attachBtn, mentionBtn, sendBtn)),
+        h("div", { class: "composer-hint" }, "Enter sends · Shift+Enter for a new line"));
   let compDropDepth = 0;
   const hasDropFiles = (e: DragEvent): boolean => Boolean(e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files"));
   composer.addEventListener("dragenter", (e) => {
@@ -3080,10 +2996,8 @@ function messageTrailSig(m: Message): string {
 function threadMetaSigOf(conv: Conversation | null): string {
   if (!conv) return "";
   const t = conv.thread;
-  const ask = t.ask ? (roomsEnabled("decisions") ? JSON.stringify(t.ask) : `${t.ask.message_id ?? ""}:${t.ask.answers.join("\0")}`) : "";
-  const stopFlag = roomsEnabled("team")
-    ? `|st:${stopTracker.isStopping(t.id) ? 1 : 0}:${stopTracker.stoppedInfo(t.id)?.at ?? ""}`
-    : "";
+  const ask = t.ask ? (JSON.stringify(t.ask)) : "";
+  const stopFlag = `|st:${stopTracker.isStopping(t.id) ? 1 : 0}:${stopTracker.stoppedInfo(t.id)?.at ?? ""}`;
   return `${t.id}|${t.state}|${t.error ?? ""}|${t.from_thread ?? ""}|${t.origin ?? ""}|${ask}${stopFlag}`;
 }
 
@@ -3138,11 +3052,9 @@ function buildWorkTurnData(
     rawText = "";
   }
   const botAct = conv && conv.thread.bot_id === bot.id
-    ? roomsEnabled("team") ? bot.active_threads?.find((t) => t.thread_id === threadId)?.activity : bot.activity
+    ? bot.active_threads?.find((t) => t.thread_id === threadId)?.activity
     : undefined;
-  const label = roomsEnabled("team")
-    ? roomsWorkLabel(phase, liveWork, conv?.thread.activity, botAct, stopTracker.isStopping(threadId))
-    : workLabel(phase, liveWork, conv?.thread.activity, botAct);
+  const label = workLabel(phase, liveWork, conv?.thread.activity, botAct, stopTracker.isStopping(threadId));
   const prevSettled = renderCount > 0 ? items[renderCount - 1] : undefined;
   const showAvatar = !prevSettled || prevSettled.role !== "bot";
   return {
@@ -3150,7 +3062,7 @@ function buildWorkTurnData(
     label,
     startedAt,
     steps: liveWork?.steps ?? [],
-    thinking: roomsEnabled("team") ? "" : liveWork?.thinking?.trim() || "",
+    thinking: "",
     text: phase === "sending" ? "" : rawText,
     showAvatar,
   };
@@ -3204,8 +3116,7 @@ function patchWorkTurnOnly(allowSchedule = true): boolean {
     return false;
   }
   if (data.text) chatRefs.lastStreamText = data.text;
-  const roomsTeam = roomsEnabled("team");
-  const canStopThread = Boolean(roomsTeam && conv && conv.thread.state === "working" && !isLocalChatThread(conv.thread.id));
+  const canStopThread = Boolean(conv && conv.thread.state === "working" && !isLocalChatThread(conv.thread.id));
   chatRefs.turn.update({
     threadId: data.threadId,
     bot,
@@ -3372,7 +3283,7 @@ function updateChat(): void {
 
   // Carry open live-work disclosure into the newly settled message's run trail.
   let settledMsgId: string | null = null;
-  if (conv && roomsEnabled("team")) {
+  if (conv) {
     stopTracker.reconcile(conv.thread.id, conv.thread.state, {
       settledStatus: newlySettledBotMsg?.run?.status,
       durationMs: newlySettledBotMsg?.run?.duration_ms,
@@ -3400,7 +3311,7 @@ function updateChat(): void {
     && !items.some((i) => i.pending),
   );
   const nextAskSig = showAsk && conv?.thread.ask
-    ? (roomsEnabled("decisions") ? JSON.stringify(conv.thread.ask) : `${conv.thread.ask.message_id ?? ""}:${conv.thread.ask.answers.join("\0")}`)
+    ? (JSON.stringify(conv.thread.ask))
     : "";
   const askChanged = nextAskSig !== refs.lastAskSig;
   const hasAskChoices = Boolean(showAsk || refs.lastAskSig);
@@ -3503,8 +3414,7 @@ function updateChat(): void {
     if (phase !== "none") {
       const data = buildWorkTurnData(bot, conv, items, renderCount, mergeLastStreaming, lastItem, phase, contextPath);
       if (data.text) refs.lastStreamText = data.text;
-      const roomsTeam = roomsEnabled("team");
-      const canStopThread = Boolean(roomsTeam && conv && conv.thread.state === "working" && !isLocalChatThread(conv.thread.id));
+      const canStopThread = Boolean(conv && conv.thread.state === "working" && !isLocalChatThread(conv.thread.id));
       const turnModel = {
         threadId: data.threadId,
         bot,
@@ -3544,7 +3454,7 @@ function updateChat(): void {
     }
 
     if (showAsk && conv?.thread.ask) {
-      if (!roomsEnabled("decisions") || !conv.thread.ask.answers.length || !conv.thread.ask.message_id) desired.push({
+      if (!conv.thread.ask.answers.length || !conv.thread.ask.message_id) desired.push({
         key: `ask-wait:${conv.thread.ask.message_id ?? "current"}`,
         sig: nextAskSig,
         render: () => h("div", { class: "ask-wait" }, h("span", { class: "state needs" }, "Waiting for your answer")),
@@ -3577,7 +3487,7 @@ function updateChat(): void {
       else revealInFiles("", true);
     };
 
-    if (roomsEnabled("team") && conv?.thread.state === "failed") {
+    if (conv?.thread.state === "failed") {
       const errSig = `${conv.thread.id}|${conv.thread.error ?? ""}|${conv.thread.activity ?? ""}`;
       desired.push({
         key: "fail",
@@ -3585,14 +3495,7 @@ function updateChat(): void {
         render: () => renderFailedRunCard(bot, conv, openBotFiles)
           ?? h("div", { class: "request-flag" }, icon("alert", 12), "The run failed."),
       });
-    } else if (conv?.thread.state === "failed" && conv.thread.error) {
-      const errText = conv.thread.error;
-      desired.push({
-        key: "fail",
-        sig: errText,
-        render: () => h("div", { class: "request-flag" }, icon("alert", 12), `The run failed: ${errText}`),
-      });
-    } else if (roomsEnabled("team") && conv && conv.thread.state === "idle" && phase === "none") {
+    } else if (conv && conv.thread.state === "idle" && phase === "none") {
       if (recordedStop(lastItem)) {
         const dur = lastItem?.run?.duration_ms ?? null;
         desired.push({
@@ -3711,8 +3614,7 @@ function quickReplies(bot: BotStatus, conv: Conversation): HTMLElement {
   const answers = conv.thread.ask?.answers ?? [];
   const askMessageId = conv.thread.ask?.message_id;
   const wrap = h("div", { class: "quick-replies", role: "group", "aria-label": "Answers to pick" });
-  const rooms = roomsEnabled("decisions");
-  if (rooms && askMessageId) {
+  if (askMessageId) {
     const status = deliveryState(conv.thread.id, askMessageId);
     if (status && status !== "rejected" && status !== "sending") return outcomeNotice(conv.thread.id, askMessageId);
     const ask = conv.thread.ask!;
@@ -3735,19 +3637,19 @@ function quickReplies(bot: BotStatus, conv: Conversation): HTMLElement {
       choices: answers,
     },
     wrap,
-    (i) => (!rooms && i === 0 ? "btn small primary" : "btn small"),
+    (i) => ("btn small"),
     (i) => `thread-ask:${conv.thread.id}:${askMessageId ?? ""}:${i}`,
     undefined,
     {
-      ...(rooms && askMessageId ? { choiceContent: roomChoiceContent } : {}),
+      ...(askMessageId ? { choiceContent: roomChoiceContent } : {}),
       canSendClick: (e, btn) => canSendScopedChoiceClick(e, btn, threadChoiceRestUntil),
       onPostAnswered: () => {
-        if (!rooms || !askMessageId || !wrap.isConnected) return;
+        if (!askMessageId || !wrap.isConnected) return;
         wrap.removeAttribute("aria-busy");
         replace(wrap, outcomeNotice(conv.thread.id, askMessageId));
       },
       send: async (answer, onPostAnswered) => {
-        if (rooms && askMessageId) {
+        if (askMessageId) {
           // A late change of the selected thread must not redirect a click or consume a draft.
           await answerAsk(bot.id, conv.thread.id, answer, askMessageId, onPostAnswered);
           return;
@@ -3784,7 +3686,7 @@ function quickReplies(bot: BotStatus, conv: Conversation): HTMLElement {
     },
   );
   wrap.append(...buttons);
-  if (rooms && askMessageId) {
+  if (askMessageId) {
     wrap.append(h("p", { class: "room-recipient" }, "Sends your answer to " + bot.name));
   }
   return wrap;
@@ -4194,10 +4096,9 @@ function wireRadioGroup<T extends string>(
 
 function setupBody(bot: BotStatus, d: BotDetail, models: ModelChoice[], providers?: ProviderStatus[]): HTMLElement {
   const def = d.def;
-  const roomsTeam = roomsEnabled("team");
   const isOwner = canEditSharedBotSettings(store.get().user);
   const rawProviders = providers ?? providersCache ?? store.get().engine?.providers ?? [];
-  const availability = roomsTeam ? resolveProviderAvailability(rawProviders, models) : [];
+  const availability = resolveProviderAvailability(rawProviders, models);
   if (!isOwner) {
     const vaultDefault = store.get().defaultModel;
     const activeProvider = def.model?.provider ?? vaultDefault?.provider ?? "claude";
@@ -4273,7 +4174,7 @@ function setupBody(bot: BotStatus, d: BotDetail, models: ModelChoice[], provider
   };
   renderInstr();
 
-  // Colour: twelve characters of the agent's own shape in the quiet pose (LOOK L4.8, SPEC S4.3).
+  // Colour: twelve characters of the agent's own shape in the quiet pose.
   const groups = agentGroups();
   const shape = crewShape(bot, groups);
   const group = agentGroup(bot);
@@ -4335,7 +4236,7 @@ function setupBody(bot: BotStatus, d: BotDetail, models: ModelChoice[], provider
   fill();
 
   const readySet = new Set(availability.filter((p) => p.ready).map((p) => p.provider));
-  const hasAvailability = roomsTeam && availability.length > 0;
+  const hasAvailability = availability.length > 0;
   const providerItems = [
     { value: "", el: h("button", { dataset: { tap: "extended" } }, `Vault default (${vaultProviderName})`) as HTMLButtonElement },
     { value: "claude", el: h("button", { dataset: { tap: "extended" }, disabled: hasAvailability && !readySet.has("claude") && providerVal !== "claude" }, "Claude") as HTMLButtonElement },
@@ -4487,16 +4388,14 @@ function setupBody(bot: BotStatus, d: BotDetail, models: ModelChoice[], provider
     h("div", { class: "field" }, h("span", { class: "label" }, "Instructions"), instr,
       h("span", { class: "hint" }, "Given to the agent at the start of every conversation.")),
     h("div", { class: "field" },
-      h("span", { class: "label" }, roomsTeam ? `Defaults for new conversations with ${bot.name}` : "Model for new conversations"),
+      h("span", { class: "label" }, `Defaults for new conversations with ${bot.name}`),
       providerGroup,
-      roomsTeam ? renderProviderAvailability(availability) : null,
+      renderProviderAvailability(availability),
       h("div", { class: "sub-field" }, h("label", null, "Model"), model),
       h("div", { class: "sub-field" }, h("span", { class: "label" }, "Effort"), effortGroup),
-      h("span", { class: "hint" }, roomsTeam
-        ? (store.get().users.length > 1
+      h("span", { class: "hint" }, store.get().users.length > 1
             ? `Affects everyone who starts a new conversation with ${bot.name}. Existing conversations keep their model.`
-            : "Existing conversations keep their model. Change an active conversation from its chat composer.")
-        : "A conversation keeps its model. Change it in the chat.")),
+            : "Existing conversations keep their model. Change an active conversation from its chat composer.")),
     h("div", { class: "field" }, h("span", { class: "label" }, "Can write"), scopeGroup,
       h("span", { class: "hint" }, "The agent is told to stay inside these folders. Changes it makes elsewhere are flagged on Home.")),
     h("div", { class: "perm-line" }, icon("eye", 13), permWriteText),

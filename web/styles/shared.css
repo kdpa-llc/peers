@@ -1,0 +1,35 @@
+/* A centred, fixed toast otherwise shrink-wraps to half a phone screen. */
+.toasts { width: min(440px, calc(100vw - 24px)); }
+.toast { max-width: 100%; overflow-wrap: anywhere; }
+.toast button { min-height: 44px; min-width: 44px; }
+
+.room-coast {
+  pointer-events: none; position: absolute;
+  width: 240px; height: auto; max-width: 84%;
+  mask-composite: intersect;
+}
+:root:not([data-theme="night"]) :is(.coast-night, .room-day .icon + .icon),
+:root[data-theme="night"] :is(.coast-day, .room-day .icon:first-child) { display: none; }
+.room-day { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.room-day .icon { flex: none; color: var(--sun); }
+@media (forced-colors: active) {
+  :root[data-duo-mode] button[aria-pressed="true"] { outline: 2px solid Highlight; }
+}
+
+.room-tools { display: inline-flex; align-items: center; gap: 1px; flex: none; }
+.room-tools button {
+  display: grid; place-items: center; min-height: 44px; min-width: 44px;
+  color: var(--text); font: 600 .98rem/1 var(--font-ui); border-radius: 50%;
+}
+.room-tools > button span {
+  display: grid; place-items: center; min-width: 37px; min-height: 37px;
+  border-radius: 50%; background: var(--surface); box-shadow: var(--shadow-rest);
+}
+.room-tools > button:last-child span {
+  background: var(--text); color: var(--surface);
+}
+.room-tools button:hover span { background: var(--active); color: var(--accent-text); }
+:root[data-duo-mode] :is(.room-tools, .rooms-home, .room-wait, .room-status, .room-evidence) :focus-visible {
+  outline: 3px solid var(--edge); outline-offset: 2px;
+}
+

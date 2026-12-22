@@ -6,22 +6,22 @@
  * keyboard navigation) plus ResizeObserver pinning for streaming growth and layout changes.
  */
 
-export type ScrollMode = "follow" | "detached";
+type ScrollMode = "follow" | "detached";
 
 export const REATTACH_FINE_PX = 16;
-export const REATTACH_COARSE_PX = 24;
+const REATTACH_COARSE_PX = 24;
 export const WHEEL_INTENT_MS = 300;
 export const MOMENTUM_MS = 1200;
-export const MOMENTUM_EXTEND_MS = 150;
-export const SCROLLBAR_RELEASE_MS = 100;
+const MOMENTUM_EXTEND_MS = 150;
+const SCROLLBAR_RELEASE_MS = 100;
 
-export type ScrollGeometry = {
+type ScrollGeometry = {
   scrollTop: number;
   scrollHeight: number;
   clientHeight: number;
 };
 
-export type ScrollState = {
+type ScrollState = {
   mode: ScrollMode;
   lastTop: number;
   intentUntil: number;
@@ -32,7 +32,7 @@ export type ScrollState = {
   reattachPx: number;
 };
 
-export type ScrollEvent =
+type ScrollEvent =
   | { type: "wheel"; deltaX: number; deltaY: number; ctrlKey: boolean; geo: ScrollGeometry; now: number }
   | { type: "touchstart" }
   | { type: "touchmove"; deltaYFromStart: number; geo: ScrollGeometry; now: number }
@@ -48,7 +48,7 @@ export type ScrollEvent =
   | { type: "mark-new" }
   | { type: "pinned"; geo: ScrollGeometry };
 
-export type ScrollReduction = {
+type ScrollReduction = {
   state: ScrollState;
   shouldPin: boolean;
 };
@@ -66,7 +66,7 @@ export function createScrollState(opts: { coarse?: boolean } = {}): ScrollState 
   };
 }
 
-export function distFromBottom(geo: ScrollGeometry): number {
+function distFromBottom(geo: ScrollGeometry): number {
   return Math.max(0, geo.scrollHeight - geo.scrollTop - geo.clientHeight);
 }
 
@@ -293,7 +293,7 @@ export function reduceScrollState(prev: ScrollState, ev: ScrollEvent): ScrollRed
   }
 }
 
-export type ScrollAnchor = {
+type ScrollAnchor = {
   el: Element;
   offsetTop: number;
 };

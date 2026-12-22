@@ -96,12 +96,12 @@ test("#30 API requires one reviewed hash, refuses ambiguous inputs, retains guar
   });
   const endpoint = "/api/tasks/action";
   const hash = sha256(Buffer.from(original));
-  const input = { rooms: true, path, line: 1, title, action: "dates", dates: { scheduled: value }, expect_hashes: { [path]: hash } };
+  const input = { path, line: 1, title, action: "dates", dates: { scheduled: value }, expect_hashes: { [path]: hash } };
   try {
     assert.equal((await post(endpoint, input)).status, 401);
     const res = await post("/api/pair", { code: server.createPairingCode(fx.app.primaryOwnerId), name: "Phone" });
     cookie = res.headers.get("set-cookie")!.split(";")[0]!;
-    for (const patch of [{ rooms: false }, { force: true }, { date: null }, { expect_hashes: {} },
+    for (const patch of [{ force: true }, { date: null }, { expect_hashes: {} },
       { expect_hashes: undefined }, { expect_hashes: { "Other.org": hash } },
       { expect_hashes: { [path]: hash, "Other.org": hash } }, { dates: { scheduled: value, deadline: "2026-09-31" } }]) {
       assert.equal((await post(endpoint, { ...input, ...patch })).status, 400);

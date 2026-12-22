@@ -1,9 +1,9 @@
-/** Pure functions for agent status lines, ordering and Home summaries (SPEC S3.2, S4.1). */
+/** Pure functions for agent status lines, ordering and Home summaries. */
 import type { BotStatus, LiveThreadUpdate, PageData, Route, SourceRow, TreeNode } from "../types.ts";
 import type { DuoMode } from "./duo.ts";
 import { ago } from "./time.ts";
 
-export type AgentTone = "attention" | "error" | "working" | "unread" | "";
+type AgentTone = "attention" | "error" | "working" | "unread" | "";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NEEDS_KEYS = [
@@ -199,53 +199,6 @@ export function sendToOrder(bots: readonly BotStatus[]): BotStatus[] {
   });
 }
 
-/**
- * Reconcile an open New sheet's "Send to" order against a live bots update (LAYOUT.md C14.4):
- * - Existing non-archived agents keep the exact order taken when the sheet opened.
- * - Newly appeared non-archived agents are appended at the end (in sendToOrder order).
- * - Archived or removed agents leave; if the chosen one left, choose the vault's agent (or first).
- * - Otherwise the chosen agent never changes.
- */
-export function reconcileSendToOrder(
-  currentIds: readonly string[],
-  incomingBots: readonly BotStatus[],
-  selectedId: string,
-): { order: BotStatus[]; selectedId: string | null } {
-  const fresh = sendToOrder(incomingBots);
-  const byId = new Map<string, BotStatus>();
-  for (const bot of fresh) byId.set(bot.id, bot);
-
-  const kept: BotStatus[] = [];
-  const seen = new Set<string>();
-  for (const id of currentIds) {
-    const bot = byId.get(id);
-    if (bot && !seen.has(id)) {
-      kept.push(bot);
-      seen.add(id);
-    }
-  }
-  for (const bot of fresh) {
-    if (!seen.has(bot.id)) {
-      kept.push(bot);
-      seen.add(bot.id);
-    }
-  }
-
-  if (!kept.length) {
-    return { order: [], selectedId: null };
-  }
-  const nextSelectedId = kept.some((b) => b.id === selectedId)
-    ? selectedId
-    : (kept.find((b) => b.kind === "vault")?.id ?? kept[0]!.id);
-  return { order: kept, selectedId: nextSelectedId };
-}
-
-export function homeHeadline(needs: number): string {
-  if (needs <= 0) return "All quiet";
-  if (needs === 1) return "1 thing needs you";
-  return `${needs} things need you`;
-}
-
 /** Accessible label for the cover column's needs-you face (LAYOUT.md C11.3). */
 export function coverNeedsLabel(name: string, count: number): string {
   if (count <= 1) return `${name} needs you`;
@@ -261,7 +214,7 @@ export type CoverCapsuleMetrics = {
   capsulePadY: number;
 };
 
-export type CoverCapsuleOptions = {
+type CoverCapsuleOptions = {
   maxPlaces?: number;
   minPlaces?: number;
   allowZero?: boolean;
@@ -294,24 +247,6 @@ export function coverCapsuleCount(
     if (capsuleH <= budget) return n;
   }
   return allowZero ? 0 : minPlaces;
-}
-
-export function homeSubline(counts: { working: number; changes: number; agents: number }): string {
-  const parts: string[] = [];
-  if (counts.working > 0) {
-    parts.push(counts.working === 1 ? "1 agent working" : `${counts.working} agents working`);
-  }
-  if (counts.changes > 0) {
-    parts.push(
-      counts.changes === 1
-        ? "1 page changed since you looked"
-        : `${counts.changes} pages changed since you looked`,
-    );
-  }
-  if (parts.length > 0) return parts.join(" · ");
-  return counts.agents === 1
-    ? "1 agent is looking after your vault."
-    : `${counts.agents} agents are looking after your vault.`;
 }
 
 export function agentGroup(bot: Pick<BotStatus, "kind" | "path">): string | null {
@@ -647,7 +582,7 @@ export function railOrder(bots: BotStatus[], now = Date.now()): BotStatus[] {
   return entries.map((e) => e.bot);
 }
 
-export type RailBudgetInput = {
+type RailBudgetInput = {
   railHeight: number;
   padY: number;
   fixedHeight: number;
@@ -747,7 +682,7 @@ export function agentNeedsCompanion(
 
 export type CompanionAction = "route" | "open" | "close" | "toggle" | "pin" | "live";
 
-export type CompanionInput = {
+type CompanionInput = {
   action: CompanionAction;
   route: Route;
   /** Owning agent id on an agent place (page/sources/bot), or null on Home/Tasks/Settings. */
@@ -766,7 +701,7 @@ export type CompanionInput = {
   routeChanged?: boolean;
 };
 
-export type CompanionOutput = {
+type CompanionOutput = {
   open: boolean;
   pinned: boolean;
   homeChat: boolean;
@@ -877,7 +812,7 @@ export function nextCompanionState(input: CompanionInput): CompanionOutput {
 
 export const COMPACT_TREE_COLLAPSED_KEY = "compactTreeCollapsed";
 
-export type TreeStorageLike = {
+type TreeStorageLike = {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
@@ -962,12 +897,12 @@ export function canDuoSidebarColumn(mode: DuoMode, view: Route["view"], chatClos
   return mode === "open-horizontal" && (view === "tasks" || view === "settings" || view === "needs") && chatClosed;
 }
 
-/** Ordinary mode starts at 820 px (LAYOUT.md §21.1). */
+/** Ordinary mode starts at 820 px (LAYOUT.md §21.1). Phones and folded screens are "compact": lists open as tabs or sheets. */
 export function companionFormFor({ ordinary, width }: {
   ordinary: boolean;
   width: number;
-}): "column" | "drawer" | "legacy" {
-  if (!ordinary) return "legacy";
+}): "column" | "drawer" | "compact" {
+  if (!ordinary) return "compact";
   return width >= 1181 ? "column" : "drawer";
 }
 
@@ -978,7 +913,7 @@ export function sidebarFormFor(input: {
   treeOpen: boolean;
   companionBlocksPin: boolean;
   duo?: { mode: DuoMode; view: Route["view"]; chatClosed: boolean; columnHidden: boolean };
-}): "legacy" | "narrow" | "pinned" | "peek" | "column" {
+}): "compact" | "narrow" | "pinned" | "peek" | "column" {
   const { duo } = input;
   if (duo && hasDuoSidebar(duo.mode)) {
     if (canDuoSidebarColumn(duo.mode, duo.view, duo.chatClosed)) {
@@ -986,7 +921,7 @@ export function sidebarFormFor(input: {
     }
     return input.treeOpen ? "peek" : "narrow";
   }
-  if (!input.ordinary) return "legacy";
+  if (!input.ordinary) return "compact";
   if (!input.floating && !input.companionBlocksPin) return "pinned";
   return input.treeOpen ? "peek" : "narrow";
 }
@@ -1031,7 +966,7 @@ export type HeaderGiveLeftStep = (typeof HEADER_GIVE_LEFT_STEPS)[number];
  * Step "1" hides app reads/network chips on app pages owned by a space-bearing agent; on Space,
  * Notes and Sources it has no effect, so measurement skips straight from "0" to "2". */
 export const HEADER_GIVE_RIGHT_STEPS = ["0", "1", "2", "3", "6"] as const;
-export type HeaderGiveRightStep = (typeof HEADER_GIVE_RIGHT_STEPS)[number];
+type HeaderGiveRightStep = (typeof HEADER_GIVE_RIGHT_STEPS)[number];
 
 /** Project a unified C9.1 step to its left-side step. */
 export function headerLeftStepOf(step: HeaderGiveStep): HeaderGiveLeftStep {
@@ -1115,11 +1050,11 @@ export function selectHeaderGiveStep(fitsAt: (step: HeaderGiveStep) => boolean, 
   return selectGiveStepFrom(steps, fitsAt).step;
 }
 
-export type PageHeaderForm = "auto" | "one-row" | "two-row";
-export type PageHeaderSpaceState = "long" | "short" | "none";
-export type PageHeaderWhoForm = "inline" | "stacked";
+type PageHeaderForm = "auto" | "one-row" | "two-row";
+type PageHeaderSpaceState = "long" | "short" | "none";
+type PageHeaderWhoForm = "inline" | "stacked";
 
-export type PageHeaderRightEnd = {
+type PageHeaderRightEnd = {
   spaceState: PageHeaderSpaceState;
   spaceVersion: boolean;
   comment: boolean;
@@ -1295,7 +1230,7 @@ export function pageHeaderFor(
   }
 }
 
-export type PageSublineSpaceInput = {
+type PageSublineSpaceInput = {
   kind: "space";
   hasProblems: boolean;
   problemCount: number;
@@ -1304,25 +1239,25 @@ export type PageSublineSpaceInput = {
   version?: number;
 };
 
-export type PageSublinePageInput = {
+type PageSublinePageInput = {
   kind: "page";
   path: string;
   pageKind?: PageData["kind"];
   owner?: Pick<BotStatus, "kind" | "path">;
 };
 
-export type PageSublineSourcesInput = {
+type PageSublineSourcesInput = {
   kind: "sources";
 };
 
-export type PageSublineInput =
+type PageSublineInput =
   | PageSublineSpaceInput
   | PageSublinePageInput
   | PageSublineSourcesInput;
 
-export type PageSublineTone = "fresh" | "stale" | "problems" | "path" | "none";
+type PageSublineTone = "fresh" | "stale" | "problems" | "path" | "none";
 
-export type PageSubline = {
+type PageSubline = {
   text: string;
   tone: PageSublineTone;
 };
@@ -1396,72 +1331,11 @@ export function activeHeadingIndex(
   return active >= 0 ? active : 0;
 }
 
-export type HomeCardId = "needs" | "changes" | "team" | "next" | "coming";
-
-export type HomeLayout = {
-  left: HomeCardId[];
-  right: HomeCardId[];
-  spanAll: boolean;
-};
-
-/**
- * Partition visible Home cards into the left and right columns (LAYOUT.md C8.2):
- * - Left: Needs you, Changed since you looked.
- * - Right: Your team, Next actions, Coming up.
- * - Empty cards are omitted.
- * - When the left column would be empty, Your team moves to it.
- * - When only one card exists, it spans both columns.
- */
-export function homeColumns(present: {
-  needs: boolean;
-  changes: boolean;
-  team: boolean;
-  next: boolean;
-  coming: boolean;
-}): HomeLayout {
-  const left: HomeCardId[] = [];
-  if (present.needs) left.push("needs");
-  if (present.changes) left.push("changes");
-
-  const right: HomeCardId[] = [];
-  if (present.team) right.push("team");
-  if (present.next) right.push("next");
-  if (present.coming) right.push("coming");
-
-  if (left.length === 0 && right[0] === "team") {
-    left.push(right.shift()!);
-  } else if (present.needs && !present.changes && present.team && present.next) {
-    const idx = right.indexOf("next");
-    if (idx >= 0) left.push(right.splice(idx, 1)[0]!);
-  }
-
-  const total = left.length + right.length;
-  if (total === 1) {
-    if (left.length === 0) left.push(right.shift()!);
-    return { left, right: [], spanAll: true };
-  }
-  return { left, right, spanAll: false };
-}
-
-/** Number of rows shown in "Your team" (LAYOUT.md C8.5, C12.4): 6 (or 4 in short card) with Needs you, 10 when quiet, or all when expanded. */
-export function teamVisibleCount(
-  total: number,
-  hasNeeds: boolean,
-  expanded = false,
-  withNeedsLimit = 6,
-  quietLimit = 10,
-): number {
-  const safeTotal = Math.max(0, total);
-  if (expanded) return safeTotal;
-  const limit = hasNeeds ? withNeedsLimit : quietLimit;
-  return Math.min(safeTotal, limit);
-}
-
-export type HomeRequestForm = "rows" | "lead-compact";
-export type HomeLeadButtons = "none" | "stack" | "inline";
-export type HomeTeamForm = "card" | "short-card" | "strip";
-export type HomeCommandPlacement = "head" | "right-half" | "none";
-export type HomeHeadForm = "stacked" | "inline";
+type HomeRequestForm = "rows" | "lead-compact";
+type HomeLeadButtons = "none" | "stack" | "inline";
+type HomeTeamForm = "card" | "short-card" | "strip";
+type HomeCommandPlacement = "head" | "right-half" | "none";
+type HomeHeadForm = "stacked" | "inline";
 
 export type HomeLayoutSpec = {
   /** Always true now that every screen uses the shared Home module (LAYOUT.md C8, C12, C14.2). */
@@ -1652,54 +1526,9 @@ export function homeLayoutFor(
   }
 }
 
-/**
- * Resolve which request is the lead in lead-and-compact Home layouts (LAYOUT.md C12.3):
- * starts on the first request when Home comes into view (`selectedKey === null`),
- * keeps that lead while it is still present (even when new requests arrive before it),
- * and falls back to the first remaining request only when the lead is gone or reset.
- */
-export function resolveLeadAskKey(asks: readonly { key: string }[], selectedKey: string | null): string | null {
-  if (!asks.length) return null;
-  if (selectedKey && asks.some((a) => a.key === selectedKey)) return selectedKey;
-  return asks[0]!.key;
-}
+type TeamRowState = "needs" | "working" | "replied" | "";
 
-/**
- * Update the kept lead key after an answer completes (LAYOUT.md C12.3):
- * answering a request that is not the lead leaves the lead alone.
- */
-export function leadAfterAnswer(currentLeadKey: string | null, answeredKey: string): string | null {
-  return currentLeadKey === answeredKey ? null : currentLeadKey;
-}
-
-/**
- * Cut the Needs-you list to its first `limit` items while keeping the active lead visible
- * (LAYOUT.md C12.3): when the list is cut to four and the lead is not among them,
- * the lead takes the fourth place and the displaced items are partitioned into
- * `restBeforeLead` (to insert before the lead on "Show N more") and `restAfterLead`
- * (to insert after the lead), preserving the exact list order at once.
- */
-export function sliceNeedsWithLead<T extends { key: string }>(
-  asks: readonly T[],
-  leadKey: string | null,
-  limit = 4,
-): { shown: T[]; rest: T[]; restBeforeLead: T[]; restAfterLead: T[] } {
-  if (limit <= 0) return { shown: [], rest: [...asks], restBeforeLead: [], restAfterLead: [...asks] };
-  if (asks.length <= limit) return { shown: [...asks], rest: [], restBeforeLead: [], restAfterLead: [] };
-  const leadIdx = leadKey ? asks.findIndex((a) => a.key === leadKey) : -1;
-  if (leadIdx < limit) {
-    const rest = asks.slice(limit);
-    return { shown: asks.slice(0, limit), rest, restBeforeLead: [], restAfterLead: rest };
-  }
-  const shown = [...asks.slice(0, limit - 1), asks[leadIdx]!];
-  const restBeforeLead = asks.slice(limit - 1, leadIdx);
-  const restAfterLead = asks.slice(leadIdx + 1);
-  return { shown, rest: [...restBeforeLead, ...restAfterLead], restBeforeLead, restAfterLead };
-}
-
-export type TeamRowState = "needs" | "working" | "replied" | "";
-
-export type TeamRowInfo = {
+type TeamRowInfo = {
   line: string;
   shimmer: boolean;
   state: TeamRowState;
@@ -1707,7 +1536,7 @@ export type TeamRowInfo = {
   staleLabel: string;
 };
 
-export type TeamRowOpts = {
+type TeamRowOpts = {
   activity?: string;
   now?: number;
   waitingTitle?: string;

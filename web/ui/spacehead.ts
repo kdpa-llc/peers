@@ -7,7 +7,7 @@ import { ago } from "../lib/time.ts";
 import { botById, currentPageHeader, fail, isMobile, loadBotsSoon, loadTree, selectBot, sendMessage, showChat, store, toast } from "../state.ts";
 import type { BotStatus, PageData, SpaceCheck, SpaceReport, SpaceVersion } from "../types.ts";
 import { reloadApp } from "./apppage.ts";
-import { clampOverlayToDuo, confirmDialog, openMenu, placeOverlayInDuo, withButtonLoading, type MenuItem } from "./common.ts";
+import { clampOverlayToDuo, confirmDialog, openMenu, overlayOpener, placeOverlayInDuo, withButtonLoading, type MenuItem } from "./common.ts";
 
 const SPACE_UPDATE_PROMPT =
   "Your notes changed. Update the cards of your space that are built from them, one card at a time. Leave the other cards as they are. Keep the status sentence true.";
@@ -57,7 +57,7 @@ function isSpacePage(bot: BotStatus | undefined, path: string): boolean {
 }
 
 /** Ask a space's agent to update stale cards, opening its chat. */
-export async function askSpaceToUpdate(bot: BotStatus, pagePath: string): Promise<void> {
+async function askSpaceToUpdate(bot: BotStatus, pagePath: string): Promise<void> {
   if (askingUpdate) return;
   askingUpdate = true;
   try {
@@ -120,7 +120,7 @@ function openVersionsMenu(
 ): void {
   closeVersionMenu?.();
   const sheet = isMobile();
-  const previous = document.activeElement instanceof HTMLElement ? document.activeElement : (anchor ?? null);
+  const previous = overlayOpener(anchor);
   const scrim = sheet ? h("div", { class: "scrim" }) : null;
   const el = h("div", {
     class: ["menu", "space-ver-menu", sheet && "sheet"],

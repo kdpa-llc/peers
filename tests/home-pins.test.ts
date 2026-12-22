@@ -10,7 +10,7 @@ const clip = "Inbox/Clip.md";
 const board = "Week/Entries/desk.html";
 const pin = (path: string, pinned = true) => ({ path, pinned });
 
-test("#27 only the reader can set their Home pins, without changing files, unread status or legacy responses", async () => {
+test("#27 only the reader can set their Home pins, without changing files or unread status", async () => {
   const fx = await makeVault();
   const { app } = fx;
   const server = new VaultServer(app, { port: 0 });
@@ -44,12 +44,10 @@ test("#27 only the reader can set their Home pins, without changing files, unrea
     assert.deepEqual(await (await post(member, pin(page))).json(), { home_pins: [page] });
     assert.deepEqual(await (await post(member, pin(clip))).json(), { home_pins: [clip, page] });
     assert.deepEqual(await (await post(member, pin(page))).json(), { home_pins: [clip, page] });
-    assert.deepEqual((await get(other, "/api/state?rooms=pins")).home_pins, [clip, page]);
-    assert.deepEqual((await get(other, "/api/state?rooms=home")).today?.home_pins, [clip, page]);
-    assert.deepEqual((await get(other, "/api/today?rooms=1")).home_pins, [clip, page]);
-    assert.equal((await get(other, "/api/today")).home_pins, undefined);
-    assert.equal((await get(other, "/api/state")).home_pins, undefined);
-    assert.deepEqual((await get(own, "/api/today?rooms=1")).home_pins, []);
+    assert.deepEqual((await get(other, "/api/state")).home_pins, [clip, page]);
+    assert.deepEqual((await get(other, "/api/state?home=1")).today?.home_pins, [clip, page]);
+    assert.deepEqual((await get(other, "/api/today")).home_pins, [clip, page]);
+    assert.deepEqual((await get(own, "/api/today")).home_pins, []);
     assert.deepEqual(await (await post(other, pin(page, false))).json(), { home_pins: [clip] });
     assert.deepEqual(await (await post(member, pin(page, false))).json(), { home_pins: [clip] });
     assert.deepEqual(app.files.unseen(50, reader.id), seenBefore);
@@ -92,7 +90,7 @@ test("#27 only visible real notes and exact dashboard entries qualify, including
     assert.deepEqual(app.homePins.list(id), ["Cards/board.openui"]);
     writeFileSync(join(root, "Cards/peers.app.json"), JSON.stringify({ entry: "changed.html" }));
     assert.deepEqual(app.homePins.list(id), []);
-    assert.deepEqual(app.today(id, { rooms: true }).home_pins, []);
+    assert.deepEqual(app.today(id).home_pins, []);
   } finally { await fx.close(); }
 });
 

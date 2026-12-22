@@ -156,7 +156,7 @@ export class VaultApp {
   private readonly spaceTimers = new Map<string, NodeJS.Timeout>();
   private readonly taskIndex: TaskIndex;
   private readonly citations: CitationIndex;
-  /** Cached space checks keyed by space root + entry, re-checked when inputs change (T7.13). */
+  /** Cached space checks keyed by space root + entry, re-checked when inputs change. */
   private readonly spaceChecks = new Map<string, { key: string; fromPaths: string[]; check: SpaceCheck }>();
   private settingsValue: VaultSettings;
   private layoutValue: Layout;
@@ -559,7 +559,7 @@ export class VaultApp {
     return this.engine.kind === "demo";
   }
 
-  /** Demo only (T0.3): hold the agents PEERS_DEMO_STATES names. Returns warnings to print. */
+  /** Demo only: hold the agents PEERS_DEMO_STATES names. Returns warnings to print. */
   async applyDemoStates(value: string | undefined): Promise<string[]> {
     if (!value || !value.trim()) return [];
     if (!this.demoMode()) return ["PEERS_DEMO_STATES is ignored: the agents are not scripted."];
@@ -2888,9 +2888,9 @@ export class VaultApp {
     );
   }
 
-  today(userId = this.primaryOwnerId, options: { rooms?: boolean; visit?: boolean; evidence?: boolean } = {}): Record<string, unknown> {
-    const home: Record<string, unknown> = this.homeData(userId, { ...options, fullNeeds: options.rooms });
-    if (options.rooms && this.getUser(userId)?.role === "owner") {
+  today(userId = this.primaryOwnerId, options: { visit?: boolean } = {}): Record<string, unknown> {
+    const home: Record<string, unknown> = this.homeData(userId, options);
+    if (this.getUser(userId)?.role === "owner") {
       const pending = this.assistants.proposals.list(userId,true);
       if (pending.length) home.connection_reviews = pending.map(({reason: _reason,...item}) => item);
     }
@@ -2901,7 +2901,7 @@ export class VaultApp {
 
   private briefFacts(day: string, previous?: MorningBrief): string[] {
     const userId = this.primaryOwnerId;
-    const home = this.homeData(userId, { fullNeeds: true });
+    const home = this.homeData(userId);
     const { needs_you: needs } = home;
     const names = (id: string): string => this.registry.get(id)?.def.name ?? id;
     const factGroups: string[] = [];
@@ -2949,29 +2949,25 @@ export class VaultApp {
     return factGroups;
   }
 
-  private homeData(userId: string, options: {
-    fullNeeds?: boolean; rooms?: boolean; visit?: boolean; evidence?: boolean;
-  }) {
-    const { fullNeeds = false, rooms = false, visit = false, evidence = true } = options;
+  private homeData(userId: string, { visit = false }: { visit?: boolean } = {}) {
     const viewer = this.getUser(userId);
-    const admin = !rooms || viewer?.role === "owner";
-    const bots = rooms ? this.readableBots(viewer) : this.registry.list();
+    const admin = viewer?.role === "owner";
+    const bots = this.readableBots(viewer);
     const active = new Set(bots.filter((b) => !b.archived).map((b) => b.def.id));
     const names = (id: string): string => this.registry.get(id)?.def.name ?? id;
     const threads = this.conversations.all(userId).filter((t) => !t.archived && (t.origin !== "brief" || t.state === "waiting"));
     const day = 24 * 3600_000;
     const now = this.clock.now().getTime();
-    const recent = rooms ? this.files.recentForHome(userId, path => within(path, this.layoutValue.hidden)) : null;
-    const unseen = recent?.files ?? this.files.unseen(60, userId);
+    const recent = this.files.recentForHome(userId, path => within(path, this.layoutValue.hidden));
     const change = (f: FileRow) => ({
       path: f.path, author: f.author, author_name: this.authorName(f.author, userId), at: f.updated_at,
       created: !this.files.seenHash(f.path, userId), kind: kindOf(f.path),
     });
-    const review = rooms ? this.files.outsideReview(userId,
+    const review = this.files.outsideReview(userId,
       (path) => within(path, this.layoutValue.hidden), (path) => within(path, this.layoutValue.sources),
-      visit ? Infinity : 60) : null;
+      visit ? Infinity : 60);
     const { tasks: openTasks, filesTruncated } = this.taskIndex.openWithMeta();
-    const today = rooms ? dateAfterDays(this.clock.now(), this.settingsValue.tz, 0) : "";
+    const today = dateAfterDays(this.clock.now(), this.settingsValue.tz, 0);
     const spaces: {
       bot_id: string;
       bot: string;
@@ -3009,25 +3005,23 @@ export class VaultApp {
       if (ta !== tb) return tb - ta;
       return a.bot.localeCompare(b.bot);
     });
-    const visible = rooms ? threads.filter((t) => active.has(t.bot_id)) : threads;
-    const openAsks = this.conversations.openAsks(rooms ? visible : undefined);
+    const visible = threads.filter((t) => active.has(t.bot_id));
+    const openAsks = this.conversations.openAsks(visible);
     const asked = new Set(openAsks.map((a) => a.thread_id));
     return {
-      ...(rooms ? {
-        checked_at: this.clock.now().toISOString(),
-        agenda: homeAgenda(openTasks.slice(0, MAX_TASKS), today),
-        home_pins: this.homePins.list(userId),
-        ...(filesTruncated ? { task_file_limit: MAX_TASK_FILES }
-          : { tasks_overdue: openTasks.filter((t) => t.date && t.date < today).length }),
-        receipts: this.conversations.decisions.recent(userId, new Set(visible.map((t) => t.id)))
-          .map((r) => ({ ...r, bot_id: this.conversations.botOf(r.thread_id) })),
-        working: visible.filter((t) => t.state === "working").map((t) => ({
-          bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title, at: t.updated_at, activity: t.activity,
-        })),
-      } : {}),
+      checked_at: this.clock.now().toISOString(),
+      agenda: homeAgenda(openTasks.slice(0, MAX_TASKS), today),
+      home_pins: this.homePins.list(userId),
+      ...(filesTruncated ? { task_file_limit: MAX_TASK_FILES }
+        : { tasks_overdue: openTasks.filter((t) => t.date && t.date < today).length }),
+      receipts: this.conversations.decisions.recent(userId, new Set(visible.map((t) => t.id)))
+        .map((r) => ({ ...r, bot_id: this.conversations.botOf(r.thread_id) })),
+      working: visible.filter((t) => t.state === "working").map((t) => ({
+        bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title, at: t.updated_at, activity: t.activity,
+      })),
       needs_you: {
         asks: openAsks.map((a) => ({
-          ...(rooms && evidence ? this.conversations.questionSummary(a.thread_id, a.message_id) : {}),
+          ...this.conversations.questionSummary(a.thread_id, a.message_id),
           bot_id: a.bot_id,
           bot: names(a.bot_id),
           thread_id: a.thread_id,
@@ -3036,30 +3030,28 @@ export class VaultApp {
           answers: a.answers,
           at: a.at,
         })),
-        replies: visible.filter((t) => t.unread && (!rooms || (t.state !== "working" && t.state !== "waiting")) && t.origin !== "trigger" && t.state !== "failed" && !asked.has(t.id))
+        replies: visible.filter((t) => t.unread && t.state !== "working" && t.state !== "waiting" && t.origin !== "trigger" && t.state !== "failed" && !asked.has(t.id))
           .sort((a, b) => (b.last_run_at ?? "").localeCompare(a.last_run_at ?? ""))
-          .slice(0, fullNeeds ? undefined : 10)
           .map((t) => ({ bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title, at: t.last_run_at })),
-        waiting: visible.filter((t) => t.state === "waiting").map((t) => ({ ...(rooms ? { at: t.updated_at } : {}), bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title })),
+        waiting: visible.filter((t) => t.state === "waiting").map((t) => ({ at: t.updated_at, bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title })),
         failures: visible.filter((t) => t.state === "failed" && now - Date.parse(t.updated_at) < day)
           .map((t) => ({ bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title, detail: t.error, at: t.updated_at })),
-        notes: this.notes.unresolved(userId).slice(0, fullNeeds ? undefined : 10),
+        notes: this.notes.unresolved(userId),
         review: bots.filter((b) => admin && b.def.needs_review).map((b) => ({ bot_id: b.def.id, bot: b.def.name })),
         invalid: !admin ? [] : [
           ...(this.layoutError ? [{ folder: ".peers/layout.json", reason: this.layoutError }] : []),
           ...[...this.registry.invalid.entries()].map(([folder, reason]) => ({ folder, reason })),
         ],
         lost: !admin ? [] : [...this.registry.lost.values()].map((d) => ({ bot_id: d.id, bot: d.name, path: d.path ?? "" })),
-        ...(review ? { outside_remaining: review.remaining } : {}),
-        outside_scope: (review?.items ?? unseen.filter((f) => f.outside_scope)).map((f) => ({
-          ...(rooms ? { hash: f.hash } : {}),
-          path: f.path, bot_id: f.author, bot: names(f.author), at: f.updated_at,
+        outside_remaining: review.remaining,
+        outside_scope: review.items.map((f) => ({
+          hash: f.hash, path: f.path, bot_id: f.author, bot: names(f.author), at: f.updated_at,
           ...(within(f.path, this.layoutValue.sources) ? { source: true } : {}),
         })),
         spaces: spaces.filter((s) => !s.ok),
       },
-      changes: unseen.slice(0, 30).map(change),
-      ...(recent?.notes ? { recent_notes: recent.notes.map(change) } : {}),
+      changes: recent.files.slice(0, 30).map(change),
+      ...(recent.notes ? { recent_notes: recent.notes.map(change) } : {}),
       coming_up: this.triggers.coming(),
       next_actions: nextActions(openTasks, this.clock.now(), this.settingsValue.tz),
       tasks_open: openTasks.length,

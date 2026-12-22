@@ -7,8 +7,7 @@ import { commentChips, commentTrayCounts, commentsForBatch, COMMENT_SEND_LIMIT, 
 import { h, replace, watchKeyboard } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { blockQuote, POINT_BLOCK, pointedBlock, pointedLabel } from "../lib/point.ts";
-import { roomsEnabled } from "../lib/rooms.ts";
-import { commentAudience } from "../lib/rooms-reading.ts";
+import { commentAudience } from "../lib/reading.ts";
 import { readKeyboardViewport } from "../lib/viewport.ts";
 import { botById, currentCommentTools, fail, isMobile, loadNotes, openThread, selectBot, showChat, store, toast, toggleCommenting, type State } from "../state.ts";
 import type { Note, PageData } from "../types.ts";
@@ -209,10 +208,8 @@ export function openComment(args: CommentSheet): void {
   });
   let versionChoices = "";
   const selectionStatus = args.fromSelection ? h("span", { class: "sr-only", role: "status" }) : null;
-  // Rooms reading: say who can read the comment (drafts stay private; sent ones follow file access).
-  const audience = roomsEnabled("reading")
-    ? h("p", { class: "comment-audience" }, commentAudience(store.get().users.length, name))
-    : null;
+  // Say who can read the comment (drafts stay private; sent ones follow file access).
+  const audience = h("p", { class: "comment-audience" }, commentAudience(store.get().users.length, name));
   const body = h("div", { class: "comment-pop-body" },
     h("div", { class: "target" }, icon("pin", 13), h("strong", null, blockLabel ?? args.label), h("span", null, `→ ${name}`)),
     versions, field, audience, selectionStatus, saveStatus, recoveryStatus, h("div", { class: "chips" }, chips));
@@ -502,7 +499,7 @@ store.on(["route", "tool", "showSource", "editingPage"], (s, changed) => {
 
 /**
  * Open an anchored comment on the narrowest pointable block covering `lines` of the open note
- * (Rooms reading: "Comment on this change"). Reuses a draft already on that block. Returns false
+ * ("Comment on this change"). Reuses a draft already on that block. Returns false
  * when the note is not open or no block covers the lines.
  */
 export function commentOnLines(path: string, lines: [number, number]): boolean {
@@ -561,7 +558,7 @@ store.on(["page"], () => {
   if (path) void flushPageComments(path).catch(() => {});
 });
 
-export function waitingComments(path: string, notes = store.get().notes): Note[] {
+function waitingComments(path: string, notes = store.get().notes): Note[] {
   return visibleCommentNotes(notes).filter((note) => note.path === path && (note.status === "draft" || note.status === "unresolved"));
 }
 
@@ -624,7 +621,7 @@ export async function sendCommentAgain(note: Note): Promise<void> {
 // A lost anchor stays private until Redo saves a new mark. Use the same
 // eligibility in the editor, in every tray and immediately before dispatch.
 function canQueueComment(note: Note): boolean {
-  return !roomsEnabled("reading") || note.status !== "unresolved";
+  return note.status !== "unresolved";
 }
 
 function sendIdentity(path: string, batch: Note[]): { slot: string; key: string } {
@@ -642,7 +639,7 @@ function sendIdentity(path: string, batch: Note[]): { slot: string; key: string 
   return { slot, key };
 }
 
-export async function sendDrafts(path = activeCommentPath(), include?: string): Promise<void> {
+async function sendDrafts(path = activeCommentPath(), include?: string): Promise<void> {
   if (!path || path !== activeCommentPath() || sending.has(path)) return;
   closeComment();
   const scope = draftScope();

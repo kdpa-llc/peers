@@ -23,8 +23,7 @@ Codex or Antigravity configuration: the agents' sign-ins are separate on purpose
 Read [CONTRIBUTING.md](CONTRIBUTING.md) first. In short:
 
 - `npm test`, `npm run typecheck`, `npm run build`, `npm run test:package` must pass.
-  `npm run test:e2e` drives the app in a browser and `npm run test:rooms` covers the optional
-  Rooms design (both need `playwright-core`).
+  `npm run test:browser` drives the app in Chromium and WebKit (needs `playwright-core`).
 - Schemas in `docs/specs/` come first; cross-record rules are numbered in
   `docs/specs/CONTRACT_TESTS.md` and tests cite the number they enforce.
 - No parameter properties (`erasableSyntaxOnly`): the CLI and the web client run through type

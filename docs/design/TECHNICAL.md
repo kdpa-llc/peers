@@ -52,7 +52,6 @@ src/vault/
   capture.ts             direct notes and tasks: preview, one commit, status, checked Undo (ADR 0042)
   decisions.ts           question evidence and delivery receipts (ADR 0042)
   home-pins.ts           each reader's shortcuts on Home (ADR 0052)
-  rooms.ts               which optional Rooms parts this server offers (ADR 0042, 0044)
   assistants.ts          the owner's Connections settings; assistant-*.ts is the optional exchange and relay (ADR 0057)
   push.ts                standard Web Push (RFC 8030/8291/8292), per-user prefs, burst and quiet hours (ADR 0020)
   box.ts                 `peers`: build and run the container
@@ -61,9 +60,9 @@ src/vault/
 src/cli/main.ts          the `peers` command
 container/Containerfile  the image: vault server, T3, Claude Code, Codex, Antigravity
 web/                     the client (§12)
-  lib/                   dom, icons, store, api, events, md-dom, time, agents, tasks, runs, command-bar, newsheet, chat, viewport, redraw-hold, duo, duo-browser
-  ui/                    tree, agents, crew, page, notes, bot, botsettings, home, today, newsheet, rail, dock, tasks, settings, palette, pair, apppage, levels, trail, spacecomment, spacehead, runs, deleted, menus, common
-  styles/                tokens, base, sidebar, rail, page, chat, home, features, runs, deleted, overlays, responsive, duo, crew
+  lib/                   rules without the page: agents, tasks, search, chat, comments, reading, outline, viewport, duo, store, api, events
+  ui/                    one file per part of the screen: home-view, needs, decision, tasks, agenda, team, bot (chat), page, comments, spaces, search, newsheet, account
+  styles/                one file per part, in the order web/index.html loads them; tokens.css holds the palette
   crew/                  sixteen character shade-map PNGs and two props (pencil, speech)
   kit/                   space kit assets served under `_peers/` (`kit.css`, `kit.js`), `starter.html`, and agent guide (`GUIDE.md`)
 examples/vault/          demo vault
@@ -458,13 +457,12 @@ All `/api` routes need a session (§13). Writes need `X-Peers: 1` and a matching
 | `POST /api/bots { path }`, `DELETE /api/bots/:id` | Give a folder or page an agent; remove it |
 | `GET/POST/DELETE /api/annotations`, `POST /api/annotations/send` | Notes (including space card comments with `anchor.card` and `anchor.label`) |
 | `POST /api/attachments` | Sketch upload (PNG, 2 MB) |
-| `GET /api/today`, `GET /api/search?q=` | Home (including `spaces`, `needs_you.asks`: open questions from agents, with their answers (ADR 0013), `needs_you.spaces`, `next_actions` and `tasks_open`); FTS5 ranked search (`{ results: [{ path, kind, match, line?, excerpt?, hits?, total_hits? }] }`; ADR 0022) |
-| `GET /api/today?rooms=1` | Rooms Home takes the newest 30 unread files and 30 unread notes independently. When these differ and notes exist, [recent_notes](../specs/recent-changes.schema.json) accompanies the original changes list (ADR 0049). |
+| `GET /api/today`, `GET /api/search?q=` | Home (the newest 30 unread files and 30 unread notes, taken independently, with [recent_notes](../specs/recent-changes.schema.json) when they differ (ADR 0049); `spaces`, `needs_you.asks`: open questions from agents, with their answers (ADR 0013), `needs_you.spaces`, `next_actions` and `tasks_open`); FTS5 ranked search (`{ results: [{ path, kind, match, line?, excerpt?, hits?, total_hits? }] }`; ADR 0022) |
 | `GET /api/tasks` | Open tasks from up to 2,000 recently changed eligible pages, cached by mtime and size. Returns up to 500 rows. A [partial file scan](../adr/0045-task-coverage.md) reports its limit separately from the row count. [Rows](../specs/task-list.schema.json) carry the source hash, plus duplicate-title, closed-heading and custom state information when applicable. |
-| `POST /api/tasks/action`, `POST /api/tasks/batch` | Rooms sends `expect_hashes` for reviewed files. Recheck each page before applying its items from the bottom up. A conflict leaves that page intact and can coexist with success on another page (ADR 0050). |
-| `GET /api/capture/targets`, `GET /api/capture/status`, `POST /api/capture/preview`, `POST /api/capture`, `POST /api/capture/undo` | Rooms: save a note or tasks to one page, with a preview and a stable operation id ([schema](../specs/capture.schema.json), ADR 0042) |
-| `POST /api/home/pins` | Rooms: add or remove one of the reader's shortcuts ([schema](../specs/home-pins.schema.json), ADR 0052) |
-| `GET /api/threads/:id/decision` | Rooms: check what happened to an answer (ADR 0042) |
+| `POST /api/tasks/action`, `POST /api/tasks/batch` | The app sends `expect_hashes` for reviewed files. Recheck each page before applying its items from the bottom up. A conflict leaves that page intact and can coexist with success on another page (ADR 0050). |
+| `GET /api/capture/targets`, `GET /api/capture/status`, `POST /api/capture/preview`, `POST /api/capture`, `POST /api/capture/undo` | Save a note or tasks to one page, with a preview and a stable operation id ([schema](../specs/capture.schema.json), ADR 0042) |
+| `POST /api/home/pins` | Add or remove one of the reader's shortcuts ([schema](../specs/home-pins.schema.json), ADR 0052) |
+| `GET /api/threads/:id/decision` | Check what happened to an answer (ADR 0042) |
 | `GET /api/connections`, `POST /api/connections/:action` | Owner: the private preview, and connections on a separate exchange (ADR 0057) |
 | `GET /api/trail?bot=&from=` | Notes behind a card (`;` separated `path` or `path#heading`, up to 20) and the sources each section cites (`{ notes }`) |
 | `PATCH /api/settings` | Owner, default model and morning brief preferences (`brief: { enabled, at }`) |
@@ -616,8 +614,8 @@ loaded views without refetching bot or Home data.
   `web/ui/page.ts`, `web/ui/spacehead.ts`, `web/ui/notes.ts`, `web/ui/apppage.ts`, `web/ui/bot.ts`,
   `web/ui/common.ts`, `web/ui/newsheet.ts`, `web/styles/page.css`, `web/styles/duo.css`): every
   screen draws a page's header from one path — `pageHeaderFor(mode, coverRailOwned)` (with its
-  optional `phone` flag via `currentPageHeader()`) and `unifiedHeader()` — with the legacy phone
-  header (`usesUnifiedPageHeader()`, `.topbar`, `.view-bar`, `.space-subbar`) removed. Sideways
+  optional `phone` flag via `currentPageHeader()`) and `unifiedHeader()` — for the phone
+  as well. Sideways
   cover and laptop (`folded-l`) use one row of `42 pt` with a centred, count-free level switch;
   other Duo rail/column positions use two rows (`44`/`50`/`46`/`44 pt` plus a `36 pt`
   `div.level-row`); and ordinary phones (`< 820 px`) and Safari's upright cover (`coverRail ===
@@ -858,10 +856,8 @@ and the 1181 px column breakpoint, focus and inert backgrounds, batched note ref
 whole-card Point placement and command bar behavior. It measures rendered Day and Night
 contrast on the shell and controls, including the least legible stop in the live text shimmer.
 
-The stock browser journey runs the morning brief in separate 120-second stages for Chromium and WebKit. Each fixture binds a free port in the check range. The standalone journey and off-mode comparisons use the same port selection. The conversation-link check gives the agent a newer chat before opening the brief. The unit tests cover recovery from stored dates, reply selection, archiving, failed dispatch, attribution, and plain-text cleaning.
-
 Deterministic unit and contract tests (fixed clock, temp dirs, manual watcher, demo engine
-with no delay), the recorded T3 shapes as fixtures, and one browser journey.
+with no delay), the recorded T3 shapes as fixtures, and browser suites.
 Seven regressions keep their original single samples: hostile Markdown, the long reply
 without a `peers-ask` block, the scanner on each 1 MB input, the 3,000-file search scan,
 the startup guard with 200 states, the 5,000/10,000-page prune, and the 2,000-page index
@@ -869,53 +865,13 @@ open and query. The scanner keeps its original separate scaling check. These tes
 fail while other work runs on the machine, so run one alone before calling it a failure.
 
 Browser checks use `waitForFunction` for synchronous predicates and `waitForAsync` from
-`scripts/wait-for-async.mjs` for conditions that fetch data or import browser state. The
+`scripts/checks/wait-for-async.mjs` for conditions that fetch data or import browser state. The
 helper polls from Node. Both a deadline and a failed predicate name the condition. A unit
 test rejects async predicates passed to `waitForFunction` in the scripts. To run it alone:
 
 ```sh
 node --experimental-strip-types --no-warnings --test --test-name-pattern='browser scripts use waitForAsync' tests/browser-waits.test.ts
 ```
-
-These are the 23 converted conditions. The two Finances waits now use the
-shared fixture that confirms each file is indexed before preparing the next one.
-
-| Script and line | Condition |
-| --- | --- |
-| [chat-layout-check.mjs:131](../../scripts/chat-layout-check.mjs#L131) | Home data and the selected agent's conversation list are loaded. |
-| [chat-layout-check.mjs:142](../../scripts/chat-layout-check.mjs#L142) | The page requested for the capture is loaded. |
-| [duo-check.mjs:3848](../../scripts/duo-check.mjs#L3848) | The Finances space API reports the fixture's fresh, stale, or problem state. |
-| [duo-check.mjs:4545](../../scripts/duo-check.mjs#L4545) | The marked comment reaches an agent outcome, with no draft left and the current note rendered. |
-| [duo-check.mjs:4905](../../scripts/duo-check.mjs#L4905) | The tree API includes the expected Website Relaunch notes. |
-| [e2e-comments.mjs:142](../../scripts/e2e-comments.mjs#L142) | Escape restores Read mode. |
-| [e2e-comments.mjs:245](../../scripts/e2e-comments.mjs#L245) | The Explain comment finishes. |
-| [e2e-comments.mjs:742](../../scripts/e2e-comments.mjs#L742) | The shared draft arrives in the other editor. |
-| [e2e.mjs:1628](../../scripts/e2e.mjs#L1628) | Escape saves the shorten-this draft. |
-| [e2e.mjs:5319](../../scripts/e2e.mjs#L5319) | The other agent reports the requested pause or resume state. |
-| [e2e.mjs:5492](../../scripts/e2e.mjs#L5492) | Search indexes the new zydeco text in Routines.md. |
-| [e2e.mjs:8469](../../scripts/e2e.mjs#L8469) | The dock enters Point using the shared tool state. |
-| [e2e.mjs:8484](../../scripts/e2e.mjs#L8484) | The new Timeline comment becomes Applied. |
-| [e2e.mjs:8545](../../scripts/e2e.mjs#L8545) | The dock opens chat to the Comments tab. |
-| [e2e.mjs:8558](../../scripts/e2e.mjs#L8558) | More opens chat to the Comments tab. |
-| [e2e.mjs:8885](../../scripts/e2e.mjs#L8885) | The agent finishes working before Run now. |
-| [e2e.mjs:10033](../../scripts/e2e.mjs#L10033) | A conversation with an open question loads. |
-| [e2e.mjs:11122](../../scripts/e2e.mjs#L11122) | Both agent names match the header fixture. |
-| [e2e.mjs:11806](../../scripts/e2e.mjs#L11806) | The tree API includes the notes seeded for the header fixture. |
-| [morning-brief-check.mjs:357](../../scripts/morning-brief-check.mjs#L357) | The brief conversation and its chat list are loaded. |
-| [morning-brief-check.mjs:389](../../scripts/morning-brief-check.mjs#L389) | The archived brief conversation and its chat list are loaded. |
-| [tap-targets.mjs:1632](../../scripts/tap-targets.mjs#L1632) | The Finances space API reports the fixture's fresh, stale, or problem state. |
-| [tap-targets.mjs:1641](../../scripts/tap-targets.mjs#L1641) | The Website Relaunch space API reports fresh cards. |
-
-The reopened phone search waits for the document to commit and then for the tab bar.
-A navigation timeout names the missing commit and reports Playwright's 30-second limit.
-In the [navigation probe](../../scripts/phone-navigation-probe.md), the old page's
-crew requests delayed WebKit from sending the fresh document request. W1 removed that
-queue in the comparison runs. Morning Brief hit tests resolve an attached target and measure it in one
-browser call. They retry a detached target and assert the size and hit points of the
-first attached measurement.
-The Duo marking check waits for the comment's successful outcome, an empty draft list,
-and the latest note version to finish rendering before switching positions. Its capture
-recovery checks release the simulated failures once the command bar or new sheet is ready.
 
 - `t3`: recorded shell, chunk and bounded projection map to conversations; states; models and
   effort options from a server config; clean environment; provider settings merge; RPC errors.
@@ -931,28 +887,9 @@ recovery checks release the simulated failures once the command bar or new sheet
   API, seen marking.
 - `client-static`, `contrast` (both app tokens and `web/kit/kit.css`), `kit`, `spaces`,
   `citations`, `markdown`, `paths`.
-- `npm run test:e2e` (Playwright): desktop Chromium, tablet layout, and phone WebKit with the
-  demo engine. It starts with the comment journey in both engines. Desktop checks cover clipboard
-  copying, two tabs editing a draft, simultaneous recovery, and 30 removals with reloads. The
-  journey also covers recovery placement, an invalid card ID, removal during a late write,
-  compact keyboard room and a reply lost after delivery. Run `npm run test:e2e -- --comments-only` to exercise
-  that journey alone. The full run also covers pairing, shared Home (`home-v2`) counts, C8.9 answer/scroll guards and
-  changed-page Review, command bar search/ask/capture, Files and Agents sidebar views (active
-  ordering, nested files, group filter chips), source toggle, header marking tools and batched
-  notes, model/effort chip persistence, Tasks navigation, conversations and @mentions, memory and
-  agent settings, Org pages, giving and removing folder agents, night theme, PDF marking, ⌘K
-  command bar, sandboxed apps and app servers, spaces (kit loading, Space/Notes/Sources level
-  switch, trail pane, card comments with pins and Comments tab, giving an agent a space and its
-  triggers, stale/problem checks, version history and rollback, Home "Your team" space links),
-  API session/CSRF/Host/dot-path checks, and phone flows (five-place tab bar and four-place
-  no-agent fallback, shared Home, Team filter chips, New sheet note/ask/draft/failure/keyboard
-  modes, fullscreen command bar Search, Files to page and Back, dock marking and send, chat from
-  the dock and Back, model sheet target height, apps, and spaces with level switch and trail).
-  A phone stage in both engines suppresses the sheet transition events, stalls and cancels
-  motion, then checks that a real tap reaches the page and focus returns. The same stage
-  stalls the sidebar cover, toast exit, and line highlight.
-- `npm run check:tap` audits touch tap targets (>= 44 px) across all phone screens (including
-  the two demo spaces) and wide iPhone Duo touch postures (`open-horizontal` and `folded-book`).
+- `npm run test:browser` (Playwright): every suite in `scripts/checks/`, on the built client, in
+  Chromium and WebKit. The [guide](redesign/rooms/IMPLEMENTATION.md#run-the-checks) lists what
+  each one covers.
 - Package smoke test runs the vault from the packed install.
 - A live check against a real embedded T3 is run by hand before releases (ADR 0003).
 

@@ -749,12 +749,9 @@ export const HELPER = `/* Peers app helper (ADR 0006). Paths are vault paths, li
     document.dispatchEvent(new CustomEvent("peers:theme", { detail: t }));
   }
   var initial = /(?:^#|&)theme=(day|night)/.exec(location.hash);
-  // The kit's neutral and accent colours follow the interface around the frame.
-  function look(name) { if (name === "rooms") document.documentElement.setAttribute("data-look", "rooms"); }
-  if (/&look=rooms(?:&|$)/.test(location.hash)) look("rooms");
   window.addEventListener("message", function (e) {
     var d = e.data;
-    if (e.source === parent && d && d.peers === 1 && d.type === "theme") { look(d.look); theme(d.theme); }
+    if (e.source === parent && d && d.peers === 1 && d.type === "theme") theme(d.theme);
   });
   window.peers = {
     /** "day" or "night": Peers' theme. */

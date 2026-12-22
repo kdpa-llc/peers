@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join, relative } from "node:path";
 import { test } from "node:test";
 import ts from "typescript";
 
 test("browser scripts use waitForAsync for asynchronous predicates", () => {
   const scripts = join(import.meta.dirname, "..", "scripts");
-  const files = readdirSync(scripts)
+  const files = [scripts, join(scripts, "checks")].flatMap((dir) => readdirSync(dir)
     .filter((file) => /\.[cm]?[jt]s$/.test(file))
-    .map((file) => join(scripts, file));
+    .map((file) => join(dir, file)));
   const program = ts.createProgram(files, {
     allowJs: true,
     noLib: true,
@@ -47,7 +47,7 @@ test("browser scripts use waitForAsync for asynchronous predicates", () => {
             : undefined;
         if (method === "waitForFunction" && predicate && isAsync(predicate)) {
           const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
-          failures.push(`scripts/${basename(file)}:${line + 1}: use waitForAsync for an async predicate`);
+          failures.push(`${relative(scripts, file)}:${line + 1}: use waitForAsync for an async predicate`);
         }
       }
       ts.forEachChild(node, visit);

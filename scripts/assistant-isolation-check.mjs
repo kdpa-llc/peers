@@ -18,7 +18,7 @@ const key=file("key"), policy=file("networks"), state=file("state"), root=file("
 const bridge=file("exchange.sock"),edge=file("edge.sock");
 const config=join(state,"assistant-bridge.json");
 const host="relay.example.test", origin="https://"+host;
-const env={HOME:work,PATH:process.env.PATH,LANG:"C",PEERS_ROOMS_DEFAULT:"1"};
+const env={HOME:work,PATH:process.env.PATH,LANG:"C"};
 const args=[cli,"serve",root,"--assistant-exchange","--scripted","--state-dir",state,"--exchange-socket",bridge,"--port","0"];
 const relayArgs=[relay,"serve",origin,key,bridge,edge,policy];
 const processes=new Set();

@@ -41,15 +41,14 @@ import type { BotStatus, PageData, PageVersion, PageVersionDetail, PageVersionsR
 import { reloadApp, showAppPermissions } from "./apppage.ts";
 import { openPhonePageChat } from "./bot.ts";
 import { openCommentCount, pageComments } from "./comment-places.ts";
-import { canMarkCurrentPage, clampOverlayToDuo, confirmDialog, markToolsFor, openMenu, openModal, placeOverlayInDuo, promptDialog, type MenuAnchor, type MenuItem } from "./common.ts";
+import { canMarkCurrentPage, clampOverlayToDuo, confirmDialog, markToolsFor, openMenu, openModal, overlayOpener, placeOverlayInDuo, promptDialog, type MenuAnchor, type MenuItem } from "./common.ts";
 import { crew } from "./crew.ts";
 import { commentButton, commentTray } from "./comments.ts";
 import { spaceVersionMenuItem, staleSpaceUpdateItem } from "./spacehead.ts";
-import { pinAction } from "./rooms-pins.ts";
-import { roomsEnabled } from "../lib/rooms.ts";
-import { versionAuthor } from "../lib/rooms-reading.ts";
+import { pinAction } from "./home-pins.ts";
+import { versionAuthor } from "../lib/reading.ts";
 import { scopedTasksMenuLabel, scopedTasksOwner } from "../lib/tasks.ts";
-import { reviewChange, type ChangeHooks } from "./rooms-reading.ts";
+import { reviewChange, type ChangeHooks } from "./reading.ts";
 
 /** Reveal a file or folder in the Files tree across desktop, drawer, and cover-rail layouts. */
 export function revealInFiles(path: string, isDir = false): void {
@@ -71,7 +70,7 @@ export function revealInFiles(path: string, isDir = false): void {
     store.set({ expanded });
     persist("expanded", JSON.stringify(expanded));
   }
-  if (roomsEnabled("shell") && isPhoneTabMode(s)) {
+  if (isPhoneTabMode(s)) {
     browseFolder(isDir ? path : path.split("/").slice(0, -1).join("/"), "reveal");
   } else if (isMobile()) {
     showTab("files");
@@ -98,13 +97,13 @@ export function revealInFiles(path: string, isDir = false): void {
     requestAnimationFrame(() => {
       const row = document.querySelector<HTMLElement>(`.tree-scroll .tree-row[data-path="${CSS.escape(path)}"]`);
       row?.scrollIntoView({ block: "nearest" });
-      if (roomsEnabled("shell") && isPhoneTabMode(store.get())) row?.focus({ preventScroll: true });
+      if (isPhoneTabMode(store.get())) row?.focus({ preventScroll: true });
     });
   }
 }
 
 /** Trigger an immediate manual run for an agent and open its thread. */
-export async function runBotNow(bot: BotStatus): Promise<void> {
+async function runBotNow(bot: BotStatus): Promise<void> {
   try {
     const r = await api.post<{ thread_id: string }>(`/api/bots/${bot.id}/run`);
     toast(`${bot.name} is on it`);
@@ -144,11 +143,6 @@ export async function removeAgent(id: string, name: string): Promise<void> {
     }
     toast(`${name} removed`);
   } catch (err) { fail(err); }
-}
-
-/** Convenience entry point to create a top-level vault folder. */
-export function createNewFolder(): void {
-  void newFolder("");
 }
 
 /** Prompt for a folder name + brief and create it with a dedicated agent. */
@@ -436,8 +430,7 @@ async function openVersionPreview(
     fail(err);
     return;
   }
-  const who = roomsEnabled("reading") || roomsEnabled("decisions") ? versionAuthor(detail)
-    : detail.author === "external" ? "Outside Peers" : detail.author_name === "you" ? "You" : detail.author_name;
+  const who = versionAuthor(detail);
   const canDiff = !detail.deleted && detail.current_content !== null;
   const diffRows = canDiff ? diffLines(detail.current_content!, detail.content) : null;
   let mode: "diff" | "full" = diffRows ? "diff" : "full";
@@ -529,7 +522,7 @@ export async function openPageHistory(
 
   closeHistoryMenu?.();
   const sheet = isMobile();
-  const previous = document.activeElement instanceof HTMLElement ? document.activeElement : (anchor ?? null);
+  const previous = overlayOpener(anchor);
   const scrim = sheet ? h("div", { class: "scrim" }) : null;
   const el = h("div", {
     class: ["menu", "page-ver-menu", sheet && "sheet"],
@@ -538,13 +531,10 @@ export async function openPageHistory(
     tabindex: -1,
   });
 
-  const roomsHistory = roomsEnabled("reading");
-  if (roomsHistory) {
-    if (sheet) el.setAttribute("aria-modal", "true");
-    el.append(h("header", { class: "rooms-history-head" },
-      h("h2", null, "History"),
-      h("button", { type: "button", class: "icon-btn", "aria-label": "Close history", onclick: () => close(true) }, icon("x", 20))));
-  }
+  if (sheet) el.setAttribute("aria-modal", "true");
+  el.append(h("header", { class: "rooms-history-head" },
+    h("h2", null, "History"),
+    h("button", { type: "button", class: "icon-btn", "aria-label": "Close history", onclick: () => close(true) }, icon("x", 20))));
   if (versions.length === 0) {
     el.appendChild(h("div", { class: "ver-empty" }, "No earlier versions"));
   } else {
@@ -554,13 +544,10 @@ export async function openPageHistory(
           h("div", { class: "ver-deleted", title: v.after_delete_at }, `Deleted ${agoLong(v.after_delete_at, Date.now(), "recently")}, made again`),
         );
       }
-      const verifiedOnly = roomsEnabled("reading") || roomsEnabled("decisions");
-      const bot = verifiedOnly ? undefined : botById(v.author);
-      const who = verifiedOnly ? versionAuthor(v) : v.author === "external" ? "Outside Peers" : v.author_name === "you" ? "You" : v.author_name;
+      const who = versionAuthor(v);
       const isCurrent = !isDeleted && v.current;
       const row = h("div", { class: "ver-row" },
         h("div", { class: "ver-meta", title: v.at },
-          bot ? crew(bot, 22) : null,
           h("span", { class: "ver-author" }, who),
           h("span", { class: "ver-time" }, ago(v.at)),
           isCurrent ? h("span", { class: "tag" }, "Current") : null),
@@ -643,7 +630,7 @@ export async function openPageHistory(
       e.preventDefault();
       e.stopPropagation();
       close(true);
-    } else if (roomsHistory && sheet && e.key === "Tab") {
+    } else if (sheet && e.key === "Tab") {
       const list = [...el.querySelectorAll<HTMLButtonElement>("button:enabled")];
       const last = list.at(-1);
       const first = list[0];
@@ -676,31 +663,27 @@ export async function openPageHistory(
   (firstBtn ?? el).focus();
 }
 
-const roomsChangeHooks: ChangeHooks = {
+const changeHooks: ChangeHooks = {
   openHistory: (page) => void openPageHistory(page),
   previewRestore: (path, version, onRestore) => void openVersionPreview(path, version, { isDeleted: false, canRestore: true, onRestore }),
   restore: restorePageVersion,
 };
 
 /**
- * Rooms reading: review how `path` changed since the text whose hash is `fromHash` (a Home
+ * Review how `path` changed since the text whose hash is `fromHash` (a Home
  * receipt keeps it). Rechecks this viewer's access, compares the retained version with the
  * current text (before → after, with time, recorded author and the exact passage), and offers
  * Open note, an anchored comment and History. A missing comparison falls back to History.
  * Restore is a separate, previewed action checked against the reviewed hash.
  */
-export async function openRoomsChange(path: string, fromHash?: string): Promise<void> {
-  if (!roomsEnabled("reading")) {
-    go({ view: "page", path });
-    return;
-  }
+export async function openChange(path: string, fromHash?: string): Promise<void> {
   // Without a retained hash there is nothing to compare: reviewChange falls back to History.
-  await reviewChange(path, fromHash ? { hash: fromHash } : {}, roomsChangeHooks);
+  await reviewChange(path, fromHash ? { hash: fromHash } : {}, changeHooks);
 }
 
-/** Rooms reading: review the change since kept version `n` (the page's "what changed" base). */
-export async function openRoomsChangeSince(path: string, n: number): Promise<void> {
-  await reviewChange(path, { n }, roomsChangeHooks);
+/** Review the change since kept version `n` (the page's "what changed" base). */
+export async function openChangeSince(path: string, n: number): Promise<void> {
+  await reviewChange(path, { n }, changeHooks);
 }
 
 /** Open the Vault / Settings menu anchored to a trigger button. */
@@ -803,7 +786,7 @@ function agentLifecycleItems(bot: BotStatus): MenuItem[] {
   ];
 }
 
-export type AgentMenuOptions = {
+type AgentMenuOptions = {
   context: "list" | "chat";
   inFilesTree?: boolean;
   openConvId?: string;
@@ -814,10 +797,10 @@ export type AgentMenuOptions = {
 };
 
 /** Build consistent agent menu items for Agents list, Files folder rows, and Chat headers. */
-export function buildAgentMenuItems(bot: BotStatus, opts: AgentMenuOptions): MenuItem[] {
+function buildAgentMenuItems(bot: BotStatus, opts: AgentMenuOptions): MenuItem[] {
   const s = store.get();
   const dest = destinationItem(bot);
-  const inChat = roomsEnabled("team") && opts.context === "chat";
+  const inChat = opts.context === "chat";
   const thread = inChat && opts.openConvId && s.conversation?.thread.id === opts.openConvId
     && s.conversation.thread.bot_id === bot.id ? s.conversation.thread : undefined;
   const needsSeparateSpaceItem = !bot.space && bot.kind !== "vault" && !bot.archived;
@@ -839,7 +822,7 @@ export function buildAgentMenuItems(bot: BotStatus, opts: AgentMenuOptions): Men
     "divider",
     ...(inChat && thread?.state === "working"
       ? [{ label: "Stop this conversation", icon: "pause", run: () => {
-          void import("./rooms-team.ts").then(({ stopConversationThread }) => stopConversationThread(thread.id, bot)).catch(fail);
+          void import("./team.ts").then(({ stopConversationThread }) => stopConversationThread(thread.id, bot)).catch(fail);
         } }]
       : bot.state === "working" && inChat ? []
       : bot.state === "working" ? [{ label: "Stop", icon: "pause", run: () => void stopBot(bot) }]
@@ -887,7 +870,7 @@ export function openChatMenu(
   });
 }
 
-export type PageMenuOptions = {
+type PageMenuOptions = {
   context: "file-row" | "page";
   page?: PageData | null;
   directBotId?: string;
@@ -897,7 +880,7 @@ export type PageMenuOptions = {
 };
 
 /** Build consistent page/file menu items for Files rows and open Page/Rail headers. */
-export function buildPageMenuItems(path: string, opts: PageMenuOptions): MenuItem[] {
+function buildPageMenuItems(path: string, opts: PageMenuOptions): MenuItem[] {
   const s = store.get();
   const directBot = botById(opts.directBotId ?? s.owners[path]);
   const ownerId = opts.page?.owner ?? directBot?.id ?? ownerOfPath(path, s.owners, s.bots);
@@ -906,7 +889,7 @@ export function buildPageMenuItems(path: string, opts: PageMenuOptions): MenuIte
   const hasDrafts = draftCount > 0;
   const isApp = opts.page?.kind === "app";
 
-  const tasksOwner = roomsEnabled("tasks") && opts.context === "page" && opts.page
+  const tasksOwner = opts.context === "page" && opts.page
     ? scopedTasksOwner(owner)
     : null;
   const agentSection: MenuItem[] = [];
@@ -916,7 +899,7 @@ export function buildPageMenuItems(path: string, opts: PageMenuOptions): MenuIte
     agentSection.push(
       { label: `Chat with ${owner.name}`, icon: "comment", run: () => { selectBot(owner.id, { pin: true }); showChat(); } },
       ...(tasksOwner
-        ? [{ label: scopedTasksMenuLabel(tasksOwner.name), icon: "roomsTasks", run: () => go({ view: "tasks", bot: tasksOwner.id }) }]
+        ? [{ label: scopedTasksMenuLabel(tasksOwner.name), icon: "tasks", run: () => go({ view: "tasks", bot: tasksOwner.id }) }]
         : []),
       { label: "Agent settings", icon: "sliders", run: () => go({ view: "bot", id: owner.id }) },
     );

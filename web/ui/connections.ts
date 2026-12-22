@@ -20,7 +20,7 @@ import { h, replace } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { fail, go, loadToday, loadTree, store, toast } from "../state.ts";
 import { openModal, skeletonLines, withButtonLoading } from "./common.ts";
-import { openSettingsSection } from "./rooms-account.ts";
+import { openSettingsSection } from "./account.ts";
 
 // ------------------------------------------------------------------ helpers
 
@@ -235,7 +235,7 @@ async function runGuardedUndo(
 
 // ------------------------------------------------------------------ shared Proposal Review modal
 
-export type ReviewModalOptions = {
+type ReviewModalOptions = {
   onChanged?: () => Promise<void> | void;
   onOpenSettings?: () => void;
   onClosed?: () => void;
@@ -245,7 +245,7 @@ export type ReviewModalOptions = {
  * Shared review dialog opened from both Home (`today.connection_reviews`) and Settings → Connections.
  * Never default-approves or submits on Enter; edits require an explicit fresh preview before Apply.
  */
-export function openConnectionReviewModal(
+function openConnectionReviewModal(
   initialProposal: ConnectionProposal,
   opts: ReviewModalOptions = {},
 ): () => void {
@@ -1802,7 +1802,7 @@ function openShareModal(
 
 // ------------------------------------------------------------------ Settings → Connections section
 
-export type ConnectionsSectionHandle = {
+type ConnectionsSectionHandle = {
   el: HTMLElement;
   /** Fetch /api/connections only when the Connections section is actively in use (#35). */
   onEnterSection: () => void;
@@ -2535,7 +2535,7 @@ export function connectionsSection(opts: {
 // ------------------------------------------------------------------ Home pending review cards
 
 /**
- * Owner-only Home pending cards for `today.connection_reviews` (ordinary Rooms + Duo Book).
+ * Owner-only Home pending cards for `today.connection_reviews` (ordinary Home and the fold's Book view).
  * Suppressed completely for non-owners or servers without `vault.connections === true`.
  */
 export function homeConnectionReviews(

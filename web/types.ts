@@ -333,9 +333,9 @@ export type LiveWork = {
   text?: string;
 };
 
-export type BotActivityEvent = { bot_id: string; thread_id: string; activity: string | null };
+type BotActivityEvent = { bot_id: string; thread_id: string; activity: string | null };
 export type BotStreamEvent = { bot_id: string; thread_id: string; live: LiveWork | null };
-export type ThreadStateEvent = { bot_id: string; thread_id: string; state: ThreadView["state"]; archived?: boolean };
+type ThreadStateEvent = { bot_id: string; thread_id: string; state: ThreadView["state"]; archived?: boolean };
 export type LiveThreadUpdate = BotActivityEvent | ThreadStateEvent;
 
 export type TodayAsk = {
@@ -527,7 +527,6 @@ export type TaskView = {
 
 export type StateResponse = {
   home_pins?: string[];
-  rooms?: string[];
   /** Optional first Home snapshot. Bot statuses are shared with the top-level list. */
   today?: Record<string, unknown>;
   vault: { id: string; name: string; owner: string; tz: string; connections?: boolean };

@@ -1,10 +1,10 @@
 /**
- * WCAG 2 contrast checks for every text and mark colour pair in LOOK.md L1.1 (T6.2).
+ * WCAG 2 contrast checks for every text and mark colour pair in LOOK.md L1.1.
  *
  * Not tested here:
- * - --hover, --changed, --highlight, --scrim (fills that sit under text already tested on its ground)
+ * - --hover, --highlight, --scrim (fills that sit under text already tested on its ground)
  * - --line and --line-strong (hairlines and card borders, not marks)
- * - --shadow-card, --shadow-pop, --shadow-float, --crew-shadow (shadows)
+ * - --shadow-rest, --shadow-lift, --shadow-card, --shadow-pop, --crew-shadow (shadows)
  * - the twelve --hue-* tokens (character colours, never text or a line, LOOK L1.2; there is no --on-hue)
  */
 import { test } from "node:test";
@@ -14,6 +14,7 @@ import { join } from "node:path";
 
 const TOKENS_PATH = join(import.meta.dirname, "..", "web", "styles", "tokens.css");
 const KIT_PATH = join(import.meta.dirname, "..", "web", "kit", "kit.css");
+const LOOK_PATH = join(import.meta.dirname, "..", "docs", "design", "redesign", "LOOK.md");
 
 type RGB = [number, number, number];
 type Theme = "day" | "night";
@@ -43,6 +44,15 @@ const PAIRS: Pair[] = [
   ...["--bg", "--panel", "--surface"].map((bg) => ({ fg: "--info-dot", bg, min: 3 })),
   ...["--bg", "--panel", "--surface"].map((bg) => ({ fg: "--accent", bg, min: 3 })),
   { fg: "--ink", bg: "--surface", min: 3 },
+  ...["--bg", "--surface", "--surface-2", "--accent-soft", "--active"].flatMap((bg) => [
+    ...["--text", "--muted", "--accent-text", "--danger", "--info"].map((fg) => ({ fg, bg, min: 4.5 })),
+    ...["--edge", "--field-line"].map((fg) => ({ fg, bg, min: 3 })),
+  ]),
+  ...["--text", "--muted", "--accent-text"].map((fg) => ({ fg, bg: "--sky", min: 4.5 })),
+  ...["--text", "--accent-text"].map((fg) => ({ fg, bg: "--answer", min: 4.5 })),
+  { fg: "--edge", bg: "--answer", min: 3 },
+  { fg: "--warning-ink", bg: "--warning", min: 4.5 },
+  { fg: "--on-message", bg: "--message", min: 4.5 },
 ];
 
 function extractBlock(css: string, selector: string): Map<string, string> {
@@ -116,7 +126,12 @@ test("all LOOK L1.1 colour pairs meet WCAG 2 contrast in day and night themes", 
 
   const failures: string[] = [];
   for (const theme of ["day", "night"] as const) {
-    const tokens = themes[theme];
+    const own = themes[theme];
+    const tokens = { get: (name: string): string | undefined => {
+      const value = own.get(name) ?? themes.day.get(name);
+      const alias = /^var\((--[a-z0-9-]+)\)$/.exec(value ?? "");
+      return alias ? own.get(alias[1]!) : value;
+    } };
     const surfaceRaw = tokens.get("--surface");
     assert.ok(surfaceRaw, `missing --surface in ${theme}`);
     const surface = parseHex(surfaceRaw);
@@ -160,15 +175,11 @@ const KIT_PAIRS: Pair[] = [
   { fg: "--text", bg: "--surface-2", min: 3 },
 ];
 
-test("all space kit (web/kit/kit.css) colour pairs meet WCAG 2 contrast in day and night themes, also inside Rooms", () => {
+test("all space kit (web/kit/kit.css) colour pairs meet WCAG 2 contrast in day and night themes", () => {
   const css = readFileSync(KIT_PATH, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const day = extractBlock(css, ':root, html[data-theme="day"] {');
-  const night = extractBlock(css, 'html[data-theme="night"] {');
   const themes = {
-    day,
-    night,
-    "rooms day": new Map([...day, ...extractBlock(css, 'html:where([data-look="rooms"])[data-theme="day"] {')]),
-    "rooms night": new Map([...night, ...extractBlock(css, 'html:where([data-look="rooms"])[data-theme="night"] {')]),
+    day: extractBlock(css, ':root, html[data-theme="day"] {'),
+    night: extractBlock(css, 'html[data-theme="night"] {'),
   };
 
   const failures: string[] = [];
@@ -254,36 +265,29 @@ test("space kit .pk-ms .pk-pt upcoming marker uses --field-line and clears 3:1 o
   assert.deepEqual(failures, [], `Kit .pk-ms .pk-pt contrast failures:\n${failures.join("\n")}`);
 });
 
-test("Rooms text, answer outlines and focus indicators keep their contrast in both palettes and Neutral", () => {
-  const css = readFileSync(join(import.meta.dirname, "..", "web", "styles", "rooms.css"), "utf8");
-  const selectors = [":root[data-rooms] {", ':root[data-rooms][data-theme="night"] {'];
-  const neutral = extractBlock(css, ":root[data-rooms][data-rooms-neutral] {");
-  const failures: string[] = [];
-  for (const selector of selectors) for (const muted of [false, true]) {
-    const tokens = extractBlock(css, selector);
-    if (muted) for (const [k, v] of neutral) tokens.set(k, v);
-    const value = (token: string) => {
-      const v = tokens.get("--rooms-" + token);
-      assert.ok(v, "Missing Rooms token " + token);
-      const alias = /^var\((--rooms-[\w-]+)\)$/.exec(v);
-      return parseHex(alias ? tokens.get(alias[1]!)! : v);
-    };
-    const check = (fg: string, bg: string, min = 4.5) => {
-      const actual = ratio(value(fg), value(bg));
-      if (actual < min) failures.push([selector, muted ? "neutral" : "tinted", fg, bg, actual.toFixed(2), min].join(" "));
-    };
-    for (const panel of ["canvas", "paper", "soft", "wash", "tint"]) {
-      for (const fg of ["ink", "sub", "link", "danger", "replied"]) check(fg, panel);
-      check("edge", panel, 3);
-      check("control", panel, 3);
+test("the tables in LOOK.md give the values in tokens.css", () => {
+  const css = readFileSync(TOKENS_PATH, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const day = extractBlock(css, ":root {");
+  const night = extractBlock(css, ':root[data-theme="night"] {');
+  const phone = extractBlock(css.slice(css.indexOf("@media (max-width: 819px)")), ":root {");
+  const rows = readFileSync(LOOK_PATH, "utf8").split("\n").filter((line) => line.startsWith("| "))
+    .map((line) => line.split("|").slice(1, -1).map((cell) => cell.trim().replace(/^`|`$/g, "")));
+  const px = (value: string | undefined): number => parseFloat(value ?? "") * 16;
+  let colours = 0;
+  let sizes = 0;
+  for (const [name, first, second] of rows) {
+    if (!name?.startsWith("--")) continue;
+    if (name.startsWith("--fs-")) {
+      sizes++;
+      assert.equal(Number(first), px(day.get(name)), `LOOK.md: ${name} on a desktop`);
+      assert.equal(Number(second), px(phone.get(name) ?? day.get(name)), `LOOK.md: ${name} on a phone`);
+    } else if (night.has(name)) {
+      colours++;
+      assert.equal(first, day.get(name), `LOOK.md: ${name} in day`);
+      assert.equal(second, night.get(name), `LOOK.md: ${name} in night`);
+    } else if (name.startsWith("--r-")) {
+      assert.equal(first, day.get(name), `LOOK.md: ${name}`);
     }
-    for (const fg of ["ink", "sub", "link"]) check(fg, "sky");
-    check("ink", "answer");
-    check("link", "answer");
-    check("edge", "answer", 3);
-    check("warning-ink", "warning");
-    check("on-commit", "commit");
-    check("on-message", "message");
   }
-  assert.deepEqual(failures, []);
+  assert.ok(colours > 30 && sizes === 10, `read ${colours} colours and ${sizes} sizes`);
 });

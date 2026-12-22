@@ -153,7 +153,7 @@ test("botStatus includes space when found and omits it when absent, keeping disc
   assert.ok(bestMs < 20, `botStatus() for 30 agents took ${bestMs.toFixed(2)} ms (limit 20 ms)`);
 });
 
-test("GUIDE.md exists in KIT_ROOT, is under 250 lines, and is copied to guides/space-kit.md at start (T7.12)", async () => {
+test("GUIDE.md exists in KIT_ROOT, is under 250 lines, and is copied to guides/space-kit.md at start", async () => {
   const guide = readFileSync(join(KIT_ROOT, "GUIDE.md"), "utf8");
   const lines = guide.split("\n").length;
   assert.ok(lines < 250, `GUIDE.md has ${lines} lines (limit 250)`);
@@ -183,7 +183,7 @@ test("GUIDE.md exists in KIT_ROOT, is under 250 lines, and is copied to guides/s
   }
 });
 
-test("createSpace handles folder agents, page agents, empty folders, escaping, Space 2, and conflicts (T7.12)", () => {
+test("createSpace handles folder agents, page agents, empty folders, escaping, Space 2, and conflicts", () => {
   const root = mkdtempSync(join(tmpdir(), "peers-create-space-"));
   try {
     writeFiles(root, {
@@ -262,7 +262,7 @@ test("createSpace handles folder agents, page agents, empty folders, escaping, S
   }
 });
 
-test("giveSpace creates starter space, attributes files to owner, adds two triggers once, starts setup thread, and routes respond (T7.12)", async () => {
+test("giveSpace creates starter space, attributes files to owner, adds two triggers once, starts setup thread, and routes respond", async () => {
   const fx = await makeVault({
     files: {
       "Projects/Kitchen/Notes.md": "# Kitchen\n\nBudget $15,000.\n",
@@ -366,7 +366,7 @@ test("giveSpace creates starter space, attributes files to owner, adds two trigg
   }
 });
 
-// ------------------------------------------------------------------ T7.13 space check and stale cards
+// ------------------------------------------------------------------ space check and stale cards
 
 function validSpaceHtml(opts: {
   kit?: { peers?: boolean; css?: boolean; js?: boolean };
@@ -384,7 +384,7 @@ function validSpaceHtml(opts: {
   return `<!doctype html><html><head>${head}</head><body><main class="pk-space">${body}</main></body></html>`;
 }
 
-test("checkSpace reports every problem code with exact texts, decodes entities, reads titles, and detects stale vs fresh (T7.13)", () => {
+test("checkSpace reports every problem code with exact texts, decodes entities, reads titles, and detects stale vs fresh", () => {
   const root = mkdtempSync(join(tmpdir(), "peers-space-check-"));
   try {
     writeFiles(root, {
@@ -516,7 +516,7 @@ test("checkSpace reports every problem code with exact texts, decodes entities, 
   }
 });
 
-test("both demo spaces pass checkSpace cleanly (T7.13)", async () => {
+test("both demo spaces pass checkSpace cleanly", async () => {
   const demoRoot = join(import.meta.dirname, "..", "examples", "vault");
   for (const folder of ["Projects/Website Relaunch", "Areas/Finances"]) {
     const sp = findSpace(demoRoot, { kind: "folder", path: folder });
@@ -533,7 +533,7 @@ test("both demo spaces pass checkSpace cleanly (T7.13)", async () => {
   }
 });
 
-test("cached space check re-runs on manifest reads change, note deletion, note creation, and stale edits; GET /api/bots/:id/space (T7.13)", async () => {
+test("cached space check re-runs on manifest reads change, note deletion, note creation, and stale edits; GET /api/bots/:id/space", async () => {
   const fx = await makeVault({
     files: {
       "Projects/Alpha/Plan.md": "# Plan\n",
@@ -637,9 +637,9 @@ test("cached space check re-runs on manifest reads change, note deletion, note c
   }
 });
 
-// ------------------------------------------------------------------ T7.14 space versions and restore
+// ------------------------------------------------------------------ space versions and restore
 
-test("SpaceVersions snapshots, deduplicates, prunes past 20, restores cleanly, preserves data/, and enforces size/symlink guards (T7.14)", () => {
+test("SpaceVersions snapshots, deduplicates, prunes past 20, restores cleanly, preserves data/, and enforces size/symlink guards", () => {
   const dir = mkdtempSync(join(tmpdir(), "peers-space-versions-"));
   const root = join(dir, "vault");
   const state = join(dir, "state");
@@ -732,7 +732,7 @@ test("SpaceVersions snapshots, deduplicates, prunes past 20, restores cleanly, p
   }
 });
 
-test("VaultApp space version hook, createSpace snapshot, restore as owner, and HTTP routes (T7.14)", async (t) => {
+test("VaultApp space version hook, createSpace snapshot, restore as owner, and HTTP routes", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "peers-space-hook-"));
   const root = join(dir, "vault");
   const state = join(dir, "state");

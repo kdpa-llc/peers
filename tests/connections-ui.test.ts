@@ -15,7 +15,7 @@ import {
   sharePermissionsLabel, usageRatio, validateLinkInput, validateProposalEdit, validateRenewInput,
   validateShareLabel, type ConnectionProposal, type ConnectionsResponse,
 } from "../web/lib/connections.ts";
-import { sectionFromAnchor, settingsSections } from "../web/lib/rooms-account.ts";
+import { settingsSections } from "../web/lib/account.ts";
 import type { TreeNode } from "../web/types.ts";
 
 const sampleProposal = (over: Partial<ConnectionProposal> = {}): ConnectionProposal => ({
@@ -57,20 +57,18 @@ test("#35 feature and owner role gating suppress Connections for members and old
   assert.deepEqual(pendingConnectionReviews(null, { vault: { connections: true }, user: { role: "owner" } }), []);
 });
 
-test("#35 Rooms Settings includes Connections only for owners when enabled", () => {
-  const withoutFlag = settingsSections({ owner: true, brief: true, trial: true }).map((s) => s.id);
+test("#35 Settings includes Connections only for owners when enabled", () => {
+  const withoutFlag = settingsSections({ owner: true, brief: true }).map((s) => s.id);
   assert.equal(withoutFlag.includes("connections"), false);
 
-  const member = settingsSections({ owner: false, brief: true, trial: true, connections: true }).map((s) => s.id);
+  const member = settingsSections({ owner: false, brief: true, connections: true }).map((s) => s.id);
   assert.equal(member.includes("connections"), false);
 
-  const owner = settingsSections({ owner: true, brief: true, trial: true, connections: true });
+  const owner = settingsSections({ owner: true, brief: true, connections: true });
   const conn = owner.find((s) => s.id === "connections");
   assert.ok(conn);
   assert.equal(conn.group, "Vault");
   assert.equal(conn.title, "Connections");
-  assert.equal(sectionFromAnchor("#settings-connections"), "connections");
-  assert.equal(sectionFromAnchor("settings-connections"), "connections");
 });
 
 test("#34/#35 client labels, callback hosts and account-wide scope caveats cover Grok bots and Claude sessions incl Duet", () => {
@@ -309,9 +307,9 @@ test("#35 epoch time, usage, hints, errors and diff preview helpers stay determi
 test("#35 static guardrails: h() only, no storage/secrets/external resources, scoped CSS and owner-only wiring", () => {
   const libSrc = readFileSync(new URL("../web/lib/connections.ts", import.meta.url), "utf8");
   const uiSrc = readFileSync(new URL("../web/ui/connections.ts", import.meta.url), "utf8");
-  const cssSrc = readFileSync(new URL("../web/styles/rooms-connections.css", import.meta.url), "utf8");
+  const cssSrc = readFileSync(new URL("../web/styles/connections.css", import.meta.url), "utf8");
   const settingsSrc = readFileSync(new URL("../web/ui/settings.ts", import.meta.url), "utf8");
-  const homeSrc = readFileSync(new URL("../web/ui/rooms-home.ts", import.meta.url), "utf8");
+  const homeSrc = readFileSync(new URL("../web/ui/home-view.ts", import.meta.url), "utf8");
 
   const stripComments = (text: string) => text.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
   for (const [name, src] of [["web/lib/connections.ts", libSrc], ["web/ui/connections.ts", uiSrc]] as const) {
@@ -337,25 +335,15 @@ test("#35 static guardrails: h() only, no storage/secrets/external resources, sc
   assert.match(uiSrc, /Clipboard caution/i);
   assert.match(uiSrc, /other vault owners/i);
 
-  // Settings wires Connections only inside the Rooms account branch, lazy-fetches on enter, clears on leave, and disposes on route exit.
+  // Settings wires Connections fetches on enter, clears on leave, and disposes on route exit.
   assert.match(settingsSrc, /canUseConnections\(s\)/);
   assert.match(settingsSrc, /connectionsPane\?\.onEnterSection\(\)/);
   assert.match(settingsSrc, /connectionsPane\?\.onLeaveSection\(\)/);
   assert.match(settingsSrc, /store\.on\(\["route",/);
 
-  // Home hooks pending connection reviews inside shared secondary() for ordinary Rooms + Book and refreshes via loadToday.
+  // Home hooks pending connection reviews inside shared secondary() for ordinary and folded layouts and refreshes via loadToday.
   assert.match(homeSrc, /homeConnectionReviews\(/);
   assert.match(homeSrc, /loadToday\(true\)/);
 
-  // CSS rules (including those nested inside @media / @container blocks) must be scoped to Rooms.
-  const cssNoComments = cssSrc.replace(/\/\*[\s\S]*?\*\//g, "");
-  assert.doesNotMatch(cssNoComments, /@import|https?:\/\/|url\(/i, "no external CSS resources");
-  const strippedAt = cssNoComments.replace(/@(?:media|container)[^{]*\{/g, "");
-  for (const rawBlock of strippedAt.split("}")) {
-    const head = rawBlock.split("{")[0]?.trim() ?? "";
-    if (!head || head.startsWith("@")) continue;
-    for (const sel of head.split(",").map((s) => s.trim()).filter(Boolean)) {
-      assert.match(sel, /^:root\[data-rooms/, `unscoped selector in rooms-connections.css: ${sel}`);
-    }
-  }
+  assert.doesNotMatch(cssSrc.replace(/\/\*[\s\S]*?\*\//g, ""), /@import|https?:\/\/|url\(/i, "no external CSS resources");
 });

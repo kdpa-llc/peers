@@ -1,25 +1,13 @@
-/** Sidebar / Team tab Agents view (SPEC S3.2–S3.4, LOOK L3.7, LAYOUT.md C3, C14.3). */
+/** Sidebar / Team tab Agents view (LOOK L3.7, LAYOUT.md C3, C14.3). */
 import {
-  agentGroup,
-  agentLine,
-  stripPageExt,
-  agentNeedsYou,
-  agentTreeAncestorsOf,
-  agentTreeDescendantCount,
-  agentTreeDescendantState,
-  agentTreeHasDescendant,
-  buildAgentTree,
-  findTreeNode,
-  groupAgents,
-  needsYouAgentCount,
-  teamRowInfo,
-  type AgentTreeNode,
+  agentGroup, stripPageExt, agentNeedsYou, agentTreeAncestorsOf, agentTreeDescendantCount,
+  agentTreeDescendantState, agentTreeHasDescendant, buildAgentTree, findTreeNode, groupAgents,
+  needsYouAgentCount, type AgentTreeNode,
 } from "../lib/agents.ts";
 import { h } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { sidebarRequestFor } from "../lib/request-card.ts";
-import { roomsEnabled } from "../lib/rooms.ts";
-import { canEditSharedBotSettings, teamAgentSummary, teamAgentThreads, teamAttentionIssues } from "../lib/rooms-team.ts";
+import { canEditSharedBotSettings, teamAgentSummary, teamAgentThreads, teamAttentionIssues } from "../lib/team.ts";
 import {
   agentGroups,
   botById,
@@ -37,11 +25,11 @@ import {
   type State,
 } from "../state.ts";
 import type { BotStatus } from "../types.ts";
-import { agentStateMark, openAgentPlace } from "./common.ts";
+import { openAgentPlace } from "./common.ts";
 import { crew } from "./crew.ts";
 import { attachFolderDrop, openNodeMenu } from "./menus.ts";
 import { repaintSidebarAgents, requestCardTrigger } from "./request-card.ts";
-import { renderTeamAttentionBanner, renderTeamThreadLinks } from "./rooms-team.ts";
+import { renderTeamAttentionBanner, renderTeamThreadLinks } from "./team.ts";
 import { attachLongPress, treeNode } from "./tree.ts";
 
 const NEEDS_FILTER = "__needs__";
@@ -63,7 +51,6 @@ type AgentRenderContext = {
   stateRows: HTMLElement[];
   onSelected: (row: HTMLElement) => void;
   phoneCtx?: PhoneRowContext;
-  roomsTeam: boolean;
   today: State["today"];
 };
 
@@ -150,7 +137,6 @@ function appendAgentNode(
   const bot = node.bot;
   const ordinary = isOrdinaryMode(s);
   const selected = ctx.selectedId === bot.id;
-  const closedCover = s.duo.mode === "closed-portrait" || s.duo.mode === "closed-landscape";
   const hasChildren = node.children.length > 0;
   const expanded = hasChildren && ctx.expandedMap[bot.id] !== false;
   const isNested = node.depth > 0;
@@ -158,146 +144,65 @@ function appendAgentNode(
   const descState = hasChildren && !expanded ? agentTreeDescendantState(node) : "";
   const hasSelectedChild = hasChildren && !expanded && agentTreeHasDescendant(node, ctx.selectedId);
 
-  let lineText = "";
-  let lineShimmer = false;
-  let lineTone = "";
-  let lineQuiet = false;
-  let mark: HTMLElement | null = null;
-  let roomsStateWord = "";
-  let roomsPlace = "";
-  let roomsLinks: HTMLElement | null = null;
-
-  if (ctx.roomsTeam) {
-    const freshSpace = ctx.phoneCtx?.spaceByBot.get(bot.id);
-    const effectiveBot: BotStatus = freshSpace
-      ? {
-          ...bot,
-          space: {
-            root: bot.space?.root ?? "",
-            entry: bot.space?.entry ?? freshSpace.entry ?? "",
-            ...(bot.space ?? {}),
-            ...(freshSpace.status !== undefined ? { status: freshSpace.status } : {}),
-            ...(freshSpace.stale !== undefined ? { stale: freshSpace.stale } : {}),
-            ...(freshSpace.problems !== undefined ? { problems: freshSpace.problems } : {}),
-            ...(freshSpace.ok !== undefined ? { ok: freshSpace.ok } : {}),
-            ...(freshSpace.built_at !== undefined ? { built_at: freshSpace.built_at } : {}),
-          },
-        }
-      : bot;
-    const summary = teamAgentSummary(effectiveBot, ctx.today);
-    roomsStateWord = summary.stateWord;
-    roomsPlace = summary.place;
-    lineText = summary.detail;
-    lineShimmer = summary.shimmer;
-    lineTone = summary.tone === "attention" ? "attention"
-      : summary.tone === "error" ? "error"
-      : summary.tone === "working" ? "working"
-      : summary.tone === "unread" ? "unread"
-      : "";
-    lineQuiet = summary.tone === "quiet" || summary.tone === "muted";
-    const markCls = summary.tone === "attention" || summary.tone === "error" ? "needs"
-      : summary.tone === "working" ? "working"
-      : summary.tone === "unread" ? "replied"
-      : "quiet";
-    mark = h("span", { class: ["state", markCls, "rooms-state-pill", `tone-${summary.tone}`] },
-      h("span", { class: "word" }, summary.stateWord));
-    const threadLinks = teamAgentThreads(effectiveBot, ctx.today);
-    roomsLinks = renderTeamThreadLinks(effectiveBot, threadLinks);
-    if (threadLinks.length > 1) lineText = threadLinks.length + " conversations";
-  } else if (ctx.phoneCtx) {
-    const freshSpace = ctx.phoneCtx.spaceByBot.get(bot.id);
-    const effectiveBot: BotStatus = freshSpace
-      ? {
-          ...bot,
-          space: {
-            root: bot.space?.root ?? "",
-            entry: bot.space?.entry ?? freshSpace.entry ?? "",
-            ...(bot.space ?? {}),
-            ...(freshSpace.status !== undefined ? { status: freshSpace.status } : {}),
-            ...(freshSpace.stale !== undefined ? { stale: freshSpace.stale } : {}),
-            ...(freshSpace.problems !== undefined ? { problems: freshSpace.problems } : {}),
-            ...(freshSpace.ok !== undefined ? { ok: freshSpace.ok } : {}),
-            ...(freshSpace.built_at !== undefined ? { built_at: freshSpace.built_at } : {}),
-          },
-        }
-      : bot;
-    const info = teamRowInfo(effectiveBot, {
-      waitingTitle: ctx.phoneCtx.waitingTitle.get(bot.id),
-      failureTitle: ctx.phoneCtx.failureTitle.get(bot.id),
-      replyTitle: ctx.phoneCtx.replyTitle.get(bot.id),
-    });
-    lineText = info.line;
-    lineShimmer = info.shimmer;
-    lineTone = info.state === "needs" ? "attention" : info.state === "working" ? "working" : info.state === "replied" ? "unread" : "";
-    lineQuiet = !info.line && !info.state;
-    mark = info.state
-      ? h("span", { class: ["state", info.state] }, h("span", { class: "word" }, info.stateLabel))
-      : null;
-  } else {
-    const line = agentLine(bot);
-    lineText = line.quiet ? "" : line.text;
-    lineTone = line.tone;
-    lineShimmer = line.tone === "working";
-    lineQuiet = line.quiet;
-    mark = agentStateMark(bot, undefined, { wrapWord: true });
-  }
-
-  const lastSpan = ctx.roomsTeam
-    ? h("span", { class: "rooms-agent-meta" },
-        h("span", { class: ["rooms-agent-state", `tone-${lineTone || (lineQuiet && roomsStateWord === "Quiet" ? "quiet" : "muted")}`] }, roomsStateWord),
-        lineText
-          ? [
-              h("span", { class: "sep", "aria-hidden": "true" }, " · "),
-              h("span", { class: ["last", lineShimmer && "shimmer-text working"] }, lineText),
-            ]
-          : null)
-    : (lineText
-        ? h("span", { class: ["last", lineShimmer && "shimmer-text working"] }, lineText)
-        : null);
+  const freshSpace = ctx.phoneCtx?.spaceByBot.get(bot.id);
+  const effectiveBot: BotStatus = freshSpace
+    ? {
+        ...bot,
+        space: {
+          root: bot.space?.root ?? "",
+          entry: bot.space?.entry ?? freshSpace.entry ?? "",
+          ...(bot.space ?? {}),
+          ...(freshSpace.status !== undefined ? { status: freshSpace.status } : {}),
+          ...(freshSpace.stale !== undefined ? { stale: freshSpace.stale } : {}),
+          ...(freshSpace.problems !== undefined ? { problems: freshSpace.problems } : {}),
+          ...(freshSpace.ok !== undefined ? { ok: freshSpace.ok } : {}),
+          ...(freshSpace.built_at !== undefined ? { built_at: freshSpace.built_at } : {}),
+        },
+      }
+    : bot;
+  const summary = teamAgentSummary(effectiveBot, ctx.today);
+  const threadLinks = teamAgentThreads(effectiveBot, ctx.today);
+  let threadList = renderTeamThreadLinks(effectiveBot, threadLinks);
+  const lineText = threadLinks.length > 1 ? threadLinks.length + " conversations" : summary.detail;
+  const lineTone = ["attention", "error", "working", "unread"].includes(summary.tone) ? summary.tone : "";
+  const lineQuiet = summary.tone === "quiet" || summary.tone === "muted";
+  const stateTone = lineTone || (lineQuiet && summary.stateWord === "Quiet" ? "quiet" : "muted");
+  const status = h("span", { class: "rooms-agent-meta" },
+    h("span", { class: ["rooms-agent-state", `tone-${stateTone}`] }, summary.stateWord),
+    lineText
+      ? [
+          h("span", { class: "sep", "aria-hidden": "true" }, " · "),
+          h("span", { class: ["last", summary.shimmer && "shimmer-text working"] }, lineText),
+        ]
+      : null);
   // The group and name usually repeat the assignment. Keep it accessible,
   // and show the actual path on screen when a name alone cannot identify it.
-  const redundantPlace = roomsPlace && stripPageExt(roomsPlace.split("/").at(-1) ?? "") === bot.name
+  const redundantPlace = summary.place && stripPageExt(summary.place.split("/").at(-1) ?? "") === bot.name
     && !store.get().bots.some((b) => b.id !== bot.id && b.name === bot.name);
-  const placeSpan = ctx.roomsTeam && roomsPlace
-    ? h("span", { class: ["rooms-agent-place", redundantPlace && "sr-only"], title: roomsPlace }, roomsPlace)
+  const placeSpan = summary.place
+    ? h("span", { class: ["rooms-agent-place", redundantPlace && "sr-only"], title: summary.place }, summary.place)
     : null;
-  const sub = closedCover && !ctx.roomsTeam
-    ? ((mark || lastSpan)
-        ? h("span", { class: "agent-sub" },
-            mark,
-            mark && lastSpan ? h("span", { class: "sep", "aria-hidden": "true" }, "·") : null,
-            lastSpan)
-        : null)
-    : lastSpan;
-  const crewSize = ctx.roomsTeam ? (isNested ? 32 : ctx.phoneCtx ? 41 : 34) : closedCover
-    ? (isNested ? 34 : 42)
-    : ctx.phoneCtx
-      ? (node.depth === 0 ? 52 : node.depth === 1 ? 40 : 34)
-      : (node.depth === 0 ? 40 : node.depth === 1 ? 30 : 26);
-  const form = ctx.phoneCtx ? "legacy" : sidebarForm(s);
+  const crewSize = isNested ? 32 : ctx.phoneCtx ? 41 : 34;
+  const form = ctx.phoneCtx ? "compact" : sidebarForm(s);
   const mainBtn = h("button", {
     class: "agent-main",
     type: "button",
     "aria-current": ordinary && selected ? "true" : undefined,
     title: bot.path ? `${bot.name} · ${bot.path}` : bot.name,
-    ...(form === "legacy" ? { onclick: () => openAgentPlace(bot) }
+    ...(form === "compact" ? { onclick: () => openAgentPlace(bot) }
       : requestCardTrigger(bot, "row", sidebarRequestFor(form, bot, s.today), bot.name)),
   },
     crew(bot, crewSize),
     h("span", { class: "who" },
       h("span", { class: "n", title: bot.name }, bot.name),
-      ctx.roomsTeam ? " " : null, sub,
-      placeSpan ? " " : null, placeSpan),
-    closedCover || ctx.roomsTeam ? null : mark,
-    null);
+      " ", status,
+      placeSpan ? " " : null, placeSpan));
 
-  if (ctx.roomsTeam) {
-    mainBtn.dataset.teamTarget = "agent:" + bot.id;
-    if (mainBtn.dataset.hasRequest) {
-      // Derive the name from the visible agent, state and question in that order.
-      mainBtn.removeAttribute("aria-label");
-      mainBtn.setAttribute("aria-description", "Opens question card");
-    }
+  mainBtn.dataset.teamTarget = "agent:" + bot.id;
+  if (mainBtn.dataset.hasRequest) {
+    // Derive the name from the visible agent, state and question in that order.
+    mainBtn.removeAttribute("aria-label");
+    mainBtn.setAttribute("aria-description", "Opens question card");
   }
 
   let toggleBtn: HTMLElement | null = null;
@@ -361,14 +266,14 @@ function appendAgentNode(
       hasSelectedChild && "has-selected-child",
     ],
   }, mainBtn, toggleBtn, moreBtn);
-  if (roomsLinks?.childElementCount === 1) {
-    const open = roomsLinks.firstElementChild as HTMLButtonElement;
+  if (threadList?.childElementCount === 1) {
+    const open = threadList.firstElementChild as HTMLButtonElement;
     open.classList.add("room-thread-shortcut");
     open.title = open.getAttribute("aria-label") ?? "Open conversation";
     open.replaceChildren(icon("comment", 19));
     row.insertBefore(open, moreBtn);
-    roomsLinks = null;
-  } else if (!roomsLinks && ctx.roomsTeam && ctx.phoneCtx && !bot.archived && (bot.front || bot.space?.entry)) {
+    threadList = null;
+  } else if (!threadList && ctx.phoneCtx && !bot.archived && (bot.front || bot.space?.entry)) {
     // A quiet agent with a page still needs a direct route to chat. Opening
     // the composer does not create a conversation or dispatch a message.
     const label = "Chat with " + bot.name;
@@ -389,7 +294,7 @@ function appendAgentNode(
   attachLongPress(row, menu);
   if (bot.kind === "folder" && bot.path && !bot.archived) attachFolderDrop(row, bot.path);
   else if (bot.kind === "vault") attachFolderDrop(row, "");
-  if (mark?.classList.contains("state")) ctx.stateRows.push(row);
+  ctx.stateRows.push(row);
   if (selected) ctx.onSelected(row);
 
   if (hasChildren || isNested) {
@@ -397,7 +302,7 @@ function appendAgentNode(
       class: "agent-tree-node",
       dataset: { depth: String(Math.min(node.depth, 3)) },
     }, row);
-    if (roomsLinks) wrap.append(roomsLinks);
+    if (threadList) wrap.append(threadList);
     if (selected && !isMobile()) {
       const files = agentFiles(bot, ctx.current, hasChildren ? collectDescendantIds(node) : undefined);
       if (files) wrap.append(files);
@@ -417,7 +322,7 @@ function appendAgentNode(
   }
 
   parent.append(row);
-  if (roomsLinks) parent.append(roomsLinks);
+  if (threadList) parent.append(threadList);
   if (selected && !isMobile()) {
     const files = agentFiles(bot, ctx.current);
     if (files) parent.append(files);
@@ -469,15 +374,12 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean; filt
     const g = agentGroup(bot);
     if (g) groupCounts.set(g, (groupCounts.get(g) ?? 0) + 1);
   }
-  const roomsTeam = roomsEnabled("team");
   const groups = agentGroups().filter((g) => (groupCounts.get(g) ?? 0) > 0);
   const listCard = h("div", { class: "list-card" });
 
-  if (roomsTeam) {
-    const issues = teamAttentionIssues(s.today, canEditSharedBotSettings(s.user));
-    const banner = renderTeamAttentionBanner(issues);
-    if (banner) frag.append(banner);
-  }
+  const issues = teamAttentionIssues(s.today, canEditSharedBotSettings(s.user));
+  const banner = renderTeamAttentionBanner(issues);
+  if (banner) frag.append(banner);
 
   if (phoneTab) {
     const phoneCtx = phoneContextFromToday(s.today);
@@ -523,7 +425,7 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean; filt
       }
     }
     const filter = h("div", { class: "grp-filter", role: "group", "aria-label": "Filter team" }, chips);
-    if (roomsTeam && opts.filterHost) {
+    if (opts.filterHost) {
       const toggle = h("button", {
         class: "room-team-toggle", type: "button", "aria-controls": "room-team-filter-list",
         "aria-expanded": String(phoneFiltersOpen),
@@ -537,14 +439,14 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean; filt
       filter.id = "room-team-filter-list";
       filter.hidden = !phoneFiltersOpen;
       frag.append(filter);
-    } else if (roomsTeam) {
+    } else {
       const details = h("details", {
         class: "room-team-filter",
         ontoggle: () => { if (details.isConnected) phoneFiltersOpen = details.open; },
       }, h("summary", null, activeFilter === NEEDS_FILTER ? "Needs you" : activeFilter ?? "Filter team", icon("chevronDown", 16)), filter) as HTMLDetailsElement;
       details.open = phoneFiltersOpen;
       frag.append(details);
-    } else frag.append(filter);
+    }
 
     const ctx: AgentRenderContext = {
       current,
@@ -553,7 +455,6 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean; filt
       stateRows,
       onSelected: recordSelected,
       phoneCtx,
-      roomsTeam,
       today: s.today,
     };
 
@@ -561,13 +462,12 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean; filt
       if (!rows.length) return;
       const roots = buildAgentTree(rows, activeIds);
       revealAncestors(roots);
-      if (!roomsTeam) { appendAgentTree(listCard, roots, ctx); return; }
       const group = h("div", { class: "room-agent-group" });
       if (title) listCard.append(h("h2", { class: "sec-label" }, title));
       appendAgentTree(group, roots, ctx);
       listCard.append(group);
     }
-    if (roomsTeam && !activeFilter && groups.length >= 2) {
+    if (!activeFilter && groups.length >= 2) {
       for (const g of groups) addGroup(ordered.filter((b) => agentGroup(b) === g), g);
       const ungrouped = ordered.filter((b) => agentGroup(b) === null && b.kind !== "vault");
       const vaultBots = ordered.filter((b) => b.kind === "vault");
@@ -601,7 +501,6 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean; filt
       expandedMap,
       stateRows,
       onSelected: recordSelected,
-      roomsTeam,
       today: s.today,
     };
 

@@ -13,7 +13,7 @@ older files had never been checked. Search could blame the size of a file.
 
 Keep both limits. When the file limit excludes eligible files, include its
 value as `task_file_limit` on the [task list](../specs/task-list.schema.json)
-and on Rooms Home. Expose no extra paths. Keep the existing fields and order.
+and on Home. Expose no extra paths. Keep the existing fields and order.
 Home links to Tasks without promising a complete count. Tasks describes the
 scope before the first row. Search names the scope of its task matches alone.
 A partial scan that returns zero tasks can only say it found none in that scan.

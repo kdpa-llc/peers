@@ -10,7 +10,7 @@ import { parseOrg } from "../src/vault/org.ts";
 import { prepareInsert } from "../src/vault/capture.ts";
 import { applyTaskAction, appendTask } from "../src/vault/task-actions.ts";
 import { classifyMutationError, inspectTaskDeletionImpact, partitionBatchEligibility, revalidateFailedItems, taskReviewMatches, taskSourceHashes } from "../web/lib/tasks.ts";
-import { relocateTask } from "../web/lib/rooms-search.ts";
+import { relocateTask } from "../web/lib/search.ts";
 
 const path = "Projects/Alpha/Launch.org";
 const other = "Projects/Alpha/Other.md";

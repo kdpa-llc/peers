@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { finishNeeds, needsIndex, needsKey, needsSummary, recordNeedsRead, settleNeed, startNeeds, stepNeeds, syncNeeds } from "../web/lib/needs.ts";
+import { finishNeeds, needsIndex, needsKey, reviewSummary, recordNeedsRead, settleNeed, startNeeds, stepNeeds, syncNeeds } from "../web/lib/needs.ts";
 
 const [ask, reply, failure, later] = ["ask", "reply", "failure", "later"].map((key) => ({ key }));
 const oldReply = { key: "old", reply: { threadId: "thread", at: "2026-12-03T00:00:01Z" } };
@@ -14,7 +14,7 @@ test("Needs you leaves its empty and finished screens in place when another item
   assert.equal(updated.current, null);
   assert.equal(updated.finished, true);
   assert.equal(updated.entries, finished.entries);
-  assert.equal(needsSummary(updated), needsSummary(finished));
+  assert.equal(reviewSummary(updated), reviewSummary(finished));
   assert.deepEqual(startNeeds([ask!, later!]).entries.map(({ item }) => item.key), ["ask", "later"]);
 });
 
@@ -72,7 +72,7 @@ test("Needs you honors Finish when a new item arrived after the button appeared"
   const withArrival = syncNeeds(startNeeds([ask!]), [ask!, later!]);
   const finished = finishNeeds(withArrival);
   assert.equal(finished.current, null);
-  assert.equal(needsSummary(finished), "2 left for later");
+  assert.equal(reviewSummary(finished), "0 answered · 0 read · 2 still pending");
   assert.equal(stepNeeds(finished, -1).current, "ask");
 });
 
@@ -85,7 +85,7 @@ test("Needs you counts what this visit did and keeps skipped needs for later", (
   assert.equal(stepNeeds(queue, -1).current, "ask");
   queue = stepNeeds(stepNeeds(queue, 1), 1);
   assert.equal(queue.finished, true);
-  assert.equal(needsSummary(queue), "2 answered, 1 left for later");
+  assert.equal(reviewSummary(queue), "1 answered · 1 read · 1 still pending");
 });
 
 test("Needs you keeps an older reply visible and appends a newer reply without marking either read", () => {
@@ -95,10 +95,10 @@ test("Needs you keeps an older reply visible and appends a newer reply without m
   assert.deepEqual(changed.entries.map(({ item, result }) => [item.key, result?.kind]), [
     ["old", "newer-reply"], ["failure", undefined], ["newer", undefined],
   ]);
-  assert.equal(needsSummary(changed), "2 left for later");
+  assert.equal(reviewSummary(changed), "0 answered · 0 read · 2 still pending");
   assert.equal(recordNeedsRead(changed, { threadId: "thread", at: "earlier" }), changed);
   const read = recordNeedsRead(changed, newReply.reply);
-  assert.equal(needsSummary(read), "1 answered, 1 left for later");
+  assert.equal(reviewSummary(read), "0 answered · 1 read · 1 still pending");
   assert.equal(read.entries[0]?.result?.kind, "newer-reply");
 });
 
@@ -114,7 +114,7 @@ test("Needs you keeps credit for a reply already read when a newer reply arrives
   const read = recordNeedsRead(startNeeds([oldReply]), oldReply.reply);
   const changed = syncNeeds(read, [newReply]);
   assert.deepEqual(changed.entries[0]?.result, { kind: "read" });
-  assert.equal(needsSummary(changed), "1 answered, 1 left for later");
+  assert.equal(reviewSummary(changed), "0 answered · 1 read · 1 still pending");
 });
 
 test("Needs you restores an unavailable entry when it becomes live again", () => {
@@ -123,7 +123,7 @@ test("Needs you restores an unavailable entry when it becomes live again", () =>
   assert.equal(unavailable.entries[1]?.unavailable, true);
   const restored = syncNeeds(unavailable, [ask!, reply!, failure!]);
   assert.equal(stepNeeds(restored, 1).current, "reply");
-  assert.equal(needsSummary(restored), "3 left for later");
+  assert.equal(reviewSummary(restored), "0 answered · 0 read · 3 still pending");
 });
 
 test("Needs you steps backward past an unavailable entry to the preceding item", () => {
@@ -138,7 +138,7 @@ test("Needs you reports zero left when everything was settled elsewhere", () => 
   const settled = syncNeeds(startNeeds([ask!]), []);
   const finished = stepNeeds(settled, 1);
   assert.equal(finished.finished, true);
-  assert.equal(needsSummary(finished), "0 left for later");
+  assert.equal(reviewSummary(finished), "0 answered · 0 read · 0 still pending");
 });
 
 test("Needs you clears the unavailable flag when settling that entry", () => {
@@ -160,8 +160,8 @@ test("Needs you preserves an in-flight answer even when Home no longer lists its
 test("Needs you leaves external settlements out of both totals before and after their turn", () => {
   const initial = startNeeds([ask!, reply!, failure!]);
   const updated = syncNeeds(initial, [failure!]);
-  assert.equal(needsSummary(updated), "1 left for later");
-  assert.equal(needsSummary(stepNeeds(updated, 1)), "1 left for later");
+  assert.equal(reviewSummary(updated), "0 answered · 0 read · 1 still pending");
+  assert.equal(reviewSummary(stepNeeds(updated, 1)), "0 answered · 0 read · 1 still pending");
 });
 
 test("Needs you maps the navigation and answer keys only without modifiers, repeats or a field", () => {

@@ -30,9 +30,7 @@ export function taskListScope(list: TaskWindow): { count: string; note: string }
   return { count, note };
 }
 
-export type TaskTag = { text: string; tone: "next" | "waiting" | "" };
-export type DueLabel = { text: string; overdue: boolean };
-
+type TaskTag = { text: string; tone: "next" | "waiting" | "" };
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 const LONG_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
@@ -86,13 +84,13 @@ export function scopedTasksOwner<
   return owner;
 }
 
-/** Unobtrusive page/Space overflow menu label for opening scoped Rooms Tasks (no unreliable counts). */
+/** Unobtrusive page/Space overflow menu label for opening scoped Tasks (no unreliable counts). */
 export function scopedTasksMenuLabel(agentName: string): string {
   return `Tasks for ${agentName.trim()}`;
 }
 
 /** Branch path prefix owned by a folder or page agent (matches existing Tasks project filter semantics). */
-export function agentBranchPrefixFor(
+function agentBranchPrefixFor(
   bot: { kind: "vault" | "folder" | "page"; path?: string } | null | undefined,
 ): string | null {
   if (!bot || !bot.path) return null;
@@ -113,7 +111,7 @@ export function matchesTaskAgent(
   return prefix !== null && task.path.startsWith(prefix);
 }
 
-export type TaskAgentFilterOption = {
+type TaskAgentFilterOption = {
   id: string;
   name: string;
   count: number;
@@ -239,7 +237,7 @@ export function vaultTodayIso(now: Date, tz?: string): string {
 }
 
 /** Shift a strict YYYY-MM-DD calendar date forward by `months` months, clamping day to month length. */
-export function shiftIsoMonths(iso: string, months: number): string {
+function shiftIsoMonths(iso: string, months: number): string {
   const p = parseIsoDateParts(iso);
   if (!p) return iso;
   const probe = new Date(Date.UTC(p.y, p.m - 1 + months, 1));
@@ -286,19 +284,7 @@ export function orgDateLabel(raw: string, now: Date): string {
   return formatAbsoluteDate(m[1]!, vaultTodayIso(now)) + (rest ? " · " + rest : "");
 }
 
-/** Short English due date ("Sat 28 Nov", with year when not this year) and overdue flag. */
-export function dueLabel(date: string | undefined, now: Date, tz?: string): DueLabel | null {
-  const p = parseIsoDateParts(date);
-  if (!p || !date) return null;
-  const today = vaultTodayIso(now, tz);
-  const todayParts = parseIsoDateParts(today)!;
-  const dow = isoWeekday(date);
-  const base = `${DAYS[dow]} ${p.d} ${MONTHS[p.m - 1]}`;
-  const text = p.y === todayParts.y ? base : `${base} ${p.y}`;
-  return { text, overdue: date < today };
-}
-
-export type PostponePreset = { id: string; label: string; date: string; hint: string };
+type PostponePreset = { id: string; label: string; date: string; hint: string };
 
 function localIso(d: Date): string {
   return `${String(d.getFullYear()).padStart(4, "0")}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -327,25 +313,19 @@ export function postponePresetsForToday(todayIso: string): PostponePreset[] {
   return presets;
 }
 
-/** Quick postpone date presets relative to `now` in vault or local calendar time. */
-export function postponePresets(now: Date, tz?: string): PostponePreset[] {
-  return postponePresetsForToday(vaultTodayIso(now, tz));
-}
-
 /** Stable key identifying a task across renders. */
 export function taskKey(task: { path: string; line: number; title: string }): string {
   return JSON.stringify([task.path, task.line, task.title]);
 }
 
-/** Case-insensitive multi-term search across a task's title, agent, path, keyword, tags, and (when opted in) valid TID reference. */
+/** Case-insensitive multi-term search across a task's title, agent, path, keyword, tags and valid TID reference. */
 export function matchesTaskQuery(
   task: { title: string; bot: string; path: string; todo?: string; tags?: string[]; properties?: Record<string, string> },
   rawQuery: string,
-  opts: { includeRef?: boolean } = {},
 ): boolean {
   const terms = rawQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return true;
-  const ref = opts.includeRef ? taskRef(task) : null;
+  const ref = taskRef(task);
   const hay = `${task.title} ${task.bot} ${task.path} ${task.todo ?? ""} ${(task.tags ?? []).join(" ")}${ref ? ` ${ref}` : ""}`.toLowerCase();
   return terms.every((term) => hay.includes(term));
 }
@@ -361,11 +341,11 @@ export function taskFormatLabel(task: { level?: number; todo?: string; path: str
   return /\.org$/i.test(task.path) ? "Org checkbox" : "Markdown checkbox";
 }
 
-export type TaskDateGroupId = "overdue" | "today" | "next7" | "later";
+type TaskDateGroupId = "overdue" | "today" | "next7" | "later";
 
-export type TaskScheduleField = "deadline" | "scheduled" | "new_scheduled" | null;
+type TaskScheduleField = "deadline" | "scheduled" | "new_scheduled" | null;
 
-export type TaskDateMeta = {
+type TaskDateMeta = {
   /** Effective date used for grouping (deadline takes precedence over scheduled). */
   effectiveDate?: string;
   /** Governing date field for `effectiveDate`, or null for undated tasks. */
@@ -396,7 +376,7 @@ export function taskScheduleField(task: Pick<TaskView, "path" | "level" | "todo"
 }
 
 /** Classify a strict YYYY-MM-DD date against `todayIso` into the four SPEC §5 date groups. */
-export function dateBucketFor(iso: string | undefined, todayIso: string): TaskDateGroupId {
+function dateBucketFor(iso: string | undefined, todayIso: string): TaskDateGroupId {
   if (!iso || !parseIsoDateParts(iso)) return "later";
   if (iso < todayIso) return "overdue";
   if (iso === todayIso) return "today";
@@ -469,13 +449,13 @@ export function taskDateMeta(
   };
 }
 
-export type TaskDateGroup = {
+type TaskDateGroup = {
   id: TaskDateGroupId;
   label: string;
   tasks: TaskView[];
 };
 
-export const TASK_DATE_GROUPS: readonly { id: TaskDateGroupId; label: string }[] = [
+const TASK_DATE_GROUPS: readonly { id: TaskDateGroupId; label: string }[] = [
   { id: "overdue", label: "Overdue" },
   { id: "today", label: "Today" },
   { id: "next7", label: "Next 7 days" },
@@ -555,7 +535,7 @@ export function filterTasks(
     if (filters.botId && !matchesBot(t, filters.botId)) return false;
     if (!taskMatchesType(t, filters.kind)) return false;
     if (!taskMatchesState(t, filters.state)) return false;
-    if (q && !matchesTaskQuery(t, q, { includeRef: true })) return false;
+    if (q && !matchesTaskQuery(t, q)) return false;
     if (!opts.ignoreDate && filters.date !== "all") {
       if (taskDateMeta(t, todayIso).bucket !== filters.date) return false;
     }
@@ -632,13 +612,13 @@ export const STATUS_OPTIONS: readonly { todo: string; label: string }[] = [
 ];
 const defaultStates = STATUS_OPTIONS.map(({ todo }) => todo);
 
-export type RoomsBatchAction =
+export type BatchAction =
   | { kind: "done" }
   | { kind: "postpone"; date: string | null }
   | { kind: "state"; todo: string; todoLabel: string }
   | { kind: "delete" };
 
-export type EligibleTaskItem = {
+type EligibleTaskItem = {
   task: TaskView;
   detail: string;
   repeating?: boolean;
@@ -649,7 +629,7 @@ export type SkippedTaskItem = {
   reason: string;
 };
 
-export type BatchEligibility = {
+type BatchEligibility = {
   eligible: EligibleTaskItem[];
   skipped: SkippedTaskItem[];
 };
@@ -660,7 +640,7 @@ export type BatchEligibility = {
  */
 export function partitionBatchEligibility(
   tasks: TaskView[],
-  action: RoomsBatchAction,
+  action: BatchAction,
   todayIso: string,
 ): BatchEligibility {
   const eligible: EligibleTaskItem[] = [];
@@ -757,7 +737,7 @@ export function partitionBatchEligibility(
 
 /** Commit button wording and review title that always name the exact count, verb, and target date. */
 export function describeBatchActionReview(
-  action: RoomsBatchAction,
+  action: BatchAction,
   eligibleCount: number,
   totalSelected: number,
   todayIso: string,
@@ -932,13 +912,13 @@ export function classifyMutationError(err: unknown): { kind: "failed" | "unknown
 
 export type BatchOutcomeUndoEntry = { path: string; n: number; hash: string };
 
-export type BatchOutcomeItem = {
+type BatchOutcomeItem = {
   task: TaskView;
   detail: string;
 };
 
 export type BatchOutcomeReceipt = {
-  action: RoomsBatchAction;
+  action: BatchAction;
   headline: string;
   confirmed: BatchOutcomeItem[];
   repeatedCount: number;
@@ -966,7 +946,7 @@ export type ServerBatchResultShape = {
  * naming confirmed, skipped, confirmed-failed, needs-confirm, and unknown items.
  */
 export function buildBatchOutcome(params: {
-  action: RoomsBatchAction;
+  action: BatchAction;
   sent: TaskView[];
   skipped: SkippedTaskItem[];
   response?: ServerBatchResultShape;

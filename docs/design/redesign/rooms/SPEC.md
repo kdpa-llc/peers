@@ -2,7 +2,7 @@
 
 **An answer changes the conversation. Only a new file version proves the note changed.** Keep the question, evidence and correction path close enough to use with one thumb.
 
-This is the design behind the optional [Rooms](IMPLEMENTATION.md) client. Code comments cite its sections (SPEC §6 is section 6). It was written on 11 December 2026 as a proposal, so some passages describe intended behaviour or compare it with the original design. The [implementation guide](IMPLEMENTATION.md) says what ships today. Where they differ, the guide, the [accepted records](../../../adr/) and the [contracts](../../../specs/CONTRACT_TESTS.md) win.
+This is the reasoning behind the [Rooms](IMPLEMENTATION.md) design. Code comments cite its sections (SPEC §6 is section 6). It was written on 11 December 2026 as a proposal, so some passages describe intended behaviour or compare it with the design before it. The [guide](IMPLEMENTATION.md) says what ships today. Where they differ, the guide, the [accepted records](../../../adr/) and the [contracts](../../../specs/CONTRACT_TESTS.md) win.
 
 Examples use the demo vault: Sam owns it, Jo is a member, and Website Relaunch, Q1 Tax Filing, Finances and Kitchen Renovation are demo agents.
 
@@ -12,7 +12,7 @@ Peers opens a vault of ordinary Markdown and Org files. Each project can have an
 
 An agent assignment can be a folder or a page. The [layout](../../../adr/0005-folder-agents-and-layouts.md) determines grouping, order, ownership, inbox, generated paths and sources. A PARA layout is one example. A vault can have different names or no such groups. An assignment guides work. It does not prevent an agent from seeing other vault material. Show an out-of-scope write for review.
 
-**Proposed changes.** Put Files and Tasks one tap from Home. Label the plus by its actual outcome. Separate decisions from updates. Keep the current app available as a fallback for each trial.
+**Proposed changes.** Put Files and Tasks one tap from Home. Label the plus by its actual outcome. Separate decisions from updates.
 
 | Place | Main action | What stays reachable |
 | --- | --- | --- |

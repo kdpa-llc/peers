@@ -1,9 +1,10 @@
 /** Left icon rail for ordinary mode (C2.1) and the three open iPhone Duo positions (C11.1). */
 import {
-  crewPose, needsCount, ownerOfPath, railCrewBudget, railCrewSignature, railOrder, railVisibleCount, railVisibleFaces, stripPageExt, type CrewPose,
+  crewPose, ownerOfPath, railCrewBudget, railCrewSignature, railOrder, railVisibleCount, railVisibleFaces,
+  stripPageExt, type CrewPose,
 } from "../lib/agents.ts";
 import type { DuoMode } from "../lib/duo.ts";
-import { frag, h, replace } from "../lib/dom.ts";
+import { frag, h, replace, setText } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { finishAfterMotion } from "../lib/motion.ts";
 import { sidebarRequestFor } from "../lib/request-card.ts";
@@ -11,9 +12,8 @@ import {
   agentGroups, canDuoInlineTree, go, isDuoOpenRail, persist, sidebarForm, store, type State,
 } from "../state.ts";
 import type { BotStatus } from "../types.ts";
-import { roomsEnabled } from "../lib/rooms.ts";
 import { newTabButtonLabel } from "../lib/newsheet.ts";
-import { roomCount } from "./rooms-home.ts";
+import { roomCount } from "./home-view.ts";
 import { onNewSheetUnsentChange, openNewSheet, unsentNewSheetCount } from "./newsheet.ts";
 import { crew } from "./crew.ts";
 import { openVaultMenu, revealInFiles } from "./menus.ts";
@@ -143,7 +143,7 @@ export function mountRail(rail: HTMLElement): RailSlots {
       }
       go({ view: "today" });
     },
-  }, icon(roomsEnabled("shell") ? "roomsHome" : "home", 20), h("span", { class: "ar-word" }, "Home"), " ", homeCount) as HTMLButtonElement;
+  }, icon("home", 20), h("span", { class: "ar-word" }, "Home"), " ", homeCount) as HTMLButtonElement;
 
   const inboxCount = h("span", { class: "ar-count hidden", "aria-hidden": "true" });
   const inboxBtn = h("button", {
@@ -174,7 +174,7 @@ export function mountRail(rail: HTMLElement): RailSlots {
       if (isDuoOpenRail(store.get())) store.set({ treeOpen: false });
       go({ view: "tasks" });
     },
-  }, icon(roomsEnabled("shell") ? "roomsTasks" : "tasks", 20), h("span", { class: "ar-word" }, "Tasks"), " ", tasksCount) as HTMLButtonElement;
+  }, icon("tasks", 20), h("span", { class: "ar-word" }, "Tasks"), " ", tasksCount) as HTMLButtonElement;
 
   const searchBtn = h("button", {
     class: "ar-btn",
@@ -196,7 +196,7 @@ export function mountRail(rail: HTMLElement): RailSlots {
     title: "Team panel (⌘B)",
     onclick: () => {
       toggleBtn.focus({ preventScroll: true });
-      if (roomsEnabled("shell") && sidebarForm() === "narrow") store.set({ sideView: "agents" });
+      if (sidebarForm() === "narrow") store.set({ sideView: "agents" });
       toggleTreePane();
     },
   }, icon("sidebarLeft", 20)) as HTMLButtonElement;
@@ -213,7 +213,7 @@ export function mountRail(rail: HTMLElement): RailSlots {
       store.set({ sideView: "agents" });
       persist("sideView", "agents");
       toggleBtn.focus({ preventScroll: true });
-      if (roomsEnabled("shell") && sidebarForm() === "narrow") store.set({ sideView: "agents" });
+      if (sidebarForm() === "narrow") store.set({ sideView: "agents" });
       if (isDuoOpenRail(cur)) {
         if (canDuoInlineTree(cur)) {
           store.set({ duoInlineTreeHidden: false, treeOpen: false });
@@ -241,8 +241,7 @@ export function mountRail(rail: HTMLElement): RailSlots {
     class: "ar-btn room-new", type: "button", "aria-haspopup": "dialog",
     onclick: () => {
       if (sidebarForm() === "peek") store.set({ treeOpen: false });
-      if (roomsEnabled("capture")) openNewSheet({ opener: newBtn });
-      else openPalette("", { mode: "capture" });
+      openNewSheet({ opener: newBtn });
     },
   }, icon("plus", 20), h("span", { class: "ar-word" }, "New"));
   const refreshNew = (num: number) => {
@@ -259,17 +258,15 @@ export function mountRail(rail: HTMLElement): RailSlots {
       persist("sideView", "files");
       if (sidebarForm() === "narrow") toggleTreePane();
     },
-  }, icon("roomsFiles", 20), h("span", { class: "ar-word" }, "Files"));
+  }, icon("files", 20), h("span", { class: "ar-word" }, "Files"));
   rail.append(head, navWrap, sep, switchRow, crewWrap, content, settingsBtn);
-  if (roomsEnabled("shell")) navWrap.append(filesBtn);
+  navWrap.append(filesBtn);
   // The wide sidebar shares one footer row. The narrow rail ignores the wrapper.
-  const foot = roomsEnabled("shell") ? h("div", { class: "ar-room-foot" }) : null;
-  if (foot || roomsEnabled("capture")) {
-    if (foot) {
-      settingsBtn.before(foot);
-      foot.append(newBtn, settingsBtn);
-    } else settingsBtn.before(newBtn);
-  }
+  const foot = h("div", { class: "ar-room-foot" });
+  if (foot) {
+    settingsBtn.before(foot);
+    foot.append(newBtn, settingsBtn);
+  } else settingsBtn.before(newBtn);
 
   let measuredRailHeight = 0;
   let lastCrewSig = "";
@@ -345,7 +342,7 @@ export function mountRail(rail: HTMLElement): RailSlots {
     const overflow = ordered.length - shown.length;
     if (overflow > 0) {
       const label = `${overflow} more agent${overflow === 1 ? "" : "s"}`;
-      moreBtn.textContent = `+${overflow}`;
+      setText(moreBtn, `+${overflow}`);
       moreBtn.title = label;
       moreBtn.setAttribute("aria-label", `Show ${label}`);
       if (moreBtn.parentElement !== rail) rail.insertBefore(moreBtn, foot ?? (newBtn.parentElement === rail ? newBtn : settingsBtn));
@@ -361,7 +358,7 @@ export function mountRail(rail: HTMLElement): RailSlots {
   };
 
   const setBadge = (el: HTMLElement, n: number): void => {
-    el.textContent = n > 0 ? String(n) : "";
+    setText(el, n > 0 ? String(n) : "");
     el.classList.toggle("hidden", n <= 0);
   };
 
@@ -395,11 +392,9 @@ export function mountRail(rail: HTMLElement): RailSlots {
     markBtn.title = vaultName;
     markBtn.setAttribute("aria-label", `${vaultName}, vault menu`);
 
-    const needs = roomsEnabled("decisions") ? roomCount(s.today) : needsCount(s.today);
+    const needs = roomCount(s.today);
     setBadge(homeCount, needs);
-    homeBtn.setAttribute("aria-label", needs > 0 ? (roomsEnabled("shell")
-      ? `Home, ${needs} ${needs === 1 ? "item needs" : "items need"} your attention`
-      : `Home, ${needs} need you`) : "Home");
+    homeBtn.setAttribute("aria-label", needs > 0 ? (`Home, ${needs} ${needs === 1 ? "item needs" : "items need"} your attention`) : "Home");
     setCurrent(homeBtn, s.route.view === "today" || s.route.view === "needs");
 
     const inbox = inboxInfo(s);
@@ -407,26 +402,23 @@ export function mountRail(rail: HTMLElement): RailSlots {
       ? stripPageExt(inbox.node.name)
       : inbox.node?.name || "Inbox";
     inboxBtn.classList.toggle("hidden", duoOpen && !inbox.node);
-    inboxBtn.querySelector(".ar-word")!.textContent = duoOpen ? inboxLabel : "Inbox";
+    setText(inboxBtn.querySelector(".ar-word")!, duoOpen ? inboxLabel : "Inbox");
     setBadge(inboxCount, inbox.count);
     inboxBtn.title = inboxLabel;
-    const inboxName = roomsEnabled("shell") && !duoOpen && inboxLabel !== "Inbox" ? "Inbox, " + inboxLabel : inboxLabel;
+    const inboxName = !duoOpen && inboxLabel !== "Inbox" ? "Inbox, " + inboxLabel : inboxLabel;
     inboxBtn.setAttribute("aria-label", inbox.count > 0 ? `${inboxName}, ${inbox.count}` : inboxName);
     setCurrent(inboxBtn, inbox.active);
 
-    const tasksOpen = roomsEnabled("shell") ? (s.today?.tasks_overdue ?? 0)
-      : typeof s.today?.tasks_open === "number" ? s.today.tasks_open : (s.tasks?.total ?? 0);
+    const tasksOpen = s.today?.tasks_overdue ?? 0;
     setBadge(tasksCount, tasksOpen);
-    if (roomsEnabled("shell")) tasksBtn.title = tasksOpen ? `Tasks, ${tasksOpen} overdue` : "Tasks";
-    tasksBtn.setAttribute("aria-label", tasksOpen > 0 ? `Tasks, ${tasksOpen} ${roomsEnabled("shell") ? "overdue" : "open"}` : "Tasks");
+    tasksBtn.title = tasksOpen ? `Tasks, ${tasksOpen} overdue` : "Tasks";
+    tasksBtn.setAttribute("aria-label", tasksOpen > 0 ? `Tasks, ${tasksOpen} ${"overdue"}` : "Tasks");
     setCurrent(tasksBtn, s.route.view === "tasks");
 
     const form = sidebarForm(s);
     const expanded = form === "pinned" || form === "peek" || form === "column";
-    if (roomsEnabled("shell")) {
-      searchBtn.setAttribute("aria-label", expanded && !duoOpen ? "Search ⌘K" : "Search");
-      searchBtn.setAttribute("aria-keyshortcuts", "Meta+k Control+k");
-    }
+    searchBtn.setAttribute("aria-label", expanded && !duoOpen ? "Search ⌘K" : "Search");
+    searchBtn.setAttribute("aria-keyshortcuts", "Meta+k Control+k");
     filesBtn.classList.toggle("hidden", expanded || duoOpen);
     toggleBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
     toggleBtn.classList.toggle("active", expanded);

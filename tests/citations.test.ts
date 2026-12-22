@@ -1,4 +1,4 @@
-/** Source citations, CitationIndex, App.sourcesFor, App.trail, and HTTP routes (T7.8). */
+/** Source citations, CitationIndex, App.sourcesFor, App.trail, and HTTP routes. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { request } from "node:http";

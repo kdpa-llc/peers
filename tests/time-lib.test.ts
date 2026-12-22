@@ -1,4 +1,4 @@
-/** Pure tests for time formatting helpers (T2.7). */
+/** Pure tests for time formatting helpers. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { agoLong, stamp } from "../web/lib/time.ts";

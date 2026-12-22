@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://kdpa-llc.github.io/peers/specs/home-pins.schema.json",
   "title": "Personal Home pins",
-  "description": "Set one pin in POST /api/home/pins or receive an ordered list of visible paths. The list also appears as home_pins in Rooms Home and state?rooms=pins. The signed-in viewer supplies the identity.",
+  "description": "Set one pin in POST /api/home/pins or receive an ordered list of visible paths. The list also appears as home_pins in the Home response and in the state. The signed-in viewer supplies the identity.",
   "oneOf": [
     {
       "type": "object", "required": ["path", "pinned"], "additionalProperties": false,

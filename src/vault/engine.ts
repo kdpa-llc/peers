@@ -1024,7 +1024,7 @@ export class DemoEngine implements BotEngine {
     return t.id;
   }
 
-  /** Demo only (T0.3): a conversation held in one state for screenshots. The same key reuses its thread. */
+  /** Demo only: a conversation held in one state for screenshots. The same key reuses its thread. */
   hold(args: {
     key: string; projectId: string; title: string;
     state: "working" | "waiting" | "idle";

@@ -4,11 +4,10 @@
   "title": "Org date edit",
   "description": "POST /api/tasks/action for one open Org heading. Send only the fields the reader changed. A missing field is untouched and null removes that date. The sole expected hash must belong to path.",
   "type": "object",
-  "required": ["action", "rooms", "path", "line", "title", "expect_hashes", "dates"],
+  "required": ["action", "path", "line", "title", "expect_hashes", "dates"],
   "additionalProperties": false,
   "properties": {
     "action": { "const": "dates" },
-    "rooms": { "const": true },
     "path": { "type": "string", "minLength": 1 },
     "line": { "type": "integer", "minimum": 1 },
     "title": { "type": "string" },

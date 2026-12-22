@@ -132,11 +132,19 @@ const DEMO_HOLDS: Record<DemoHoldState, { title: string; messages: { role: "user
       {
         role: "assistant",
         text: [
-          "The content is ready, so mobile QA could start sooner.",
+          "We can ask Maya about testing sooner.",
           "",
           "```peers-ask",
           "question: Move mobile QA two days earlier?",
-          "- Move QA to Tue 9 Mar",
+          "context: " + JSON.stringify({
+            why: "We’d gain two days for review.", caution: "Maya hasn’t confirmed Tuesday.",
+            watch: "Projects/Website Relaunch/Launch plan.md",
+            sources: [
+              { path: "Sources/Email - Maya mobile QA update.md", quote: "I am still on track to finish mobile QA by March 11 once content locks." },
+              { path: "Sources/Kickoff notes - Website Relaunch.md", quote: "**March 13** — Final review (Sam)" },
+            ],
+          }),
+          "- Propose Tue 9 Mar",
           "- Keep Thu 11 Mar",
           "```",
         ].join("\n"),
@@ -297,25 +305,12 @@ export class Conversations {
     if (view) this.changed(row.bot_id, view);
   }
 
-  /** Demo only (T0.3): hold a conversation of `bot` in a state. Returns its id. */
+  /** Demo only: hold a conversation of `bot` in a state. Returns its id. */
   async hold(bot: Bot, state: DemoHoldState): Promise<string> {
     const engine = this.engine;
     if (!(engine instanceof DemoEngine)) throw new Error("demo states need the demo engine");
     const projectId = await this.project();
-    const { title, messages: original } = DEMO_HOLDS[state];
-    // Deliberately staged context for the optional, disposable Rooms comparison.
-    const messages = state === "asks" && process.env.PEERS_ROOMS_DEMO === "1"
-      ? [original[0]!, { role: "assistant" as const, text: [
-        "We can ask Maya about testing sooner.", "", "```peers-ask", "question: Move mobile QA two days earlier?",
-        "context: " + JSON.stringify({
-          why: "We’d gain two days for review.", caution: "Maya hasn’t confirmed Tuesday.",
-          watch: "Projects/Website Relaunch/Launch plan.md",
-          sources: [
-            { path: "Sources/Email - Maya mobile QA update.md", quote: "I am still on track to finish mobile QA by March 11 once content locks." },
-            { path: "Sources/Kickoff notes - Website Relaunch.md", quote: "**March 13** — Final review (Sam)" },
-          ],
-        }), "- Propose Tue 9 Mar", "- Keep Thu 11 Mar", "```",
-      ].join("\n") }] : original;
+    const { title, messages } = DEMO_HOLDS[state];
     const id = engine.hold({
       key: `${bot.path}=${state}`, projectId, title,
       state: state === "replied" || state === "asks" ? "idle" : state, messages,
@@ -719,7 +714,7 @@ export class Conversations {
     return { ...(why ? { why } : {}), ...(caution ? { caution } : {}), ...(sources ? { source_count: sources.length } : {}) };
   }
 
-  decision(thread: string, message: string, user: string, key: string, evidence = true) {
+  decision(thread: string, message: string, user: string, key: string) {
     const recorded = this.decisions.outcome(thread, message, user, key);
     if (recorded) return recorded;
     if (this.answering.has(`${thread}:${message}`)) return { state: "unknown" };
@@ -728,7 +723,7 @@ export class Conversations {
     if (open?.message_id !== message || view?.ask?.message_id !== message || view.state === "waiting") {
       return { state: "unavailable" };
     }
-    return { state: "open", sources: evidence ? this.decisions.sources(thread, message, open.context) : [] };
+    return { state: "open", sources: this.decisions.sources(thread, message, open.context) };
   }
 
   /** A4: the open questions, for Home. Pass `threads` to reuse already-built views. */

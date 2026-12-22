@@ -1,9 +1,8 @@
 /** Page ink, comment pins and dock controls (PRODUCT.md §4.2, TECHNICAL.md §8). */
 import { commentPlace, finalComment, groupCommentPins, pinOpensDraft } from "../lib/comment-places.ts";
 import { isCommenting } from "../lib/comments.ts";
-import { dockLine, levelFor } from "../lib/agents.ts";
-import { roomsEnabled } from "../lib/rooms.ts";
-import { roomsDockContent } from "../lib/rooms-team.ts";
+import { levelFor } from "../lib/agents.ts";
+import { dockContent } from "../lib/team.ts";
 import { h, watchKeyboard, isTyping, readingAnchor, replace, s as svgEl } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { api, newKey } from "../lib/api.ts";
@@ -38,9 +37,10 @@ let ctx: Ctx | undefined;
 
 /** True while a mark is being drawn or its note is open; page refreshes wait for it. */
 export function markingBusy(): boolean {
-  return !!collecting || !!openCommentKey(true);
+  return !!collecting || !!arrowInHand?.isConnected || !!openCommentKey(true);
 }
 let collecting: { surface?: HTMLElement; strokes: Pt[][]; paths: SVGPathElement[]; group: SVGGElement; timer?: number } | undefined;
+let arrowInHand: SVGGElement | undefined;
 
 // ------------------------------------------------------------------ attach to a rendered page
 
@@ -84,7 +84,7 @@ store.on(["tool"], (s) => applyTool(s.tool));
  * width from the time the pen is selected until the last mark disappears. */
 function syncInkLayout(view: Ctx): void {
   const { frame, svg } = view;
-  if (!roomsEnabled("reading") || !frame.classList.contains("note-frame")) return;
+  if (!frame.classList.contains("note-frame")) return;
   const full = frame.matches(".drawing, .erasing") || !!svg.querySelector("g.mark");
   if (frame.classList.contains("has-text-ink") === full) return;
   const scroll = frame.closest<HTMLElement>(".page-scroll");
@@ -233,6 +233,7 @@ function onPointerDown(e: PointerEvent): void {
     const head = svgEl("path", { class: "arrowhead", d: "" });
     group.append(line, head);
     svg.append(group);
+    arrowInHand = group;
     let end = start;
     const move = (ev: PointerEvent): void => {
       end = local(ev);
@@ -245,8 +246,9 @@ function onPointerDown(e: PointerEvent): void {
       svg.removeEventListener("pointercancel", up);
       store.set({ marking: false });
       const destination = ctx && media ? inkSurfaceAt(ctx, end) : undefined;
-      if (Math.hypot(end.x - start.x, end.y - start.y) < 14) { group.remove(); return; }
-      finishArrow(group, start, end, surface, destination ?? surface);
+      if (Math.hypot(end.x - start.x, end.y - start.y) < 14) group.remove();
+      else finishArrow(group, start, end, surface, destination ?? surface);
+      arrowInHand = undefined;
     };
     svg.addEventListener("pointermove", move);
     svg.addEventListener("pointerup", up);
@@ -715,9 +717,9 @@ function renderMarks(): void {
     return line ? `block:${line}` : commentPlace(note);
   });
   const oldPins = new Map([...pins.querySelectorAll<HTMLButtonElement>(".pin")].map((button) => [button.dataset.commentPlace, button]));
-  // Keep the strokes of a mark still being drawn.
+  // Keep the strokes of a mark still being drawn, also when a comment arrives meanwhile.
   for (const g of [...svg.querySelectorAll<SVGGElement>("g.mark")]) {
-    if (collecting?.group === g) continue;
+    if (collecting?.group === g || arrowInHand === g) continue;
     if (g.dataset.key && g.dataset.key === openCommentKey(true) && !all.some((n) => n.client_key === g.dataset.key)) continue;
     g.remove();
   }
@@ -809,7 +811,7 @@ let pillEl: HTMLElement | undefined;
 let lastPillSig = "";
 let headerComment: ReturnType<typeof commentButton> | undefined;
 
-export function mountToolPill(): HTMLElement {
+function mountToolPill(): HTMLElement {
   if (pillEl) return pillEl;
   pillEl = h("div", { class: "tool-pill", role: "toolbar", "aria-label": "Page tools" });
   lastPillSig = "";
@@ -944,11 +946,10 @@ export function mountDock(): HTMLElement {
     el.classList.toggle("hidden", !dockVisible);
     if (!dockVisible || !s.page) return;
     const owner = botById(s.page.owner) ?? botById(s.botId);
-    const roomNote = phoneDock && roomsEnabled("reading") && s.duo.mode === "none" && s.page.kind === "page";
+    const roomNote = phoneDock && s.duo.mode === "none" && s.page.kind === "page";
     el.classList.toggle("room-note-dock", roomNote);
     const content = phoneDock && owner
-      ? roomsEnabled("team") ? roomsDockContent(owner, s.today, unreadReplyText(s, owner.id), s.page.path)
-        : dockLine(owner, unreadReplyText(s, owner.id))
+      ? dockContent(owner, s.today, unreadReplyText(s, owner.id), s.page.path)
       : { text: `Ask ${owner?.name ?? "agent"}…`, dot: "" as const };
     const nextOwnerKey = owner
       ? `${roomNote ? 2 : phoneDock ? 1 : 0}:${owner.id}:${owner.name}:${owner.color}:${owner.state}:${owner.unread}:${owner.needs_review}:${owner.last_error ?? ""}:${owner.paused}:${s.layout?.agents.join(",") ?? ""}:${content.dot}:${content.text}`

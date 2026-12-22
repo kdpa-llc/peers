@@ -11,7 +11,7 @@ import {
 import { h, replace } from "./dom.ts";
 import { icon } from "./icons.ts";
 
-export type OpenUiRenderHooks = {
+type OpenUiRenderHooks = {
   /** Open a vault page (and optional heading) inside Peers. */
   openPage(path: string, heading?: string): void;
   /** Resolve a relative vault path against the current document/conversation folder. */

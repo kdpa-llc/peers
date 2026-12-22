@@ -12,12 +12,11 @@ import { trimThinkingTail, type WorkPhase } from "../lib/chat.ts";
 import { h } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { createBlockRenderer, type BlockRenderer, type RenderHooks } from "../lib/md-dom.ts";
-import { roomsEnabled } from "../lib/rooms.ts";
 import { stepIconName } from "../lib/runs.ts";
 import type { BotStatus, LiveStep } from "../types.ts";
 import { crew } from "./crew.ts";
 
-export type WorkDisclosureState = {
+type WorkDisclosureState = {
   open: boolean;
   allSteps: boolean;
   allThinking: boolean;
@@ -63,7 +62,7 @@ export function formatLiveElapsed(startedAt: string): string {
   return `${mins}m ${String(rem).padStart(2, "0")}s`;
 }
 
-export type WorkTurnModel = {
+type WorkTurnModel = {
   threadId: string;
   bot: BotStatus;
   phase: Exclude<WorkPhase, "none">;
@@ -74,7 +73,7 @@ export type WorkTurnModel = {
   text: string;
   showAvatar: boolean;
   renderHooks: RenderHooks;
-  /** Optional scoped Stop handler for this specific live conversation (Rooms Team). */
+  /** Optional scoped Stop handler for this specific live conversation. */
   stopping?: boolean;
   onStop?: () => void;
 };
@@ -135,7 +134,6 @@ export function createWorkTurn(
   const metaEl = h("span", { class: "work-meta", dataset: { liveStartedAt: lastStartedAt } });
   const caretEl = h("span", { class: "run-line-caret", "aria-hidden": "true" }, icon("chevronDown", 12));
 
-  const rooms = roomsEnabled("team");
   const statusEl = h("span", { class: "rooms-work-phase" }, "Working");
   const lineBtn = h("button", {
     type: "button",
@@ -144,9 +142,7 @@ export function createWorkTurn(
     "aria-expanded": "false",
     "aria-controls": detailId,
     "aria-disabled": "true",
-  }, ...(rooms
-    ? [h("span", { class: "rooms-work-status" }, dotEl, statusEl, metaEl, caretEl), labelEl]
-    : [dotEl, labelEl, metaEl, caretEl])) as HTMLButtonElement;
+  }, ...([h("span", { class: "rooms-work-status" }, dotEl, statusEl, metaEl, caretEl), labelEl])) as HTMLButtonElement;
 
   const stopDotEl = h("span", { class: "rooms-stop-dot", "aria-hidden": "true" });
   const stopTextEl = h("span", null, "Stop");
@@ -163,7 +159,7 @@ export function createWorkTurn(
   const stopHintEl = h("div", { class: "rooms-turn-hint hidden" }, "Stop won’t undo saved edits.");
   const workHead = h("div", { class: "rooms-work-head" }, lineBtn, stopBtn);
 
-  const workBlock = h("div", { class: "run-block work-block" }, rooms ? workHead : lineBtn, rooms ? stopHintEl : null);
+  const workBlock = h("div", { class: "run-block work-block" }, workHead, stopHintEl);
   const botText = h("div", { class: "bot-text" }, workBlock);
 
   const root = h("div", {
@@ -502,18 +498,16 @@ export function createWorkTurn(
       }
     }
 
-    if (rooms) {
-      const state = model.stopping ? "Stopping…" : model.phase === "sending" ? "Sending…"
-        : model.phase === "settling" ? "Finishing…" : "Working";
-      if (statusEl.textContent !== state) statusEl.textContent = state;
-      labelEl.classList.toggle("hidden", !model.label || model.label === state);
-    }
+    const state = model.stopping ? "Stopping…" : model.phase === "sending" ? "Sending…"
+      : model.phase === "settling" ? "Finishing…" : "Working";
+    if (statusEl.textContent !== state) statusEl.textContent = state;
+    labelEl.classList.toggle("hidden", !model.label || model.label === state);
 
     // Elapsed clock
     tick();
 
-    // Scoped inline Stop button (Rooms Team): visible during live work on this thread.
-    const showStop = Boolean(roomsEnabled("team") && model.onStop && model.phase === "working");
+    // Scoped inline Stop button: visible during live work on this thread.
+    const showStop = Boolean(model.onStop && model.phase === "working");
     stopBtn.classList.toggle("hidden", !showStop);
     stopHintEl.classList.toggle("hidden", !showStop);
     if (showStop) {

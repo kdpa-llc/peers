@@ -14,15 +14,14 @@ All notable changes to this project are documented here. The format follows
   suggestions, revocation and checked Undo. Normal Peers servers cannot
   enable the connector. See [operator guidance](docs/ASSISTANTS.md).
 
-- **Try Rooms in one tab** from Settings. Review a question and its sources, check delivery
-  separately from later file changes, save a note directly, or add several tasks to one page.
-  The trial includes Home, Team, Tasks, Files, search, reading, pairing and usage. It works
-  with the existing vault layout. The original interface remains the package default.
-  Operators can open Rooms for fresh visits on one installation with `PEERS_ROOMS_DEFAULT=1`.
-  The original client is available from Settings or `?rooms=off`.
-  [Trial and recovery guide](docs/design/redesign/rooms/IMPLEMENTATION.md).
+- **Answer with the evidence beside the question.** Home puts one question first with the
+  passage it rests on and the exact replies to pick. Delivery of the answer and a later change
+  of the file are shown as two different things.
 
-- **Plan the next seven days.** The Rooms agenda shows work dates and deadlines
+- **Save a note or several tasks directly.** **New** previews what it will write and where. A lost
+  connection cannot write the same thing twice, and an append can be undone.
+
+- **Plan the next seven days.** The agenda shows work dates and deadlines
   together. Change either date on an Org heading and keep the other timestamp intact.
   Review earlier dates or undated NEXT actions separately.
 
@@ -322,21 +321,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **A calmer Rooms design, with more on each screen** (shell v61). Home puts every decision in
-  one place and uses the same section style throughout. Overdue tasks say how late they are.
-  The desktop sidebar fits about twice as many agents, and phone task rows are shorter.
-  Dates in Org notes read as plain dates. Spaces built with the kit match the app's colours
-  by day and night.
+- **Rooms is the design of Peers** (shell v62, ADR 0059). Home, Team, Tasks, Files, search,
+  reading, pairing and usage are redrawn around one question at a time, and the earlier
+  interface is gone. There is one palette for the app and for the spaces agents build. Overdue
+  tasks say how late they are, the desktop sidebar fits about twice as many agents, and Org
+  dates read as plain dates. The app loads as one script and one stylesheet, so a first visit on
+  a phone is about four times faster than before. Notes, agents, settings and paired devices
+  stay as they are. A tab that is still open needs one reload.
 
 - **Pairing on restart.** After the first device pairs, restarting the
   vault prints the local address without creating another owner link.
   Use Settings or `peers pair` to add a device.
 
-- In both designs, only an owner can directly change shared agent settings, defaults,
+- Only an owner can directly change shared agent settings, defaults,
   triggers and memory. Members can still choose a model for their own conversation.
   Changing the model waits until the current turn finishes (ADR 0042).
-- The full opt-in client ships as a smaller browser download with compressed crew art
-  (ADR 0043). The source modules remain available.
 
 - **Chat opens over the canvas on tablets.** At 820–1180 px the companion opens as a
   right-side drawer. On wider screens it opens in a column. Escape dismisses Team first,
@@ -396,12 +395,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Safari no longer loses a click on a button whose label is refreshed while the mouse is down,
+  and closing a menu gives the focus back to the button that opened it.
 - A chat refresh that arrives late can no longer hide a newer reply.
-  Working conversations share a single refresh timer. The original Home
-  screen also refreshes answered questions after a send finishes.
+  Working conversations share a single refresh timer. Home refreshes answered questions after a send finishes.
 - Choosing an effort and opting in to future conversations while the provider
   is saving keeps the selected effort. The picker shows when a save is pending.
-- Rooms checks the page version before changing tasks, including batches. Completing
+- The app checks the page version before changing tasks, including batches. Completing
   a task from a stale list could previously affect another task with the same name.
   Deleting a deeply nested Org heading now stops at its next sibling. An unfinished
   properties drawer no longer absorbs a later task.

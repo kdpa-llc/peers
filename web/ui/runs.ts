@@ -11,7 +11,7 @@ import {
 } from "../lib/runs.ts";
 import {
   agentTokens, combineUsage, completedRunsLabel, tokensSentence, USAGE_FOOTNOTE, usageScopeLine, vaultDayLabel,
-} from "../lib/rooms-account.ts";
+} from "../lib/account.ts";
 import { ago } from "../lib/time.ts";
 import { preserveInActiveThread, requestThreadDetach } from "../lib/thread-scroll.ts";
 import { botById, fail, go, openThread, showChat, store } from "../state.ts";
@@ -28,19 +28,13 @@ const loadingRuns = new Set<string>();
 let pendingFocusRunId: string | null = null;
 
 /** Mark a run to scroll into view once its conversation renders (used by "Latest runs" rows). */
-export function focusRunInChat(runId: string): void {
+function focusRunInChat(runId: string): void {
   pendingFocusRunId = runId;
 }
 
 /** Expand a run trail proactively (used when carrying open live-work disclosure into completion). */
 export function openRunTrail(runId: string): void {
   expandedRuns.add(runId);
-}
-
-/** Clear cached details when a run finishes or state resyncs. */
-export function invalidateRunCache(runId?: string): void {
-  if (runId) detailCache.delete(runId);
-  else detailCache.clear();
 }
 
 // ------------------------------------------------------------------ 1. Chat reply run line & steps
@@ -424,7 +418,7 @@ export function renderVaultUsageCard(isDisposed: () => boolean, opts: { title?: 
   return card;
 }
 
-// ------------------------------------------------------------------ 4. Rooms "Usage today" (SPEC §7 "Use")
+// ------------------------------------------------------------------ 4. Usage today (SPEC §7 "Use")
 
 type TodayRow = { bot_id: string; name: string; today: UsageBucket | null };
 
@@ -537,7 +531,7 @@ export function renderUsageToday(
   paintLive(store.get().bots);
   const activeSig = (bots: BotStatus[]): string => bots.map((b) => `${b.id}:${b.last_active ?? ""}:${b.state}`).join("|");
   let lastSig = activeSig(store.get().bots);
-  const host = h("div", { class: "rooms-usage", dataset: { roomsUsage: "today" } }, body, live);
+  const host = h("div", { class: "rooms-usage", dataset: { usageToday: "today" } }, body, live);
   const unsub = store.on(["bots"], (cur) => {
     if (isDisposed()) {
       unsub();

@@ -2,19 +2,19 @@
  * Shared keyboard and visible-room geometry for the dock and sheets
  * (LAYOUT.md C14.4, C15.2, C15.3).
  */
-export type KeyboardViewport = {
+type KeyboardViewport = {
   room: number;
   kb: number;
   kbOpen: boolean;
 };
 
-export type VisualViewportLike = {
+type VisualViewportLike = {
   height: number;
   offsetTop: number;
   scale?: number;
 };
 
-export const KEYBOARD_OPEN_THRESHOLD = 40;
+const KEYBOARD_OPEN_THRESHOLD = 40;
 
 export function measureKeyboardViewport(
   innerH: number,

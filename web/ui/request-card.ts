@@ -3,8 +3,7 @@ import { h, replace, replaceAround } from "../lib/dom.ts";
 import { readSafeAreaInsets } from "../lib/duo-browser.ts";
 import { CHOICE_REST_MS } from "../lib/redraw-hold.ts";
 import { requestCardPosition, type RequestCardArea, type SidebarRequest } from "../lib/request-card.ts";
-import { roomsEnabled } from "../lib/rooms.ts";
-import { evidence, outcomeNotice } from "./rooms-decision.ts";
+import { evidence, outcomeNotice } from "./decision.ts";
 import { botById, sidebarForm, store } from "../state.ts";
 import type { BotStatus, TodayAsk } from "../types.ts";
 import { duoOverlayBounds, openAgentPlace } from "./common.ts";
@@ -368,9 +367,9 @@ function openRequestCard(ask: SidebarRequest, bot: BotStatus, key: string, ancho
   },
     h("div", { class: "request-card-name", id: `${CARD_ID}-name` }, `${bot.name} asks`),
     h("p", { class: "request-card-question", id: `${CARD_ID}-question` }, ask.question),
-    roomsEnabled("decisions") && (ask.why || ask.caution)
+    ask.why || ask.caution
       ? h("p", { class: "room-explanation" }, [ask.why, ask.caution].filter(Boolean).join(" ")) : null,
-    roomsEnabled("decisions") && ask.source_count ? evidence({
+    ask.source_count ? evidence({
       key: ask.message_id, sourceCount: ask.source_count,
       answers: { botId: bot.id, threadId: ask.thread_id, messageId: ask.message_id, choices: ask.answers },
     }, "sidebar") : null,
@@ -392,13 +391,13 @@ function openRequestCard(ask: SidebarRequest, bot: BotStatus, key: string, ancho
       answered = true;
       displayedAnswered = true;
       if (actions.contains(document.activeElement)) card.focus({ preventScroll: true });
-      replace(actions, roomsEnabled("decisions") ? outcomeNotice(ask.thread_id, ask.message_id) : h("div", { role: "status" }, "Already answered"));
+      replace(actions, outcomeNotice(ask.thread_id, ask.message_id));
       return;
     }
     replace(actions, ...askAnswerButtons(
       { botId: bot.id, threadId: ask.thread_id, messageId: ask.message_id, choices: ask.answers },
       actions,
-      (i) => !roomsEnabled("decisions") && i === 0 ? "btn primary" : "btn",
+      (i) => "btn",
       undefined,
       undefined,
       {

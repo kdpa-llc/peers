@@ -1,5 +1,5 @@
 /**
- * Agent colours (LOOK L1.2, task C2): 12 names, stored colours preserved,
+ * Agent colours (LOOK L1.2): 12 names, stored colours preserved,
  * schema enum, CSS tokens and client COLOR_VAR stay in sync.
  */
 import { test } from "node:test";

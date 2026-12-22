@@ -4,7 +4,7 @@ const DRAW_TOOLS = ["pen", "arrow", "eraser"] as const;
 const SPACE_TOOLS = ["point"] as const;
 const NOTE_TOOLS = [...SPACE_TOOLS, ...DRAW_TOOLS] as const;
 type DrawTool = typeof DRAW_TOOLS[number];
-export type CommentTool = DrawTool | typeof SPACE_TOOLS[number];
+type CommentTool = DrawTool | typeof SPACE_TOOLS[number];
 export type Tool = "read" | CommentTool;
 
 export function commentToolsFor(kind: PageData["kind"], isSpace: boolean, spaceTools = false): readonly CommentTool[] {

@@ -1,5 +1,5 @@
 /** Settings: theme, your name, the bots' default model and their T3, people and paired devices, layout. */
-import { h, replace } from "../lib/dom.ts";
+import { h, replace, setText } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { api } from "../lib/api.ts";
 import { DUO_MODES, duoStatusSummary, type DuoPreference } from "../lib/duo.ts";
@@ -8,15 +8,14 @@ import { fail, loadState, loadToday, loadTree, openInT3, saveBriefSettings, setD
 import type { BriefSettings, BriefStart, Layout, ModelChoice, PushPrefs, PushStatus, UserInfo } from "../types.ts";
 import { confirmDialog, formatEffort, skeletonLines, withButtonLoading } from "./common.ts";
 import { canUseConnections } from "../lib/connections.ts";
-import { roomsEnabled } from "../lib/rooms.ts";
-import { settingsSections, themeLabel, type SectionId } from "../lib/rooms-account.ts";
+import { settingsSections, themeLabel, type SectionId } from "../lib/account.ts";
 import { connectionsSection } from "./connections.ts";
-import { roomsSettingsView, roomsTrialCard, takeRequestedSettingsSection } from "./rooms-account.ts";
+import { settingsView, takeRequestedSettingsSection } from "./account.ts";
 import { renderUsageToday, renderVaultUsageCard } from "./runs.ts";
 import { openAgentChat } from "./today.ts";
 
-/** The Rooms section left open, kept while Settings rebuilds after a role change. */
-let roomsOpenSection: SectionId | null = null;
+/** The section left open, kept while Settings rebuilds after a role change. */
+let openSection: SectionId | null = null;
 
 type DeviceRow = {
   device_id: string;
@@ -111,17 +110,16 @@ function buildSettingsContent(s: State): {
   let disposed = false;
   const cleanups: (() => void)[] = [];
   const isOwner = !s.user || s.user.role === "owner";
-  const rooms = roomsEnabled("account");
 
   // Appearance
   const themeItems: { value: Theme; el: HTMLButtonElement }[] = (["system", "day", "night"] as Theme[]).map((t) => ({
     value: t,
-    el: h("button", { type: "button", dataset: { tap: "extended", ...(rooms ? { sample: t } : {}) } },
-      rooms ? h("span", { class: "room-theme-sample", "aria-hidden": "true" },
+    el: h("button", { type: "button", dataset: { tap: "extended", sample: t } },
+      h("span", { class: "room-theme-sample", "aria-hidden": "true" },
         icon(t === "system" ? "contrast" : t === "night" ? "moon" : "sun", 23),
-        h("span", { class: "room-theme-type" }, "Aa")) : null,
+        h("span", { class: "room-theme-type" }, "Aa")),
       t === "system" ? "System" : t === "day" ? "Day" : "Night",
-      rooms ? h("span", { class: "room-theme-tick", "aria-hidden": "true" }, icon("check", 15)) : null) as HTMLButtonElement,
+      h("span", { class: "room-theme-tick", "aria-hidden": "true" }, icon("check", 15))) as HTMLButtonElement,
   }));
   wireGroup(themeItems, s.theme, (t) => setTheme(t), { role: "tab", activeClass: "on" });
   const theme = h("div", { class: "seg", role: "tablist", "aria-label": "Theme" }, themeItems.map((i) => i.el));
@@ -133,7 +131,7 @@ function buildSettingsContent(s: State): {
       el: h("button", { class: "chip", title: m.description, dataset: { tap: "extended", duoPref: m.id } }, m.label) as HTMLButtonElement,
     })),
   ];
-  if (rooms) for (const { value, el } of duoItems) {
+  for (const { value, el } of duoItems) {
     el.prepend(h("span", { class: "room-posture", "aria-hidden": "true" },
       value === "auto" ? icon("refresh", 19) : h("span", null)));
   }
@@ -148,11 +146,11 @@ function buildSettingsContent(s: State): {
       item.el.setAttribute("aria-checked", selected ? "true" : "false");
       item.el.tabIndex = selected || (idx === 0 && !duoItems.some((x) => x.value === cur.duoPreference)) ? 0 : -1;
     });
-    duoStatus.textContent = duoStatusSummary(cur.duo, cur.duoPreference);
+    setText(duoStatus, duoStatusSummary(cur.duo, cur.duoPreference));
   }));
   const duoField = h("div", { class: "field duo-pref-field" },
     h("span", { class: "label" }, "iPhone Duo view"),
-    rooms ? h("p", { class: "muted" }, "Auto follows this screen. Choose a layout to override it on this device.") : null,
+    h("p", { class: "muted" }, "Auto follows this screen. Choose a layout to override it on this device."),
     h("div", { class: "chips duo-mode-chips", role: "radiogroup", "aria-label": "iPhone Duo view" }, duoItems.map((i) => i.el)),
     duoStatus);
 
@@ -162,7 +160,7 @@ function buildSettingsContent(s: State): {
     const show = Boolean(user && users.length > 1);
     roleTag.classList.toggle("hidden", !show);
     roleTag.classList.toggle("next", user?.role === "owner");
-    roleTag.textContent = user?.role === "owner" ? "Owner" : "Member";
+    setText(roleTag, user?.role === "owner" ? "Owner" : "Member");
   };
   syncRoleTag(s.user, s.users);
 
@@ -521,7 +519,7 @@ function buildSettingsContent(s: State): {
 
   const appearanceCard = h("section", { class: "card", id: "settings-appearance" },
     h("h2", { class: "sec" }, "Appearance"),
-    h("p", { class: "muted" }, rooms ? "Follow this device’s theme or choose one for Peers." : "Follow your computer or choose day or night."),
+    h("p", { class: "muted" }, "Follow this device’s theme or choose one for Peers."),
     h("div", { class: "field" }, theme),
     duoField);
 
@@ -533,13 +531,13 @@ function buildSettingsContent(s: State): {
   const notifHint = h("span", null, "This device");
   const notifications = notificationsView(() => disposed, (paused) => {
     notifStatusTag.classList.toggle("hidden", !paused);
-  }, (label) => { notifHint.textContent = label; });
+  }, (label) => { setText(notifHint, label); });
   const notificationsCard = h("section", { class: "card", id: "settings-notifications" },
     h("h2", { class: "sec" }, "Notifications", notifStatusTag),
     notifications);
   const briefCard = s.user?.role === "owner" ? morningBriefCard(cleanups) : null;
 
-  const selfPair = rooms && s.user && !s.user.disabled_at
+  const selfPair = s.user && !s.user.disabled_at
     ? h("button", {
         type: "button",
         class: "btn small rooms-pair-another",
@@ -550,8 +548,7 @@ function buildSettingsContent(s: State): {
         }),
       }, icon("plus", 14), "Pair another device")
     : null;
-  const peopleCard = rooms
-    ? h("section", { class: "card", id: "settings-people" },
+  const peopleCard = h("section", { class: "card", id: "settings-people" },
         h("h2", { class: "sec" }, "People and devices"),
         h("p", { class: "muted rooms-access-scope" }, isOwner
           ? "Owners add people, change roles and remove anyone’s devices. Keep at least one active owner."
@@ -571,165 +568,64 @@ function buildSettingsContent(s: State): {
           h("summary", null, "HTTPS setup commands"),
           h("p", null,
             "Pair a phone over HTTPS with ", h("code", null, "tailscale serve --bg 4777"),
-            " and ", h("code", null, "peers up --origin"), ".")))
-    : h("section", { class: "card", id: "settings-people" },
-    h("h2", { class: "sec" }, "People & Devices"),
-    h("p", { class: "muted" }, "Pair a phone or tablet to use Peers on the go."),
-    h("details", { class: "settings-help" },
-      h("summary", null, "HTTPS setup commands"),
-      h("p", null,
-        "Pair a phone over HTTPS with ", h("code", null, "tailscale serve --bg 4777"),
-        " and ", h("code", null, "peers up --origin"), ".")),
-    h("div", { class: "settings-sub" },
-      h("h3", { class: "sub-sec" }, "People"),
-      people,
-      addPersonForm),
-    codeSlot,
-    h("div", { class: "settings-sub" },
-      h("h3", { class: "sub-sec" }, "Devices"),
-      devices));
+            " and ", h("code", null, "peers up --origin"), ".")));
 
-  const useCard = renderVaultUsageCard(() => disposed, rooms ? { title: "This month by agent" } : undefined);
-  const trialCard = roomsTrialCard();
+  const useCard = renderVaultUsageCard(() => disposed, { title: "This month by agent" });
 
-  if (rooms) {
-    const showConnections = canUseConnections(s);
-    const requested = takeRequestedSettingsSection();
-    if (requested) roomsOpenSection = requested;
-    if (!showConnections && roomsOpenSection === "connections") roomsOpenSection = null;
-    const usageHint = h("span", null, "Time and reported tokens");
-    const usagePane = h("section", { class: "card rooms-usage-pane", id: "settings-usage" },
-      h("h2", { class: "sec" }, "Usage"),
-      renderUsageToday(() => disposed, { owner: isOwner, onSummary: (text) => { usageHint.textContent = text; } }),
-      useCard);
-    const themeHint = h("span", null, themeLabel(s.theme));
-    cleanups.push(store.on(["theme"], (cur) => { themeHint.textContent = themeLabel(cur.theme); }));
-    const youHint = h("span", null, s.user?.name ?? s.vault?.owner ?? "Your name for agents");
-    const connectionsHint = h("span", null, "Outside assistants");
-    const connectionsPane = showConnections
-      ? connectionsSection({
-          onHint: (text) => { connectionsHint.textContent = text; },
-          onProposalsChange: () => { void loadToday(true).catch(fail); },
-        })
-      : null;
-    if (connectionsPane) cleanups.push(connectionsPane.dispose);
-    const view = roomsSettingsView({
-      sections: settingsSections({ owner: isOwner, brief: Boolean(briefCard), trial: true, connections: showConnections }),
-      panes: {
-        appearance: appearanceCard,
-        you: youCard,
-        notifications: notificationsCard,
-        usage: usagePane,
-        brief: briefCard,
-        // Members get no administration screens at all, not locked ones (SPEC §7).
-        agents: isOwner ? agentsCard : null,
-        connections: connectionsPane?.el ?? null,
-        people: peopleCard,
-        layout: isOwner ? layoutCard : null,
-        trial: trialCard,
-      },
-      hints: {
-        appearance: themeHint,
-        you: youHint,
-        notifications: notifHint,
-        usage: usageHint,
-        ...(showConnections ? { connections: connectionsHint } : {}),
-      },
-      initial: roomsOpenSection,
-      onOpen: (id) => {
-        roomsOpenSection = id;
-        if (id === "connections") connectionsPane?.onEnterSection();
-        else connectionsPane?.onLeaveSection();
-      },
-    });
-    return {
-      nodes: [view],
-      onUsersChange: (cur) => {
-        syncRoleTag(cur.user, cur.users);
-        if (document.activeElement !== owner && cur.user?.name) owner.value = cur.user.name;
-        if (cur.user?.name) youHint.textContent = cur.user.name;
-        const nextSig = usersSig(cur.user, cur.users);
-        if (nextSig !== lastSig) {
-          lastSig = nextSig;
-          void loadUsers();
-          void loadDevices();
-        }
-      },
-      dispose: () => {
-        disposed = true;
-        for (const fn of cleanups) fn();
-      },
-    };
-  }
-
-  const navItems: [string, string][] = [
-    ["settings-appearance", "Appearance"],
-    ["settings-you", "You"],
-    ["settings-notifications", "Notifications"],
-    ...(briefCard ? [["settings-morning-brief", "Morning brief"] as [string, string]] : []),
-    ["settings-agents", "Agents"],
-    ["settings-use", "Use"],
-    ["settings-people", "People & Devices"],
-    ["settings-layout", "Layout"],
-  ];
-  const navButtons: HTMLButtonElement[] = [];
-  const setActiveNav = (activeId: string): void => {
-    for (const btn of navButtons) {
-      if (btn.dataset.target === activeId) btn.setAttribute("aria-current", "true");
-      else btn.removeAttribute("aria-current");
-    }
-  };
-  const settingsNav = h("nav", { class: "settings-nav", "aria-label": "Settings sections" },
-    navItems.map(([targetId, label], idx) => {
-      const btn = h("button", {
-        type: "button",
-        class: "chip",
-        dataset: { target: targetId },
-        ...(idx === 0 ? { "aria-current": "true" } : {}),
-        onclick: () => {
-          setActiveNav(targetId);
-          const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-          document.getElementById(targetId)?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
-        },
-      }, label) as HTMLButtonElement;
-      navButtons.push(btn);
-      return btn;
-    }));
-
-  if (typeof IntersectionObserver !== "undefined") {
-    const visibleIds = new Set<string>();
-    const io = new IntersectionObserver((entries) => {
-      if (disposed) return;
-      for (const e of entries) {
-        if (e.isIntersecting) visibleIds.add(e.target.id);
-        else visibleIds.delete(e.target.id);
-      }
-      const first = navItems.find(([id]) => visibleIds.has(id));
-      if (first) setActiveNav(first[0]);
-    }, { rootMargin: "-10% 0px -65% 0px", threshold: 0 });
-    queueMicrotask(() => {
-      if (disposed) return;
-      for (const [id] of navItems) {
-        const el = document.getElementById(id);
-        if (el) io.observe(el);
-      }
-    });
-    cleanups.push(() => io.disconnect());
-  }
-
+  const showConnections = canUseConnections(s);
+  const requested = takeRequestedSettingsSection();
+  if (requested) openSection = requested;
+  if (!showConnections && openSection === "connections") openSection = null;
+  const usageHint = h("span", null, "Time and reported tokens");
+  const usagePane = h("section", { class: "card rooms-usage-pane", id: "settings-usage" },
+    h("h2", { class: "sec" }, "Usage"),
+    renderUsageToday(() => disposed, { owner: isOwner, onSummary: (text) => { setText(usageHint, text); } }),
+    useCard);
+  const themeHint = h("span", null, themeLabel(s.theme));
+  cleanups.push(store.on(["theme"], (cur) => { setText(themeHint, themeLabel(cur.theme)); }));
+  const youHint = h("span", null, s.user?.name ?? s.vault?.owner ?? "Your name for agents");
+  const connectionsHint = h("span", null, "Outside assistants");
+  const connectionsPane = showConnections
+    ? connectionsSection({
+        onHint: (text) => { setText(connectionsHint, text); },
+        onProposalsChange: () => { void loadToday(true).catch(fail); },
+      })
+    : null;
+  if (connectionsPane) cleanups.push(connectionsPane.dispose);
+  const view = settingsView({
+    sections: settingsSections({ owner: isOwner, brief: Boolean(briefCard), connections: showConnections }),
+    panes: {
+      appearance: appearanceCard,
+      you: youCard,
+      notifications: notificationsCard,
+      usage: usagePane,
+      brief: briefCard,
+      // Members get no administration screens at all, not locked ones (SPEC §7).
+      agents: isOwner ? agentsCard : null,
+      connections: connectionsPane?.el ?? null,
+      people: peopleCard,
+      layout: isOwner ? layoutCard : null,
+    },
+    hints: {
+      appearance: themeHint,
+      you: youHint,
+      notifications: notifHint,
+      usage: usageHint,
+      ...(showConnections ? { connections: connectionsHint } : {}),
+    },
+    initial: openSection,
+    onOpen: (id) => {
+      openSection = id;
+      if (id === "connections") connectionsPane?.onEnterSection();
+      else connectionsPane?.onLeaveSection();
+    },
+  });
   return {
-    nodes: [
-      h("h1", null, "Settings"),
-      settingsNav,
-      h("div", { class: "settings-grid" },
-        h("div", { class: "settings-col" }, appearanceCard, youCard, notificationsCard, briefCard, agentsCard),
-        h("div", { class: "settings-col" }, useCard, peopleCard, layoutCard, trialCard)),
-    ],
+    nodes: [view],
     onUsersChange: (cur) => {
       syncRoleTag(cur.user, cur.users);
-      if (document.activeElement !== owner && cur.user?.name) {
-        owner.value = cur.user.name;
-      }
+      if (document.activeElement !== owner && cur.user?.name) owner.value = cur.user.name;
+      if (cur.user?.name) setText(youHint, cur.user.name);
       const nextSig = usersSig(cur.user, cur.users);
       if (nextSig !== lastSig) {
         lastSig = nextSig;
@@ -742,6 +638,7 @@ function buildSettingsContent(s: State): {
       for (const fn of cleanups) fn();
     },
   };
+
 }
 
 function morningBriefCard(cleanups: (() => void)[]): HTMLElement {
@@ -861,7 +758,7 @@ export function renderSettings(): Node {
 
   const unsub = store.on(["route", "user", "users", "vault", "needsPairing"], (cur) => {
     if (!root.isConnected || cur.route.view !== "settings") {
-      if (roomsOpenSection === "connections") roomsOpenSection = null;
+      if (openSection === "connections") openSection = null;
       dispose?.();
       dispose = null;
       unsub();
@@ -870,7 +767,7 @@ export function renderSettings(): Node {
     if (cur.needsPairing) {
       dispose?.();
       dispose = null;
-      if (roomsOpenSection === "connections") roomsOpenSection = null;
+      if (openSection === "connections") openSection = null;
       return;
     }
     const nextRole = cur.user?.role ?? null;
@@ -888,7 +785,7 @@ export function renderSettings(): Node {
         || nextUserId !== renderedUserId
         || nextVaultId !== renderedVaultId
       ) {
-        if (roomsOpenSection === "connections") roomsOpenSection = null;
+        if (openSection === "connections") openSection = null;
       }
       populate();
       return;

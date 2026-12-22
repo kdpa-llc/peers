@@ -61,9 +61,9 @@ function hasPin(note: Note, page: PageData, cards: ReadonlySet<string>, spacePin
   return !finalComment(note) || !stale || (!!page.change && !!note.updated_at && note.updated_at >= page.change.at);
 }
 
-export type CommentPin = { key: string; notes: Note[]; state: Status; count: number; mark: string; label: string };
+type CommentPin = { key: string; notes: Note[]; state: Status; count: number; mark: string; label: string };
 
-export function describeCommentPin(key: string, notes: Note[]): CommentPin {
+function describeCommentPin(key: string, notes: Note[]): CommentPin {
   const counts = new Map<Status, number>();
   for (const note of notes) counts.set(note.status, (counts.get(note.status) ?? 0) + 1);
   const ordered = PRIORITY.filter((state) => counts.has(state));

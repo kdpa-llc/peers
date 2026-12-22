@@ -15,7 +15,7 @@ export type DecisionItem = {
   answers?: { messageId?: string }; conversation?: { threadId: string; at?: string }; open?: () => void;
 };
 
-export function canReviewWait(owner: boolean, available: boolean, item: DecisionItem): boolean {
+function canReviewWait(owner: boolean, available: boolean, item: DecisionItem): boolean {
   return owner && available && !!item.conversation?.threadId && item.needsKind === "waiting";
 }
 

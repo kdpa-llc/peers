@@ -9,9 +9,6 @@ import { appData, AppSessions, KIT_ROOT } from "../src/vault/apps.ts";
 const KIT_CSS_PATH = join(KIT_ROOT, "kit.css");
 const KIT_JS_PATH = join(KIT_ROOT, "kit.js");
 const TOKENS_CSS_PATH = join(import.meta.dirname, "..", "web", "styles", "tokens.css");
-const ROOMS_CSS_PATH = join(import.meta.dirname, "..", "web", "styles", "rooms.css");
-const ROOMS_DAY = 'html:where([data-look="rooms"])[data-theme="day"]';
-const ROOMS_NIGHT = 'html:where([data-look="rooms"])[data-theme="night"]';
 
 /** Every class the space kit promises. */
 const P4_CLASSES = [
@@ -61,7 +58,7 @@ test("kit.css uses tokens only, with no hex colours, px font sizes, crew hues, o
 
   const dayBlock = extractBlock(css, ':root, html[data-theme="day"]');
   const nightBlock = extractBlock(css, 'html[data-theme="night"]');
-  const tokenBlocks = [dayBlock, nightBlock, extractBlock(css, ROOMS_DAY), extractBlock(css, ROOMS_NIGHT)].sort((x, y) => y.start - x.start);
+  const tokenBlocks = [dayBlock, nightBlock].sort((x, y) => y.start - x.start);
   const outside = tokenBlocks.reduce((rest, b) => rest.slice(0, b.start) + rest.slice(b.end), css);
 
   const hexOffenders: string[] = [];
@@ -90,40 +87,18 @@ test("kit.css token values match web/styles/tokens.css in day and night", () => 
   const appDay = parseTokens(extractBlock(tokensCss, ":root {").body);
   const appNight = parseTokens(extractBlock(tokensCss, ':root[data-theme="night"] {').body);
 
-  for (const [name, value] of kitDay) {
-    assert.equal(value, appDay.get(name), `day token ${name} differs from tokens.css`);
-  }
-  for (const [name, value] of kitNight) {
-    assert.equal(value, appNight.get(name), `night token ${name} differs from tokens.css`);
-  }
-});
-
-test("a Space inside Rooms takes the Rooms colours, and only sets tokens the kit already has", () => {
-  const strip = (path: string) => readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const kit = strip(KIT_CSS_PATH);
-  const rooms = strip(ROOMS_CSS_PATH);
-  const pairs: [string, string][] = [
-    ["--bg", "canvas"], ["--panel", "paper"], ["--surface", "paper"], ["--surface-2", "soft"], ["--active", "tint"],
-    ["--text", "ink"], ["--muted", "sub"], ["--line", "line"], ["--accent", "commit"], ["--accent-contrast", "on-commit"],
-    ["--accent-text", "link"], ["--field-line", "control"], ["--info", "replied"], ["--info-dot", "edge"], ["--code-bg", "soft"],
-  ];
-  const long = (hex: string) => hex.toLowerCase().replace(/^#(.)(.)(.)$/, "#$1$1$2$2$3$3");
-  for (const [base, look, app] of [
-    [':root, html[data-theme="day"]', ROOMS_DAY, ":root[data-rooms] {"],
-    ['html[data-theme="night"]', ROOMS_NIGHT, ':root[data-rooms][data-theme="night"] {'],
-  ] as const) {
-    const known = parseTokens(extractBlock(kit, base).body);
-    const own = parseTokens(extractBlock(kit, look).body);
-    const source = parseTokens(extractBlock(rooms, app).body);
-    for (const name of own.keys()) assert.ok(known.has(name), `${look} sets ${name}, which the kit does not define`);
-    for (const [token, room] of pairs) {
-      const value = own.get(token) ?? known.get(token)!;
-      assert.equal(long(value), long(source.get("--rooms-" + room)!), `${look} ${token} differs from --rooms-${room}`);
+  for (const [theme, kit, app] of [["day", kitDay, appDay], ["night", kitNight, new Map([...appDay, ...appNight])]] as const) {
+    for (const [name, value] of kit) {
+      const alias = /^var\((--[a-z0-9-]+)\)$/.exec(app.get(name) ?? "");
+      const own = alias ? app.get(alias[1]!) : app.get(name);
+      // The app's sizes follow the reader's text size. The kit sets its own size on html, so there a rem would shrink.
+      const want = /^[\d.]+rem$/.test(own ?? "") ? `${parseFloat(own!) * 16}px` : own;
+      assert.equal(value, want, `${theme} token ${name} differs from tokens.css`);
     }
   }
 });
 
-test("kit.js parses cleanly with node --check and avoids banned APIs (T7.5)", () => {
+test("kit.js parses cleanly with node --check and avoids banned APIs", () => {
   const check = spawnSync(process.execPath, ["--check", KIT_JS_PATH], { encoding: "utf8" });
   assert.equal(check.status, 0, `node --check web/kit/kit.js failed:\n${check.stderr}`);
 
@@ -139,7 +114,7 @@ test("kit.js parses cleanly with node --check and avoids banned APIs (T7.5)", ()
   assert.match(text, /window\.peersKit\s*=\s*\{\s*version\s*:\s*1\s*\}/);
 });
 
-test("appData serves _peers/kit.js as text/javascript from KIT_ROOT (T7.5)", () => {
+test("appData serves _peers/kit.js as text/javascript from KIT_ROOT", () => {
   const sessions = new AppSessions();
   const session = sessions.open(
     { root: "Projects/Demo/Space", entry: "index.html", name: "Demo", manifest: true, reads: ["Projects/Demo/**"], network: [], space: true },

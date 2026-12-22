@@ -1,63 +1,22 @@
 // Service worker: cache the app shell so the installed app opens instantly, and handle
 // Web Push notifications and icon badge updates (TECHNICAL.md §12, ADR 0020). Data and
 // script modules are never cached: /api, .ts, and .js stay network-only.
-const VERSION = "peers-shell-v61";
+const VERSION = "peers-shell-v62";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(VERSION).then(async (c) => {
-    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    const explicit = windows.some((w) => ["all", "1"].includes(new URL(w.url).searchParams.get("rooms")));
-    const entry = explicit ? "/?rooms=all" : "/";
-    // A plain launch may also use the built client. Fetch a clean app URL
-    // instead of caching the location of a window, which can contain a code.
-    const html = await fetch(entry, { cache: "no-cache" });
-    const compact = html.ok && (await html.clone().text()).includes('data-rooms-assets="built"');
-    if (html.ok) await c.put(entry, html);
-    if (compact) {
-      const css = await fetch("/web/rooms/style.css");
-      if (css.ok) {
-        const pictures = new Set((await css.clone().text()).match(/\/web\/rooms\/crew\/[a-z-]+\.webp\?v=[0-9a-f]{16}/g));
-        await c.put("/web/rooms/style.css", css);
-        await c.addAll([...pictures]);
-      }
-      return;
+    // Fetch a clean address. The one in a window can contain a pairing code.
+    const html = await fetch("/", { cache: "no-cache" });
+    if (!html.ok) return;
+    await c.put("/", html.clone());
+    const pictures = new Set();
+    for (const [, href] of (await html.text()).matchAll(/<link rel="stylesheet" href="([^"]+)">/g)) {
+      const css = await fetch(href, { cache: "no-cache" });
+      if (!css.ok) continue;
+      await c.put(href, css.clone());
+      for (const [url] of (await css.text()).matchAll(/\/web\/crew\/[a-z-]+\.(?:png|webp\?v=[0-9a-f]{16})/g)) pictures.add(url);
     }
-    return c.addAll([
-    "/web/styles/tokens.css",
-    "/web/styles/base.css",
-    "/web/styles/crew.css",
-    "/web/styles/sidebar.css",
-    "/web/styles/page.css",
-    "/web/styles/chat.css",
-    "/web/styles/home.css",
-    "/web/styles/overlays.css",
-    "/web/styles/responsive.css",
-    "/web/styles/features.css",
-    "/web/styles/runs.css",
-    "/web/styles/rail.css",
-    "/web/styles/duo.css",
-    "/web/styles/deleted.css",
-    "/web/styles/needs.css",
-    "/web/styles/openui.css",
-    "/web/crew/cube-needs.png",
-    "/web/crew/cube-working.png",
-    "/web/crew/cube-replied.png",
-    "/web/crew/cube-quiet.png",
-    "/web/crew/ball-needs.png",
-    "/web/crew/ball-working.png",
-    "/web/crew/ball-replied.png",
-    "/web/crew/ball-quiet.png",
-    "/web/crew/arch-needs.png",
-    "/web/crew/arch-working.png",
-    "/web/crew/arch-replied.png",
-    "/web/crew/arch-quiet.png",
-    "/web/crew/pebble-needs.png",
-    "/web/crew/pebble-working.png",
-    "/web/crew/pebble-replied.png",
-    "/web/crew/pebble-quiet.png",
-    "/web/crew/pencil.png",
-    "/web/crew/speech.png",
-    ]);
+    await c.addAll([...pictures]);
   }).catch(() => {}));
   self.skipWaiting();
 });
@@ -88,14 +47,13 @@ self.addEventListener("fetch", (event) => {
   ) {
     return;
   }
-  // Keep only allowlisted presentation keys. No session, search or pairing data.
+  // Only the path is a key: a query can hold a pairing code or a search.
   const isShell = url.pathname === "/" || url.pathname === "/index.html";
-  const trial = url.searchParams.get("rooms");
-  const entry = !isShell ? null : trial === null ? "/" : ["1", "all"].includes(trial) ? "/?rooms=all" : "/?rooms=off";
-  const art = url.pathname.startsWith("/web/rooms/crew/") && /^[0-9a-f]{16}$/.test(url.searchParams.get("v") || "");
-  const cacheKey = entry ?? (art ? url.pathname + "?v=" + url.searchParams.get("v") : url.pathname);
+  const art = url.pathname.startsWith("/web/crew/");
+  const version = url.searchParams.get("v") || "";
+  const cacheKey = isShell ? "/" : art && /^[0-9a-f]{16}$/.test(version) ? url.pathname + "?v=" + version : url.pathname;
   const cacheMode = event.request.mode === "navigate" ? "no-store" : "no-cache";
-  if (art || cacheKey.startsWith("/web/crew/")) {
+  if (art) {
     event.respondWith(
       caches.match(cacheKey).then((hit) => hit ?? fetch(event.request.url).then((res) => {
         if (res.ok) {
@@ -112,7 +70,7 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(event.request.url, { cache: cacheMode, credentials: "same-origin" })
       .then((res) => {
-        if (res.ok && (entry || cacheKey.startsWith("/web/") || cacheKey === "/manifest.webmanifest")) {
+        if (res.ok && (isShell || cacheKey.startsWith("/web/") || cacheKey === "/manifest.webmanifest")) {
           const copy = res.clone();
           caches.open(VERSION).then((c) => c.put(cacheKey, copy)).catch(() => {});
         }

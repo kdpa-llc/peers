@@ -1,9 +1,8 @@
 /** Ordinary-mode floating companion dock at the bottom centre of the canvas (LAYOUT.md C2.2). */
-import { dockLine, railRouteFocusSelector } from "../lib/agents.ts";
+import { railRouteFocusSelector } from "../lib/agents.ts";
 import { h, replace } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
-import { roomsEnabled } from "../lib/rooms.ts";
-import { roomsDockContent } from "../lib/rooms-team.ts";
+import { dockContent } from "../lib/team.ts";
 import {
   currentPlaceBot, isCompanionOpen, isOrdinaryMode, openCompanion, selectBot, store, type State,
 } from "../state.ts";
@@ -69,9 +68,7 @@ export function mountCompanionDock(): HTMLElement {
       replace(btn);
       return;
     }
-    const content = roomsEnabled("team")
-      ? roomsDockContent(bot, s.today, unreadReplyText(s, bot.id), s.page?.path)
-      : dockLine(bot, unreadReplyText(s, bot.id));
+    const content = dockContent(bot, s.today, unreadReplyText(s, bot.id), s.page?.path);
     btn.classList.toggle("has-status", content.dot !== "");
     const aria = content.text.toLowerCase().includes(bot.name.toLowerCase())
       ? `${content.text}. Open chat`

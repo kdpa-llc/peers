@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://kdpa-llc.github.io/peers/specs/capture.schema.json",
   "title": "Capture",
-  "description": "One deliberate Rooms write to one vault path. The preview accepts just the draft. The commit repeats it with the opaque checked revision and a fresh id per deliberate attempt.",
+  "description": "One deliberate write to one vault path. The preview accepts just the draft. The commit repeats it with the opaque checked revision and a fresh id per deliberate attempt.",
   "type": "object",
   "additionalProperties": false,
   "required": ["id", "version", "draft"],

@@ -1,5 +1,5 @@
 /**
- * Crew stylesheet checks (LOOK L2.3, task C4): all 16 shape/pose rules point to existing
+ * Crew stylesheet checks (LOOK L2.3): all 16 shape/pose rules point to existing
  * pictures, hard-light blending is used, and no literal hex colour appears in crew.css.
  */
 import { test } from "node:test";

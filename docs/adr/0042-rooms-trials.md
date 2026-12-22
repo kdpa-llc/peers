@@ -1,16 +1,17 @@
 # ADR 0042 — Reversible Rooms trials and evidence for user actions
 
 ## Status
-Accepted for opt-in use. Making Rooms the default for everyone is a separate decision.
+Accepted. [ADR 0059](0059-one-design.md) made Rooms the only design and removed the trial switches
+described in the first two paragraphs of the decision. The rest applies.
 
 ## Context
 A choice, a message reaching an agent, a completed run and an edit to a note are different events. They can arrive in any order. A device can lose its connection after dispatch. A synced Org file can change between preview and commit. Users need a reliable answer to two questions. Who received my answer? What happened to my file?
 
 ## Decision
 
-Keep the ordinary interface as the default. The [trial switches](../../web/lib/rooms.ts) are per tab, with a server allowlist in authenticated state. A missing capability at boot selects the original route. The server can withhold the explanation and excerpts independently of the decision itself. A mounted screen keeps its controls and styling until a deliberate reload, so a withdrawal cannot erase a draft. The server checks trial writes again. Read-only reconciliation of existing operations remains available. No switch authorizes a user, grants a path, approves a run or enables a provider.
+Keep the ordinary interface as the default. The trial switches are per tab, with a server allowlist in authenticated state. A missing capability at boot selects the original route. The server can withhold the explanation and excerpts independently of the decision itself. A mounted screen keeps its controls and styling until a deliberate reload, so a withdrawal cannot erase a draft. The server checks trial writes again. Read-only reconciliation of existing operations remains available. No switch authorizes a user, grants a path, approves a run or enables a provider.
 
-The vault process reads `PEERS_ROOMS_DISABLE`. A new container started with `peers up` forwards only recognised feature names, `evidence` and `all`. It gains no host environment access, mounts or ports. The [trial guide](../design/redesign/rooms/IMPLEMENTATION.md) lists the rollback checks.
+The vault process reads `PEERS_ROOMS_DISABLE`. A new container started with `peers up` forwards only recognised feature names, `evidence` and `all`. It gains no host environment access, mounts or ports. 
 
 ### Answering a question
 
@@ -32,7 +33,7 @@ A [task deletion](../specs/task-versions.schema.json) supplies the revision of e
 
 Shared agent definition and memory writes now require an owner, including `PATCH /api/bots/:id` and `PUT /api/bots/:id/memory` from the original client. This extends the owner settings boundary in [ADR 0014](0014-multi-user.md). Members retain the ability to collaborate with agents in chat, including asking an agent to remember something. Both designs show the shared editors as read-only for members. A working conversation rejects model changes. A model choice for one idle conversation and an owner's opt-in default for future conversations are separate writes. Stopping applies to the named conversation. None of these restrictions is an authorization decision made by CSS.
 
-Legacy clients may omit new task fields. For legacy answers a conflict indicating an already answered question is reserved for a verified delivery. Missing, invalid, refused and uncertain answers use other outcomes. New metadata is additive. No vault notes, agent layouts or provider accounts need migration. See [contracts 13–19](../specs/CONTRACT_TESTS.md) and the [verification guide](../design/redesign/rooms/IMPLEMENTATION.md).
+Legacy clients may omit new task fields. For legacy answers a conflict indicating an already answered question is reserved for a verified delivery. Missing, invalid, refused and uncertain answers use other outcomes. New metadata is additive. No vault notes, agent layouts or provider accounts need migration. See [contracts 13–19](../specs/CONTRACT_TESTS.md) and the [guide to the checks](../design/redesign/rooms/IMPLEMENTATION.md#run-the-checks).
 
 ## Consequences
 

@@ -109,18 +109,6 @@
     });
 
     actions.appendChild(btn);
-    if (document.querySelector('script[src="/web/rooms/client.js"]')) {
-      // The modular route works independently if the installed bundle failed.
-      // Keep the destination, never replay a pairing query or clear vault data.
-      var original = document.createElement("button");
-      original.type = "button";
-      original.className = "btn wide";
-      original.textContent = "Open original Peers";
-      original.addEventListener("click", function () {
-        location.replace("/?rooms=off" + location.hash);
-      });
-      actions.appendChild(original);
-    }
     card.appendChild(h1);
     card.appendChild(p);
     card.appendChild(diag);
@@ -161,7 +149,7 @@
     showBootError(detail);
   }
 
-  var appScript = document.querySelector('script[type="module"][src="/web/app.ts"], script[type="module"][src="/web/rooms/client.js"]');
+  var appScript = document.querySelector('script[type="module"][src^="/web/"]');
   if (appScript) {
     appScript.addEventListener("error", function () {
       captureError("Failed to load " + appScript.getAttribute("src"));

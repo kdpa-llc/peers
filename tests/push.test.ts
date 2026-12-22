@@ -919,9 +919,8 @@ test("fix 1 (repro A): unread replies beyond the newest ten before subscribing a
           ids.push(r.thread_id);
         }
 
-        // Home still caps its reply list at ten.
         const todayBefore = fx.app.today(owner) as { needs_you: { replies: unknown[] } };
-        assert.equal(todayBefore.needs_you.replies.length, 10, "Home keeps its limit of ten replies");
+        assert.equal(todayBefore.needs_you.replies.length, 13, "Home lists every reply");
 
         fx.registerDevice("dev", owner);
         fx.app.push.subscribe("dev", owner, { endpoint: `${baseUrl}/o`, keys: sub.keys }, { enforceStandardHosts: false });
@@ -984,9 +983,8 @@ test("fix 1: thirty agents replying at once after subscribing are all told once 
         assert.equal(replyTags.length, 30);
         assert.deepEqual([...replyTags].sort(), [...threadIds].sort(), "each of the 30 threads notified once");
 
-        // Home still limits replies to 10.
         const today = fx.app.today(owner) as { needs_you: { replies: unknown[] } };
-        assert.equal(today.needs_you.replies.length, 10, "Home keeps its limit of ten replies");
+        assert.equal(today.needs_you.replies.length, 30, "Home lists every reply");
 
         // Subsequent flush sends no duplicates.
         await fx.app.push.flush();
@@ -1021,10 +1019,8 @@ test("fix 2 (repro B): waiting notifies once across model changes, and notifies 
         await fx.app.push.flush();
         assert.equal(deliveries.filter((d) => d.kind === "waiting").length, 1);
 
-        // Waiting items in today() no longer carry the unused `at` field.
         const today = fx.app.today(owner) as { needs_you: { waiting: Record<string, unknown>[] } };
         assert.equal(today.needs_you.waiting.length, 1);
-        assert.equal("at" in today.needs_you.waiting[0]!, false, "today().needs_you.waiting omits unused at field");
 
         // Changing the model moves updated_at, but must NOT send "needs your OK" again.
         fx.clock.advance(60_000);

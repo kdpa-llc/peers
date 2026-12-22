@@ -279,7 +279,7 @@ test("held asks question hides the block, surfaces on view and today, and closes
     assert.deepEqual(view.ask, {
       message_id: view.ask.message_id,
       question: "Move mobile QA two days earlier?",
-      answers: ["Move QA to Tue 9 Mar", "Keep Thu 11 Mar"],
+      answers: ["Propose Tue 9 Mar", "Keep Thu 11 Mar"],
     });
 
     const botSt = fx.app.botStatus(alpha);
@@ -289,7 +289,7 @@ test("held asks question hides the block, surfaces on view and today, and closes
     const msgs = await fx.app.conversations.messages(threadId);
     assert.equal(msgs.length, 2);
     assert.equal(msgs[1]!.role, "bot");
-    assert.equal(msgs[1]!.text, "The content is ready, so mobile QA could start sooner.");
+    assert.equal(msgs[1]!.text, "We can ask Maya about testing sooner.");
     assert.doesNotMatch(msgs[1]!.text, /peers-ask/);
 
     const today = fx.app.today() as {
@@ -304,11 +304,11 @@ test("held asks question hides the block, surfaces on view and today, and closes
     assert.equal(today.needs_you.asks[0]!.thread_id, threadId);
     assert.equal(today.needs_you.asks[0]!.message_id, view.ask.message_id);
     assert.equal(today.needs_you.asks[0]!.question, "Move mobile QA two days earlier?");
-    assert.deepEqual(today.needs_you.asks[0]!.answers, ["Move QA to Tue 9 Mar", "Keep Thu 11 Mar"]);
+    assert.deepEqual(today.needs_you.asks[0]!.answers, ["Propose Tue 9 Mar", "Keep Thu 11 Mar"]);
     assert.ok(!today.needs_you.replies.some((r) => r.thread_id === threadId), "thread with an open question is omitted from replies");
 
     const refresh = t.mock.method(fx.app.conversations, "refreshAsk");
-    await fx.app.conversations.post(threadId, "Move QA to Tue 9 Mar", { askMessageId: view.ask.message_id });
+    await fx.app.conversations.post(threadId, "Propose Tue 9 Mar", { askMessageId: view.ask.message_id });
     assert.equal(fx.app.conversations.view(threadId)!.ask, undefined);
     assert.equal(fx.app.botStatus(alpha).open_asks, 0);
     assert.equal(fx.app.botStatus(alpha).ask_question, undefined);
@@ -354,7 +354,7 @@ test("fresh Conversations restores open questions on refreshAsks (ADR 0013)", as
     assert.deepEqual(restoredAsk, {
       message_id: restoredAsk.message_id,
       question: "Move mobile QA two days earlier?",
-      answers: ["Move QA to Tue 9 Mar", "Keep Thu 11 Mar"],
+      answers: ["Propose Tue 9 Mar", "Keep Thu 11 Mar"],
     });
     assert.equal(fresh.openAsks().length, 1);
     assert.equal(fresh.openAsks()[0]!.thread_id, threadId);
@@ -376,7 +376,7 @@ test("answering an ask serializes concurrent calls (409) and restores the ask wh
     const origSend = fx.engine.send.bind(fx.engine);
     fx.engine.send = async () => { throw new Error("temporary network failure"); };
     await assert.rejects(
-      () => fx.app.send({ botId: alphaId, threadId, text: "Move QA to Tue 9 Mar", askMessageId: askId }),
+      () => fx.app.send({ botId: alphaId, threadId, text: "Propose Tue 9 Mar", askMessageId: askId }),
       /temporary network failure/,
     );
     assert.equal(fx.app.conversations.view(threadId)!.ask?.message_id, askId, "failed delivery keeps ask open");
@@ -389,7 +389,7 @@ test("answering an ask serializes concurrent calls (409) and restores the ask wh
       await gate;
       return origSend(id, text);
     };
-    const first = fx.app.send({ botId: alphaId, threadId, text: "Move QA to Tue 9 Mar", askMessageId: askId });
+    const first = fx.app.send({ botId: alphaId, threadId, text: "Propose Tue 9 Mar", askMessageId: askId });
     await assert.rejects(
       () => fx.app.send({ botId: alphaId, threadId, text: "Keep Thu 11 Mar", askMessageId: askId }),
       (err: unknown) => err instanceof Conflict && err.status === 409,

@@ -158,19 +158,14 @@ html[data-duo-mode] #app.app.panel-peek::after {
   .app[data-screen="chat"] .bot-pane { display: flex; }
   .app:not([data-screen="root"]) .tabbar { display: none; }
   .tree-pane, .bot-pane { background: var(--bg); }
-  .rail { display: none !important; }
-  .tree-collapsed .tree-pane > :not(.rail), .bot-collapsed .bot-pane > :not(.rail) { display: revert; }
   .tabbar {
     flex: none;
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     align-items: center;
     border-top: 1px solid var(--line);
-    background: var(--panel);
+    background: var(--surface);
     padding: var(--sp-1) var(--sp-2) env(safe-area-inset-bottom, 0);
-  }
-  .tabbar:has(.tab-new) {
-    grid-template-columns: repeat(5, 1fr);
   }
   .tabbar button:not(.tab-new) {
     position: relative;
@@ -180,8 +175,6 @@ html[data-duo-mode] #app.app.panel-peek::after {
     align-items: center;
     justify-content: center;
     gap: 2px;
-    min-height: 60px;
-    color: var(--muted);
     font: 600 var(--fs-tab) / 1.2 var(--font-display);
   }
   .tabbar button:not(.tab-new) svg { width: 24px; height: 24px; }
@@ -199,7 +192,6 @@ html[data-duo-mode] #app.app.panel-peek::after {
     transition: opacity 150ms var(--ease);
     z-index: -1;
   }
-  .tabbar button:not(.tab-new).active { color: var(--text); }
   .tabbar button:not(.tab-new).active::before { opacity: 1; }
   .tabbar button.tab-new {
     display: inline-grid;
@@ -211,9 +203,6 @@ html[data-duo-mode] #app.app.panel-peek::after {
     min-width: 52px;
     min-height: 52px;
     border-radius: 50%;
-    background: var(--accent);
-    color: var(--accent-contrast);
-    box-shadow: var(--shadow-card);
   }
   .tabbar button.tab-new:has(.tab-dot) {
     position: relative;
@@ -221,19 +210,14 @@ html[data-duo-mode] #app.app.panel-peek::after {
   .tabbar button.tab-new:hover {
     filter: brightness(1.08);
   }
-  .tabbar button.tab-new svg {
-    width: 24px;
-    height: 24px;
-  }
   .tabbar .tab-dot {
+    top: 6px; left: calc(50% + 10px);
     position: absolute;
-    top: 6px;
-    left: calc(50% + 10px);
     width: 8px;
     height: 8px;
     box-sizing: content-box;
     border-radius: 50%;
-    border: 2px solid var(--panel);
+    border: 2px solid var(--surface);
     background: var(--attention-dot);
   }
   .tabbar button.tab-new .tab-dot {
@@ -248,18 +232,11 @@ html[data-duo-mode] #app.app.panel-peek::after {
   body.note-open .dock, body.note-open .tabbar { visibility: hidden; pointer-events: none; }
   .composer-box textarea, .field input, .field textarea { font-size: var(--fs-lead); }
   .today .sub { margin-bottom: 24px; }
-  /* One list on a phone: names and folders read in full. */
-  .bot-grid { grid-template-columns: 1fr; gap: 0; border: 1px solid var(--line); border-radius: var(--r-card); overflow: hidden; background: var(--surface); }
-  .bot-tile { border: 0; border-radius: 0; border-bottom: 1px solid var(--line); padding: 11px 14px; }
-  .bot-tile:last-child { border-bottom: 0; }
   .tree-row.selected::before { display: none; }
-  .phone-only { display: inline-grid !important; }
   .desktop-only { display: none !important; }
-  .tree-foot { display: none; }
   .composer-hint { display: none !important; }
   .side-top { padding-top: env(safe-area-inset-top); min-height: calc(var(--head-h) + env(safe-area-inset-top)); }
   .page-head:not([data-who="stacked"]) { padding: env(safe-area-inset-top, 0) var(--sp-1) 0; min-height: calc(var(--head-h) + env(safe-area-inset-top, 0)); }
-  .bot-head { padding-top: env(safe-area-inset-top); min-height: calc(var(--head-h) + 8px + env(safe-area-inset-top)); }
   .kbd { display: none; }
   /* Today on a phone has its own big title header instead of the page bar. */
   .page-head.is-today { display: none; }
@@ -297,7 +274,7 @@ html[data-duo-mode] #app.app.panel-peek::after {
     z-index: 50;
     height: var(--sheet-h, 72dvh);
     max-height: var(--sheet-h, 72dvh);
-    background: var(--panel);
+    background: var(--surface);
     border-radius: var(--r-sheet) var(--r-sheet) 0 0;
     box-shadow: var(--shadow-pop);
     overflow: hidden;
@@ -356,4 +333,3 @@ html[data-duo-mode] #app.app.panel-peek::after {
     transition: opacity 150ms var(--ease);
   }
 }
-

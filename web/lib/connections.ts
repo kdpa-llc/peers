@@ -6,9 +6,9 @@
 import type { TreeNode, UserInfo } from "../types.ts";
 
 export type ConnectionClient = "grok" | "claude";
-export type ConnectionState = "pending" | "linked" | "paused" | "revoked" | "expired";
-export type ShareState = "current" | "outdated";
-export type ProposalState =
+type ConnectionState = "pending" | "linked" | "paused" | "revoked" | "expired";
+type ShareState = "current" | "outdated";
+type ProposalState =
   | "pending"
   | "saved"
   | "reverted"
@@ -18,7 +18,7 @@ export type ProposalState =
   | "expired"
   | "uncertain"
   | "applying";
-export type ProposalKind = "note" | "task" | "done" | "reschedule";
+type ProposalKind = "note" | "task" | "done" | "reschedule";
 
 export type ConnectionShare = {
   id: string;
@@ -83,7 +83,7 @@ export type LinkResponse = {
 
 export type PreviewHeading = { line: number; title: string };
 
-export type PreviewTask = {
+type PreviewTask = {
   title: string;
   line: number;
   todo?: string;
@@ -446,12 +446,12 @@ export function isShareableNotePath(path: string): boolean {
   return /\.(org|md|markdown)$/i.test(path);
 }
 
-export function noteTitleFromPath(path: string): string {
+function noteTitleFromPath(path: string): string {
   const base = path.split("/").pop() ?? path;
   return base.replace(/\.(org|md|markdown)$/i, "");
 }
 
-export function folderFromPath(path: string): string {
+function folderFromPath(path: string): string {
   const parts = path.split("/");
   return parts.length > 1 ? parts.slice(0, -1).join(" / ") : "Vault root";
 }
@@ -606,7 +606,7 @@ export function formatActivityStamp(ms: number, now = Date.now(), tz?: string): 
 
 // ------------------------------------------------------------------ errors & diff lines
 
-export type ConnectionErrorKind =
+type ConnectionErrorKind =
   | "conflict"
   | "ambiguous"
   | "unauthorized"
@@ -642,7 +642,7 @@ export function classifyConnectionError(err: unknown): { kind: ConnectionErrorKi
   return { kind: "error", message };
 }
 
-export type DiffLine = { text: string; changed: boolean };
+type DiffLine = { text: string; changed: boolean };
 
 /** Highlight changed lines between `before` and `after` using common prefix/suffix matching. */
 export function diffPreviewLines(before: string, after: string): {

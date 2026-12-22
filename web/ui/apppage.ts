@@ -10,8 +10,7 @@
 import { sameAnnotationPlace } from "../../src/vault/annotation-place.ts";
 import { CARD_ID, ownsComment, pinOpensDraft } from "../lib/comment-places.ts";
 import { levelFor } from "../lib/agents.ts";
-import { roomsEnabled } from "../lib/rooms.ts";
-import { openReviewedTask } from "./rooms-tasks.ts";
+import { openReviewedTask } from "./tasks.ts";
 import { spaceLocation } from "../lib/space-location.ts";
 import { h, watchKeyboard, replace } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
@@ -101,7 +100,7 @@ export function renderApp(page: PageData): Node {
   // A link inside the app opens its next page without the address that carried the theme.
   let shownOnce = false;
   frame.addEventListener("load", () => {
-    if (shownOnce) frame.contentWindow?.postMessage({ peers: 1, type: "theme", ...frameLook() }, "*");
+    if (shownOnce) frame.contentWindow?.postMessage({ peers: 1, type: "theme", theme: frameTheme() }, "*");
     shownOnce = true;
   });
   const stage = h("div", { class: "app-stage" }, frame);
@@ -268,8 +267,7 @@ export function renderApp(page: PageData): Node {
         }, 0);
       }
     }, { once: true });
-    const { theme, look } = frameLook();
-    frame.src = `${opened.url}#theme=${theme}${look ? "&look=" + look : ""}`;
+    frame.src = `${opened.url}#theme=${frameTheme()}`;
     register();
   };
   current = { path: page.path, root: "", view, frame, whole, reload: () => void load() };
@@ -369,13 +367,9 @@ export function tellSpace(type: string, fields: Record<string, unknown> = {}): v
   frame?.contentWindow?.postMessage({ peers: 1, type, ...fields }, "*");
 }
 
-/** The theme, and the Rooms palette when that design is on, for the app inside the frame. */
-function frameLook(): { theme: "day" | "night"; look?: "rooms" } {
-  const root = document.documentElement;
-  return {
-    theme: root.dataset.theme === "night" ? "night" : "day",
-    ...(roomsEnabled("shell") && !root.hasAttribute("data-rooms-neutral") ? { look: "rooms" as const } : {}),
-  };
+/** The theme for the app inside the frame. */
+function frameTheme(): "day" | "night" {
+  return document.documentElement.dataset.theme === "night" ? "night" : "day";
 }
 
 /** Room for the floating dock inside a space frame (LAYOUT.md C9.3, C15.2). */
@@ -426,7 +420,7 @@ function listen(): void {
   // The app follows Peers' theme while it is open.
   // (setTheme updates the store before it applies the theme, hence the wait.)
   store.on(["theme"], () => setTimeout(() => {
-    tellSpace("theme", frameLook());
+    tellSpace("theme", { theme: frameTheme() });
   }, 0));
   store.on(["route", "page"], (s) => {
     if (!current) return;
@@ -645,7 +639,7 @@ async function onMessage(e: MessageEvent): Promise<void> {
     const path = d.path.replace(/^\/+/, "");
     const location = spaceLocation(d.location);
     cancelPageJump();
-    if (d.task === true && roomsEnabled("tasks") && location && /\.(?:org|md|markdown)$/i.test(path)) {
+    if (d.task === true && location && /\.(?:org|md|markdown)$/i.test(path)) {
       // An old or missing row must not move focus to another task. Check it
       // here before leaving the dashboard and again after the route changes.
       const stillHere = () => current?.frame === frame && frame.isConnected && frame.contentWindow === source

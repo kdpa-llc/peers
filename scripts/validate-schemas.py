@@ -67,7 +67,7 @@ AGENDA_ROW = {"path": "Test.org", "line": 4, "done": False, "title": "Make a lis
 AGENDA = {"today": "2026-12-14", "listed": 2, "week": 1, "deadlines": 1, "scheduled": 0,
           "next": 0, "preview": [AGENDA_ROW]}
 
-DATE_EDIT = {"action": "dates", "rooms": True, "path": "Plan.org", "line": 3, "title": "Check copy",
+DATE_EDIT = {"action": "dates", "path": "Plan.org", "line": 3, "title": "Check copy",
              "dates": {"scheduled": None, "deadline": "2026-12-17"}, "expect_hashes": {"Plan.org": "d" * 64}}
 
 

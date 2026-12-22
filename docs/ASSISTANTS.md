@@ -27,7 +27,7 @@ edge. Never proxy a public hostname to a Peers port.
 
 ### Preview a passage without enabling a connector
 
-1. As an owner, open Rooms → Settings → Connections → **Preview privately**.
+1. As an owner, open Settings → Connections → **Preview privately**.
 2. Select a note and an optional heading. Check names, dates and sensitive
    details. Edit the temporary text to remove anything you do not intend
    to give away. The filter helps with common formats and can miss details.
@@ -125,7 +125,7 @@ HTTPS origin, pass `--origin` with that origin. Keep it off public DNS
 and off the public proxy. The exchange creates no startup pairing link.
 Run `peers pair /srv/exchange/copies --local --state-dir /srv/exchange/state`
 on a private terminal and pair only the intended owner device. Open the
-private instance with `?rooms=all#/settings` if Rooms is off. Keep this
+private instance at `#/settings`. Keep this
 instance single-user. Other paired users of the same Peers instance can
 read its files, and another owner can create independent grants.
 

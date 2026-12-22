@@ -57,8 +57,3 @@ export function stamp(isoTime: string, now = Date.now()): string {
   return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${time}`;
 }
 
-export function money(n: number | undefined): string {
-  if (n === undefined || !Number.isFinite(n) || n === 0) return "$0";
-  if (n < 0.01) return "<$0.01";
-  return `$${n.toFixed(2)}`;
-}

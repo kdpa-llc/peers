@@ -6,7 +6,7 @@ afterwards leaves a reader with a list of similar file names.
 
 ## Decision
 
-On Rooms Home, offer **Notes** and **All files** when both views are useful.
+On Home, offer **Notes** and **All files** when both views are useful.
 Start on Notes. Keep the choice for that Home visit. Show four rows with
 a way to expand each list. Both are recent samples, each capped at 30.
 The All files view includes notes. If the lists coincide or there are no
@@ -21,5 +21,4 @@ continues to include all eligible kinds.
 
 The [response](../specs/recent-changes.schema.json) adds an optional
 `recent_notes` array. Older clients still see the recent files list and
-new clients work with servers that omit the extra field. The original
-Home view keeps its own behavior. See [contract 24](../specs/CONTRACT_TESTS.md).
+new clients work with servers that omit the extra field. See [contract 24](../specs/CONTRACT_TESTS.md).
