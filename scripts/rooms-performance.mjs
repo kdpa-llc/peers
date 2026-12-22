@@ -32,6 +32,7 @@ async function relay(origin) {
   let due = performance.now(), scheduled = false;
   let requests = [], active = 0, touched = ms(), zero = ms();
   const clients = new Set();
+  const target = new URL(origin);
   const pump = () => {
     scheduled = false;
     const row = queue.shift();
@@ -65,13 +66,14 @@ async function relay(origin) {
     };
     res.on("finish", () => done());
     res.on("close", () => done(!res.writableFinished && !sse));
-    const headers = { ...incoming.headers, host: new URL(origin).host };
+    const headers = { ...incoming.headers, host: target.host };
     if (headers.origin) headers.origin = origin;
     const chunks = [];
     incoming.on("data", (c) => chunks.push(c));
     incoming.on("end", () => setTimeout(() => {
       if (res.destroyed) return;
-      const req = request(origin + incoming.url, { method: incoming.method, headers }, (out) => {
+      // The fixture server is the only target: the path never becomes part of a URL.
+      const req = request({ host: target.hostname, port: target.port, path: incoming.url, method: incoming.method, headers }, (out) => {
         row.status = out.statusCode;
         const response = { ...out.headers };
         delete response.connection;

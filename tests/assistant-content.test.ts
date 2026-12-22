@@ -344,6 +344,23 @@ test("#33 Links (both labels and targets), URLs, images, embeds and inferred fil
   assert.ok(!doneLinked.summary.includes("SecretPlan"));
 });
 
+test("#33 A hidden character or a split tag cannot carry HTML or a link through redaction", () => {
+  const lines = [
+    "one <scr\u202Aipt>two",
+    "one <scr<b></b>ipt>two",
+    "one java\u202Ascript:run two",
+    "one ht\u202Atps://hidden.example/x two",
+    "one ht<b></b>tps://hidden.example/x two",
+  ];
+  for (const [path, title] of [["Brief.md", "# Brief"], ["Brief.org", "* Brief"]] as const) {
+    for (const line of lines) {
+      const seen = assistantView(path, `${title}\n${line}\n`).lines.map((l) => l.text).join("\n");
+      assert.ok(seen.includes("two"), `${path}: visible words stay for ${JSON.stringify(line)}`);
+      assert.doesNotMatch(seen, /<|script|:\/\/|hidden|\u202A/, `${path}: ${JSON.stringify(line)}`);
+    }
+  }
+});
+
 test("#33 Redaction removes drawers, code/executable blocks, comments, metadata, raw HTML and unreviewed content", () => {
   const md = [
     "---",
@@ -697,6 +714,8 @@ test("#33 Capture edits enforce single-line plain text, undated tasks, no struct
     { kind: "note", text: "Check [[Other Note]]" },
     { kind: "note", text: "Visit https://example.com" },
     { kind: "note", text: "Raw <script>x</script>" },
+    { kind: "note", text: "Closes a comment --> here" },
+    { kind: "note", text: "Closes a comment --!> here" },
     { kind: "note", text: "Code `rm -rf /`" },
     { kind: "note", text: "Tag #private" },
     { kind: "note", text: "Org tag :private:" },

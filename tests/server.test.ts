@@ -936,7 +936,11 @@ test("static gzip variants have separate validators and never cache API data", a
   await withServer(async (port, server) => {
     const path = "/web/app.ts";
     const identity = await call(port, path, { headers: { "accept-encoding": "br, gzip;q=0" } });
-    const encoded = await fetch("http://127.0.0.1:" + port + path, { headers: { "accept-encoding": "gzip" } });
+    for (const refused of ["gzip ; q = 0", "gzipped", "gzip" + " ".repeat(8000) + "x"]) {
+      const plain = await call(port, path, { headers: { "accept-encoding": refused } });
+      assert.equal(plain.headers["content-encoding"], undefined, refused.slice(0, 20));
+    }
+    const encoded = await fetch("http://127.0.0.1:" + port + path, { headers: { "accept-encoding": "br, gzip ; q = 0.5" } });
     assert.equal(identity.headers["content-encoding"], undefined);
     assert.equal(identity.headers.vary, "Accept-Encoding");
     assert.equal(encoded.headers.get("content-encoding"), "gzip");

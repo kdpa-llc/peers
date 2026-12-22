@@ -91,8 +91,10 @@ type StaticEntry = { mtime: number; body: Buffer; etag: string; gzip?: { body: B
 
 function acceptsGzip(header: string | undefined): boolean {
   return (header ?? "").split(",").some((value) => {
-    const [coding, q] = value.trim().toLowerCase().split(/\s*;\s*q\s*=\s*/);
-    return coding === "gzip" && (q === undefined || Number(q) > 0);
+    const [coding, ...params] = value.toLowerCase().split(";").map((part) => part.trim());
+    if (coding !== "gzip") return false;
+    const q = params.map((p) => p.split("=")).find(([name]) => name!.trim() === "q")?.[1];
+    return q === undefined || Number(q) > 0;
   });
 }
 

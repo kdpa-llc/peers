@@ -2332,13 +2332,20 @@ function safeInlinePlain(nodes: readonly MdInline[]): string {
 function finalizeCleanLine(line: string, isOrg: boolean): string {
   if (!line.trim()) return "";
   const nodes = isOrg ? parseOrgInline(line) : parseInline(line);
-  let text = safeInlinePlain(nodes);
-  // Final defense-in-depth strip for any residual URLs or HTML tags after unescaping.
-  text = text.replace(/(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|(?:mailto|file|javascript|vbscript|data):)[^\s<>)\]]+/gi, "");
-  text = text.replace(/\bwww\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:\/[^\s<>)\]]*)?/gi, "");
-  text = text.replace(/<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>/g, "");
-  // Strip invisible control/bidi characters.
-  text = text.replace(/[\u0000-\u001f\u007f\u202A-\u202E\u2066-\u2069]/g, "");
+  // Strip invisible control/bidi characters first: inside a tag or URL they would hide it from the checks below.
+  let text = safeInlinePlain(nodes).replace(/[\u0000-\u001f\u007f\u202A-\u202E\u2066-\u2069]/g, "");
+  // Final defense-in-depth strip for any residual URLs or HTML tags after unescaping. Removing one part can
+  // join the text around it into a new tag or URL, so repeat until nothing changes.
+  let before: string;
+  let pass = 0;
+  do {
+    before = text;
+    // Deep nesting is never real writing: drop the brackets instead of peeling one layer per pass.
+    if (++pass > 8) text = text.replace(/[<>]/g, "");
+    text = text.replace(/(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|(?:mailto|file|javascript|vbscript|data):)[^\s<>)\]]+/gi, "");
+    text = text.replace(/\bwww\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:\/[^\s<>)\]]*)?/gi, "");
+    text = text.replace(/<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>/g, "");
+  } while (text !== before);
   return text.replace(/[ \t]+/g, " ").trim();
 }
 
@@ -3098,7 +3105,7 @@ function validateCaptureText(raw: string, kind: "note" | "task", isOrg: boolean)
   }
 
   // Block links, wikilinks, embeds, footnotes, HTML, comments, code, macros, Peers markers, attributes.
-  if (/\[\[|\]\]|\]\(|!\[|<<|>>|%%|<!--|-->|`|\{\{\{|\}\}\}|@@|\\\\$|\[fn:|\[\^/.test(clean)) {
+  if (/\[\[|\]\]|\]\(|!\[|<<|>>|%%|<!--|--!?>|`|\{\{\{|\}\}\}|@@|\\\\$|\[fn:|\[\^/.test(clean)) {
     throw new Error("Capture text must be plain text without links, markup, code, or comments.");
   }
   if (/<[A-Za-z/!?]/.test(clean) || /\{(?::|[.#])/.test(clean)) {
