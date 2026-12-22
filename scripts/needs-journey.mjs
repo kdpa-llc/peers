@@ -261,7 +261,13 @@ async function journey(root, driver, stage, name, viewport, cover = false, shots
     } finally {
       releaseFirst?.();
       releaseSecond?.();
-      await ctx.close();
+      // Marking the final reply read can still be refreshing /api/today.
+      // Finish reading any intercepted response before disposing its context.
+      try {
+        await page.unrouteAll({ behavior: "wait" });
+      } finally {
+        await ctx.close();
+      }
     }
   });
 }

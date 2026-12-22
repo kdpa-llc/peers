@@ -76,9 +76,10 @@ const work = mkdtempSync(join(tmpdir(), "peers-e2e-"));
 const vault = join(work, "vault");
 const state = join(work, "state");
 cpSync(join(ROOT, "examples", "vault"), vault, { recursive: true });
-const port = Number(process.env.PEERS_TEST_PORT ?? (4800 + Math.floor(Math.random() * 400)));
+// Let the OS bind an available port. The old random range included browser-blocked 5060/5061.
+const requestedPort = Number(process.env.PEERS_TEST_PORT ?? 0);
 const cli = ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", "cli", "main.ts"), "serve"];
-const server = spawn(process.execPath, [...cli, vault, "--scripted", "--port", String(port), "--state-dir", state], {
+const server = spawn(process.execPath, [...cli, vault, "--scripted", "--port", String(requestedPort), "--state-dir", state], {
   // A fixed owner name, so screenshots never carry the name of whoever runs the journey.
   // App servers run unsandboxed here: bubblewrap exists only in the container (ADR 0007).
   cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, USER: "sam", PEERS_APP_SANDBOX: "off", PEERS_DEMO_STATES: "Projects/Website Relaunch=asks" },
@@ -110,7 +111,7 @@ async function stage(name, fn) {
     await Promise.race([deadline, fn()]);
     console.log(`  ✔ ${name} (${Date.now() - started} ms)`);
   } catch (err) {
-    console.log(`  ✖ ${name}: ${err.message}`);
+    console.log(`  ✖ ${name}: ${safeDiagnostic(err.message)}`);
     failures.push(name);
     throw err;
   } finally {
@@ -118,20 +119,24 @@ async function stage(name, fn) {
   }
 }
 
+function safeDiagnostic(value) {
+  return String(value).replace(/(\bpair=|Pairing code:\s*)[A-Za-z0-9_-]+/gi, "$1[redacted]");
+}
+
 function pairingCode() {
   const r = spawnSync(process.execPath, [...cli.slice(0, -1), "pair", vault, "--local", "--state-dir", state], { cwd: ROOT, encoding: "utf8" });
   const m = /Pairing code: (\w{6})/.exec(r.stdout);
-  if (!m) throw new Error(`could not mint a pairing code: ${r.stdout}${r.stderr}`);
+  if (!m) throw new Error(`could not mint a pairing code: ${safeDiagnostic(r.stdout + r.stderr)}`);
   return m[1];
 }
 
-async function waitForServer() {
+async function waitForServer(readLog, name) {
   for (let i = 0; i < 100; i++) {
-    const m = /\?pair=(\w{6})/.exec(log);
-    if (m) return `http://127.0.0.1:${port}/?pair=${m[1]}`;
+    const m = /Open:\s+(http:\/\/127\.0\.0\.1:\d+\/\?pair=\w{6}\b)/.exec(readLog());
+    if (m) return m[1];
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error(`server did not start:\n${log}`);
+  throw new Error(`${name} did not start:\n${safeDiagnostic(readLog())}`);
 }
 
 async function textRect(page, needle) {
@@ -381,14 +386,17 @@ async function runJourney(baseUrl, url) {
   await stage("phone: New and chat close through missing motion events in Chromium and WebKit (C14.4, C15.3)", async () => {
     webkit ??= await pw.webkit.launch();
     const storageState = await desktop.storageState();
-    for (const [engine, driver] of [["Chromium", browser], ["WebKit", webkit]]) {
-      try {
-        const watchPage = (p) => watch(p, engine + " sheet close");
-        await checkSheetJourney(driver, baseUrl, { storageState, watchPage });
-      } catch (error) {
-        throw new Error(engine + ": " + error.message, { cause: error });
-      }
-    }
+    // The two engines own separate contexts. Drafts and injected failures stay
+    // local to the page. Keep each engine's cases serial and wait for both to
+    // release their pages, including when one fails, before the next stage.
+    const engines = [["Chromium", browser], ["WebKit", webkit]];
+    const outcomes = await Promise.allSettled(engines.map(([engine, driver]) =>
+      checkSheetJourney(driver, baseUrl, {
+        storageState, watchPage: p => watch(p, engine + " sheet close"),
+      })));
+    const failures = outcomes.flatMap((outcome, i) => outcome.status === "rejected"
+      ? [engines[i][0] + ": " + String(outcome.reason?.message ?? outcome.reason)] : []);
+    if (failures.length) throw new Error(failures.join(" / "));
   });
 
   await stage("K2: an open chat stays with its agent when the page refreshes", async () => {
@@ -2052,15 +2060,14 @@ async function runJourney(baseUrl, url) {
     await page.waitForSelector(".comments-list .comment-row .comment-card >> text=Timeline");
     await page.waitForSelector(".comments-list .comment-row .comment-text >> text=Show dates as weeks instead of days.");
 
-    // An applied comment stays in All, and counts in Open only for as long as it has a pin.
+    // C16.6. The demo writes the entry. The comment can read Applied while
+    // the old frame is still on screen, briefly leaving both counts at zero.
+    // Require the marker on the updated card and the matching Open count.
     await page.waitForSelector(".comments-list .comment-row .comment-state >> text=Applied", { timeout: 10000 });
+    await space.locator("[data-card='timeline'] .pk-pin.applied").waitFor({ timeout: 10000 });
     const badge = page.locator(".pane-tabs button[data-pane-tab='comments'] .count");
-    if (await badge.count()) {
-      await space.locator("[data-card='timeline'] .pk-pin.applied").waitFor();
-    } else {
-      await pin.waitFor({ state: "detached" });
-    }
-    ok((await badge.count()) === (await pin.count()), "the outcome's pin and the Open count agree");
+    await badge.filter({ hasText: /^1$/ }).waitFor({ timeout: 5000 });
+    ok((await pin.count()) === 1 && (await badge.textContent()) === "1", "one applied pin and one open comment");
     await settled(page);
     await page.screenshot({ path: join(SHOTS, "desktop-space-comment-night.png") });
 
@@ -3081,7 +3088,7 @@ async function runJourney(baseUrl, url) {
     const isoState = join(isoWork, "state");
     cpSync(join(ROOT, "examples", "vault"), isoVault, { recursive: true });
     if (prepareVault) await prepareVault(isoVault, isoWork);
-    const isoPort = process.env.PEERS_TEST_PORT ? port + 1 : 5200 + Math.floor(Math.random() * 250);
+    const isoPort = requestedPort ? requestedPort + 1 : 0;
     const isoSrv = spawn(process.execPath, [...cli, isoVault, "--scripted", "--port", String(isoPort), "--state-dir", isoState], {
       cwd: ROOT,
       stdio: ["ignore", "pipe", "pipe"],
@@ -3092,14 +3099,8 @@ async function runJourney(baseUrl, url) {
     isoSrv.stdout.on("data", (d) => { isoLog += d; });
     isoSrv.stderr.on("data", (d) => { isoLog += d; });
     try {
-      let isoPair = "";
-      for (let i = 0; i < 100; i++) {
-        const m = /\?pair=(\w{6})/.exec(isoLog);
-        if (m) { isoPair = `http://127.0.0.1:${isoPort}/?pair=${m[1]}`; break; }
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      if (!isoPair) throw new Error(`isolated server did not start:\n${isoLog}`);
-      await fn({ baseUrl: `http://127.0.0.1:${isoPort}`, pairUrl: isoPair, vaultDir: isoVault, workDir: isoWork });
+      const isoPair = await waitForServer(() => isoLog, "isolated server");
+      await fn({ baseUrl: new URL(isoPair).origin, pairUrl: isoPair, vaultDir: isoVault, workDir: isoWork });
     } finally {
       if (isoSrv.exitCode === null) {
         isoSrv.kill("SIGTERM");
@@ -3511,12 +3512,23 @@ async function runJourney(baseUrl, url) {
         const cdp = isTouch ? await rCtx.newCDPSession(rPage) : null;
 
         const resetModel = async () => {
+          // This fixture reuses the same question IDs. The answered question
+          // must actually leave Home before it can be offered again.
+          if (model.posts.length) {
+            await waitForAsync(rPage, async () => {
+              const { store } = await import("/web/state.ts");
+              return !store.get().today?.needs_you?.asks?.some((a) => a.message_id === "race-m-1");
+            }, null, pos.id + " answered request to leave Home", 5000);
+          }
           model.asks = [makeAsk(folderBots[0], 1), makeAsk(folderBots[1], 2)];
           model.posts = [];
-          await rPage.evaluate(() => Promise.all([
-            import("/web/ui/home.ts").then((h) => h.resetHomeLead()),
-            import("/web/state.ts").then((s) => s.loadToday()),
-          ]));
+          // An earlier answer may still be refreshing the list for the previous
+          // round. Start a fresh read of this round after resetting the lead.
+          await rPage.evaluate(async () => {
+            const [home, state] = await Promise.all([import("/web/ui/home.ts"), import("/web/state.ts")]);
+            home.resetHomeLead();
+            await state.loadToday(true);
+          });
           await rPage.waitForFunction((sel) => {
             const btn = document.querySelector(sel);
             const resting = document.querySelector(".today.choices-resting");
@@ -6175,6 +6187,7 @@ async function runJourney(baseUrl, url) {
     const r2 = await fetch(`${baseUrl}/api/bots/x/run`, { method: "POST", headers: { cookie } });
     ok(r2.status === 403, `write without X-Peers gives 403 (${r2.status})`);
     // fetch() drops a custom Host header, so DNS rebinding is checked with a raw request.
+    const port = Number(new URL(baseUrl).port);
     const status = await new Promise((done, fail) => {
       const req = http.request({ host: "127.0.0.1", port, path: "/api/state", headers: { cookie, host: `evil.example:${port}` } }, (res) => { res.resume(); done(res.statusCode); });
       req.on("error", fail);
@@ -12372,8 +12385,8 @@ async function runJourney(baseUrl, url) {
 }
 
 try {
-  const url = await waitForServer();
-  const baseUrl = `http://127.0.0.1:${port}`;
+  const url = await waitForServer(() => log, "server");
+  const baseUrl = new URL(url).origin;
   console.log(`Peers e2e on ${baseUrl}/`);
   if (searchOnly) await runPhoneSearchOnly(baseUrl, url);
   else await runJourney(baseUrl, url);
@@ -12381,9 +12394,9 @@ try {
   const summary = searchOnly ? "Phone search stage passed (one stage)" : "All steps passed";
   console.log(`\n${summary} in ${((Date.now() - t0) / 1000).toFixed(1)} s. Screenshots: ${SHOTS}`);
 } catch (err) {
-  if (!failures.length) console.log(`  ✖ ${step}: ${err.message}`);
-  if (errors.length) console.log(`Browser errors:\n  ${errors.join("\n  ")}`);
-  console.log(`\nServer log:\n${log.slice(-2000)}`);
+  if (!failures.length) console.log(`  ✖ ${step}: ${safeDiagnostic(err.message)}`);
+  if (errors.length) console.log(`Browser errors:\n  ${safeDiagnostic(errors.join("\n  "))}`);
+  console.log(`\nServer log:\n${safeDiagnostic(log).slice(-2000)}`);
   process.exitCode = 1;
 } finally {
   await Promise.race([

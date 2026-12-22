@@ -1,11 +1,28 @@
 // Service worker: cache the app shell so the installed app opens instantly, and handle
 // Web Push notifications and icon badge updates (TECHNICAL.md §12, ADR 0020). Data and
 // script modules are never cached: /api, .ts, and .js stay network-only.
-const VERSION = "peers-shell-v54";
+const VERSION = "peers-shell-v61";
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(VERSION).then((c) => c.addAll([
-    "/",
+  event.waitUntil(caches.open(VERSION).then(async (c) => {
+    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const explicit = windows.some((w) => ["all", "1"].includes(new URL(w.url).searchParams.get("rooms")));
+    const entry = explicit ? "/?rooms=all" : "/";
+    // A plain launch may also use the built client. Fetch a clean app URL
+    // instead of caching the location of a window, which can contain a code.
+    const html = await fetch(entry, { cache: "no-cache" });
+    const compact = html.ok && (await html.clone().text()).includes('data-rooms-assets="built"');
+    if (html.ok) await c.put(entry, html);
+    if (compact) {
+      const css = await fetch("/web/rooms/style.css");
+      if (css.ok) {
+        const pictures = new Set((await css.clone().text()).match(/\/web\/rooms\/crew\/[a-z-]+\.webp\?v=[0-9a-f]{16}/g));
+        await c.put("/web/rooms/style.css", css);
+        await c.addAll([...pictures]);
+      }
+      return;
+    }
+    return c.addAll([
     "/web/styles/tokens.css",
     "/web/styles/base.css",
     "/web/styles/crew.css",
@@ -40,14 +57,15 @@ self.addEventListener("install", (event) => {
     "/web/crew/pebble-quiet.png",
     "/web/crew/pencil.png",
     "/web/crew/speech.png",
-  ])).catch(() => {}));
+    ]);
+  }).catch(() => {}));
   self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith("peers-shell-") && k !== VERSION).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
@@ -57,6 +75,8 @@ self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET" || url.origin !== self.location.origin) return;
   // App frames (/apps/), data, and source modules are never cached or intercepted here.
   if (
+    // No app shell fallback for a misdirected OAuth or MCP request (#34).
+    /^\/(?:mcp|authorize|token|revoke|register|\.well-known\/(?:oauth-authorization-server|oauth-protected-resource|openid-configuration))(?:\/|$)/i.test(url.pathname) ||
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/apps/") ||
     url.searchParams.has("pair") ||
@@ -68,9 +88,14 @@ self.addEventListener("fetch", (event) => {
   ) {
     return;
   }
-  const cacheKey = url.pathname;
+  // Keep only allowlisted presentation keys. No session, search or pairing data.
+  const isShell = url.pathname === "/" || url.pathname === "/index.html";
+  const trial = url.searchParams.get("rooms");
+  const entry = !isShell ? null : trial === null ? "/" : ["1", "all"].includes(trial) ? "/?rooms=all" : "/?rooms=off";
+  const art = url.pathname.startsWith("/web/rooms/crew/") && /^[0-9a-f]{16}$/.test(url.searchParams.get("v") || "");
+  const cacheKey = entry ?? (art ? url.pathname + "?v=" + url.searchParams.get("v") : url.pathname);
   const cacheMode = event.request.mode === "navigate" ? "no-store" : "no-cache";
-  if (cacheKey.startsWith("/web/crew/")) {
+  if (art || cacheKey.startsWith("/web/crew/")) {
     event.respondWith(
       caches.match(cacheKey).then((hit) => hit ?? fetch(event.request.url).then((res) => {
         if (res.ok) {
@@ -87,7 +112,7 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(event.request.url, { cache: cacheMode, credentials: "same-origin" })
       .then((res) => {
-        if (res.ok && (cacheKey === "/" || cacheKey.startsWith("/web/") || cacheKey === "/manifest.webmanifest")) {
+        if (res.ok && (entry || cacheKey.startsWith("/web/") || cacheKey === "/manifest.webmanifest")) {
           const copy = res.clone();
           caches.open(VERSION).then((c) => c.put(cacheKey, copy)).catch(() => {});
         }

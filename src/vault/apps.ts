@@ -9,14 +9,14 @@
  * origins the owner allowed (CONTRACT_TESTS #6–#8).
  */
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { dirname as pathDirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import { matches, within } from "./layout.ts";
 import { parseMarkdown, plainText, type MdBlock } from "./markdown.ts";
 import { compileOpenUiSpaceHtml, isOpenUiPath } from "./openui.ts";
-import { isOrgPath, parseOrg } from "./org.ts";
+import { isOrgPath, orgHeadingMetadata, orgKeywords, parseOrg } from "./org.ts";
 import { basename, checkRead, dirname, extname, PolicyError, visibleName } from "./paths.ts";
 
 const HERE = pathDirname(fileURLToPath(import.meta.url));
@@ -53,7 +53,7 @@ export type AppManifest = {
   network?: string[];
   /** Server code Peers runs in a sandbox once the owner allows it (ADR 0007). */
   server?: string;
-  /** Whether this app folder is its agent's space (SPACES.md P1). */
+  /** Whether this app folder is its agent's space (ADR 0011). */
   space?: boolean;
 };
 
@@ -242,15 +242,20 @@ export function findApp(root: string, input: string): AppInfo | undefined {
   return { root: folder, entry: basename(path), manifest: false, name: basename(path).replace(APP_PAGE, ""), reads: [], network: [], space: false };
 }
 
-/** Folders in the vault with a valid manifest, and the page each opens. */
-export function appEntry(root: string, folder: string): string | undefined {
+/** Fetch the entry and classification together while walking the visible tree. */
+export function appListing(root: string, folder: string): { path: string; space: boolean } | undefined {
   if (!folder || !existsSync(join(root, folder, MANIFEST))) return undefined;
   try {
-    const entry = defaultEntry(root, folder, readManifest(root, folder).entry);
-    return existsSync(join(root, folder, entry)) ? `${folder}/${entry}` : undefined;
+    const manifest = readManifest(root, folder);
+    const entry = defaultEntry(root, folder, manifest.entry);
+    return existsSync(join(root, folder, entry)) ? { path: `${folder}/${entry}`, space: manifest.space === true } : undefined;
   } catch {
     return undefined;
   }
+}
+
+export function appEntry(root: string, folder: string): string | undefined {
+  return appListing(root, folder)?.path;
 }
 
 // ------------------------------------------------------------------ scope
@@ -530,15 +535,24 @@ function listFolder(root: string, app: AppInfo, folder: string, recursive: boole
 
 const PAGE = /\.(md|markdown|org)$/i;
 
-export function parsePage(root: string, rel: string): { title?: string; blocks: MdBlock[]; tags?: string[] } {
-  const text = readLimited(join(root, rel)).toString("utf8");
-  const doc = isOrgPath(rel) ? parseOrg(text) : parseMarkdown(text);
+export function parsePage(root: string, rel: string, opts?: { version?: boolean }): { title?: string; blocks: MdBlock[]; tags?: string[]; hash?: string; open_keywords?: string[] } {
+  const bytes = readLimited(join(root, rel));
+  const text = bytes.toString("utf8");
+  const org = isOrgPath(rel);
+  const doc = org ? parseOrg(text) : parseMarkdown(text);
+  const choices = opts?.version && org && /^[ \t]*#\+(?:TODO|SEQ_TODO|TYP_TODO):/mi.test(text)
+    ? orgKeywords(text.split(/\r\n?|\n/)).open.filter(w => w.length <= 64).slice(0, 64)
+    : undefined;
   let title = doc.title;
   if (!title) {
     const first = doc.blocks.find((b) => b.t !== "frontmatter");
     if (first?.t === "heading" && first.level === 1) title = plainText(first.c);
   }
-  return { ...(title ? { title } : {}), blocks: doc.blocks, ...(doc.tags?.length ? { tags: doc.tags } : {}) };
+  return {
+    ...(title ? { title } : {}), blocks: doc.blocks, ...(doc.tags?.length ? { tags: doc.tags } : {}),
+    ...(opts?.version ? { hash: createHash("sha256").update(bytes).digest("hex") } : {}),
+    ...(choices ? { open_keywords: choices } : {}),
+  };
 }
 
 export type Task = {
@@ -555,12 +569,14 @@ export type Task = {
   closed?: string;
   /** Org repeater cookie from SCHEDULED or DEADLINE (e.g. "+1w", "++1m", ".+3d"). */
   repeater?: string;
-  /** Heading level (1–6) for Org task headings; absent for checkboxes. */
+  /** Physical heading level for Org task headings; absent for checkboxes. */
   level?: number;
   /** Key/value pairs from the Org heading's :PROPERTIES: drawer (e.g. TID, OWNER, NEEDS). */
   properties?: Record<string, string>;
-  /** The heading the task sits under, for Markdown checkboxes. */
+  /** The immediately preceding section label for checkboxes. */
   section?: string;
+  /** Context for a checkbox, never its own state or a write target (contract #23). */
+  closed_heading?: string;
 };
 
 function orgRepeater(date?: string): string | undefined {
@@ -571,30 +587,39 @@ function orgRepeater(date?: string): string | undefined {
 /** Tasks in one page: Org headings with a TODO keyword, and Markdown or Org checkboxes. */
 export function pageTasks(path: string, blocks: MdBlock[]): Task[] {
   const out: Task[] = [];
-  let section: string | undefined;
-  const items = (list: Extract<MdBlock, { t: "list" }>): void => {
+  const org = isOrgPath(path);
+  const items = (list: Extract<MdBlock, { t: "list" }>, section?: string, closed?: string): void => {
     for (const item of list.items) {
       if (item.task !== null) {
         const first = item.c.find((b) => b.t === "para");
         const title = first && first.t === "para" ? plainText(first.c) : "";
-        out.push({ path, line: item.line[0], title, done: item.task, ...(section ? { section } : {}) });
+        out.push({ path, line: item.line[0], title, done: item.task,
+          ...(section ? { section } : {}), ...(closed ? { closed_heading: closed } : {}) });
       }
-      for (const b of item.c) if (b.t === "list") items(b);
+      for (const b of item.c) if (b.t === "list") items(b, section, closed);
     }
   };
-  const walk = (list: MdBlock[]): void => {
+  type Ancestor = { depth: number; closed: string | undefined };
+  const walk = (list: MdBlock[], section?: string, ancestors: Ancestor[] = []): void => {
+    // Plain headings can end a preceding subtree. A quote gets a copy
+    // so that its own headings respect depth without changing later prose.
+    let closed = ancestors.at(-1)?.closed;
     for (let i = 0; i < list.length; i++) {
       const b = list[i]!;
       if (b.t === "heading") {
         section = plainText(b.c);
+        if (org) {
+          const depth = b.orgDepth ?? b.level;
+          while (ancestors.length && ancestors.at(-1)!.depth >= depth) ancestors.pop();
+          if (b.todo) ancestors.push({ depth, closed: b.done ? b.todo : undefined });
+          closed = ancestors.at(-1)?.closed;
+        }
         if (b.todo) {
-          const task: Task = { path, line: b.line[0], title: section, done: !!b.done, todo: b.todo, level: b.level };
+          const task: Task = { path, line: b.line[0], title: section, done: !!b.done, todo: b.todo, level: b.orgDepth ?? b.level };
           if (b.priority) task.priority = b.priority;
           if (b.tags?.length) task.tags = b.tags;
           const props: Record<string, string> = {};
-          let j = i + 1;
-          while (j < list.length && (list[j]!.t === "planning" || list[j]!.t === "drawer")) {
-            const sub = list[j]!;
+          for (const sub of orgHeadingMetadata(list, i)) {
             if (sub.t === "planning") {
               for (const p of sub.items) {
                 const kind = p.kind.toLowerCase();
@@ -605,7 +630,6 @@ export function pageTasks(path: string, blocks: MdBlock[]): Task[] {
             } else if (sub.t === "drawer" && sub.name === "PROPERTIES") {
               for (const [k, v] of sub.props) if (k && k !== "__proto__") props[k] = v;
             }
-            j++;
           }
           const rep = orgRepeater(task.scheduled) ?? orgRepeater(task.deadline);
           if (rep) task.repeater = rep;
@@ -613,9 +637,9 @@ export function pageTasks(path: string, blocks: MdBlock[]): Task[] {
           out.push(task);
         }
       } else if (b.t === "list") {
-        items(b);
+        items(b, section, closed);
       } else if (b.t === "quote" || b.t === "callout") {
-        walk(b.c);
+        walk(b.c, section, [...ancestors]);
       }
     }
   };
@@ -725,9 +749,12 @@ export const HELPER = `/* Peers app helper (ADR 0006). Paths are vault paths, li
     document.dispatchEvent(new CustomEvent("peers:theme", { detail: t }));
   }
   var initial = /(?:^#|&)theme=(day|night)/.exec(location.hash);
+  // The kit's neutral and accent colours follow the interface around the frame.
+  function look(name) { if (name === "rooms") document.documentElement.setAttribute("data-look", "rooms"); }
+  if (/&look=rooms(?:&|$)/.test(location.hash)) look("rooms");
   window.addEventListener("message", function (e) {
     var d = e.data;
-    if (e.source === parent && d && d.peers === 1 && d.type === "theme") theme(d.theme);
+    if (e.source === parent && d && d.peers === 1 && d.type === "theme") { look(d.look); theme(d.theme); }
   });
   window.peers = {
     /** "day" or "night": Peers' theme. */
@@ -753,8 +780,16 @@ export const HELPER = `/* Peers app helper (ADR 0006). Paths are vault paths, li
       listen();
       return function () { listeners = listeners.filter(function (f) { return f !== fn; }); };
     },
-    /** Open a vault page in Peers. */
-    open: function (path) { post({ type: "open", path: String(path) }); },
+    /** Open a vault page in Peers. A versioned source line is optional. */
+    open: function (path, location) {
+      var message = { type: "open", path: String(path) };
+      if (location && typeof location === "object") message.location = location;
+      post(message);
+    },
+    /** Navigate to a task at a verified note revision. Never an edit. */
+    openTask: function (path, location) {
+      post({ type: "open", path: String(path), location: location, task: true });
+    },
     /** Propose a message to this folder's agent; the owner confirms before it is sent. */
     ask: function (text) { post({ type: "ask", text: String(text) }); },
     /** Call the app's server (ADR 0007): fetch(path under _api/, init). */

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Review screenshots for the Peers redesign (TASKS.md / T0.1).
+ * Review screenshots for the Peers redesign.
  * Starts a scripted server on a temporary copy of the demo vault, pairs desktop and phone
  * Chromium contexts, and captures every review screen in day and night themes.
  *
@@ -413,7 +413,7 @@ async function switchToNight(page) {
 
 function printComparisonTable() {
   console.log("");
-  console.log("| Files | Picture in `docs/design/redesign/mockups/soft-crew/` |");
+  console.log("| Files | Matching picture in the original design study |");
   console.log("| --- | --- |");
   console.log("| `desktop-home-day.png`, `desktop-home-night.png` | `desktop-home.jpg`, `desktop-home-night.jpg` |");
   console.log("| `desktop-page-day.png` | `desktop-space.jpg` (the agent's page with its chat) |");

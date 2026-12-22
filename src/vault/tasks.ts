@@ -13,13 +13,24 @@ export const MAX_TASK_FILES = 2000;
 export const NEXT_ACTIONS_LIMIT = 6;
 export const NEXT_ACTIONS_DAYS = 14;
 
-export type TaskView = Task & {
+type IndexedTask = Task & {
+  /** Version parsed by this index. Shared by tasks on the same page. */
+  source_hash?: string;
+  /** Includes completed items and titles that fall outside the response window. */
+  duplicate_title?: true;
+  open_keywords?: string[];
+};
+
+export type TaskView = IndexedTask & {
   /** The agent that looks after the task's page. */
   bot_id: string;
   bot: string;
   /** The date that matters: the deadline, else the scheduled date, as YYYY-MM-DD. */
   date?: string;
 };
+
+/** Contract #20. The file window and the row window are independent. */
+export type TaskList = { tasks: TaskView[]; total: number; truncated: boolean; task_file_limit?: number };
 
 export type PageFile = { path: string; mtime: number; size: number };
 export type TaskOwner = { id: string; name: string };
@@ -80,14 +91,14 @@ export function nextActions(ordered: TaskView[], now: Date, tz?: string): TaskVi
   return out;
 }
 
-type CacheEntry = { mtime: number; size: number; tasks: Task[] };
+type CacheEntry = { mtime: number; size: number; tasks: IndexedTask[] };
 
 export class TaskIndex {
   private readonly root: string;
   private readonly listFiles: () => PageFile[];
   private readonly skip: (path: string) => boolean;
   private readonly ownerOf: (path: string) => TaskOwner;
-  private readonly parse: (root: string, path: string) => Task[];
+  private readonly parse: (root: string, path: string) => IndexedTask[];
   private readonly cache = new Map<string, CacheEntry>();
 
   constructor(opts: TaskIndexOptions) {
@@ -95,7 +106,17 @@ export class TaskIndex {
     this.listFiles = opts.listFiles;
     this.skip = opts.skip;
     this.ownerOf = opts.ownerOf;
-    this.parse = opts.parse ?? ((root, path) => pageTasks(path, parsePage(root, path).blocks));
+    this.parse = opts.parse ?? ((root, path) => {
+      const doc = parsePage(root, path, { version: true });
+      const rows = pageTasks(path, doc.blocks);
+      const counts = new Map<string, number>();
+      for (const row of rows) counts.set(row.title, (counts.get(row.title) ?? 0) + 1);
+      return rows.map(row => ({
+        ...row, source_hash: doc.hash,
+        ...(row.todo && doc.open_keywords ? { open_keywords: doc.open_keywords } : {}),
+        ...(counts.get(row.title)! > 1 ? { duplicate_title: true as const } : {}),
+      }));
+    });
   }
 
   openWithMeta(): { tasks: TaskView[]; filesTruncated: boolean } {

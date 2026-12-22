@@ -6,11 +6,14 @@
 import { agentDestination } from "../lib/agents.ts";
 import { h } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
-import { botById, giveSpace, go, selectBot, showChat } from "../state.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
+import { assignedPlaceLabel, canEditSharedBotSettings, teamAgentSummary, teamAgentThreads } from "../lib/rooms-team.ts";
+import { botById, giveSpace, go, selectBot, showChat, store } from "../state.ts";
 import { clearBotDetail, memoryView, setupView, triggersView } from "./bot.ts";
 import { stateText, whereText, withButtonLoading } from "./common.ts";
 import { crew } from "./crew.ts";
 import { revealInFiles } from "./menus.ts";
+import { renderTeamThreadLinks } from "./rooms-team.ts";
 import { renderBotUsageCard } from "./runs.ts";
 
 let stopSectionObserver: (() => void) | undefined;
@@ -34,15 +37,27 @@ export function renderBotSettings(id: string): Node {
     h("section", { class: "settings-section", id: `bot-${anchor}` },
       h("h2", null, title), h("p", { class: "muted" }, intro), body);
 
+  const roomsTeam = roomsEnabled("team");
+  const s = store.get();
+  const isOwner = canEditSharedBotSettings(s.user);
+  const summary = roomsTeam ? teamAgentSummary(bot, s.today) : null;
+  const activeLinks = roomsTeam ? renderTeamThreadLinks(bot, teamAgentThreads(bot, s.today)) : null;
+
   const scopeDest = agentDestination(bot);
+  const scopeLabelText = roomsTeam
+    ? (bot.kind === "page" ? "Assigned page" : bot.kind === "folder" ? "Assigned folder" : "Assigned place")
+    : "Looks after";
+  const scopeValueText = roomsTeam ? assignedPlaceLabel(bot) : whereText(bot);
   const scopeContent = [
     icon(bot.kind === "page" ? "file" : "folder", 14),
-    h("span", { class: "setup-scope-label" }, "Looks after"),
-    h("span", { class: "setup-scope-path", title: whereText(bot) }, whereText(bot)),
+    h("span", { class: "setup-scope-label" }, scopeLabelText),
+    h("span", { class: "setup-scope-path", title: scopeValueText }, scopeValueText),
   ];
   const setupEl = h("section", { class: "settings-section", id: "bot-setup" },
     h("h2", { class: "sr-only" }, "Setup"),
-    h("p", { class: "muted" }, "How this agent works, which model it thinks with, and where it may write."),
+    h("p", { class: "muted" }, roomsTeam
+      ? "Defaults for new conversations, instructions, and where this agent is assigned."
+      : "How this agent works, which model it thinks with, and where it may write."),
     bot.path
       ? h("button", {
           type: "button",
@@ -54,6 +69,16 @@ export function renderBotSettings(id: string): Node {
           },
         }, ...scopeContent, icon("chevronRight", 14, "setup-scope-chevron"))
       : h("div", { class: "setup-scope" }, ...scopeContent),
+    roomsTeam
+      ? h("div", { class: "rooms-scope-explain" },
+          h("div", { class: "rooms-scope-explain-title" }, "How this works"),
+          h("p", { class: "rooms-scope-explain-body" },
+            "This agent can read the vault. Peers flags edits outside its assignment for review."))
+      : null,
+    !isOwner
+      ? h("p", { class: roomsTeam ? "rooms-member-note" : "muted", role: "note" },
+          "Only an owner can edit agent settings, memory and triggers here. You can choose a model for your conversation.")
+      : null,
     setupView(bot));
   const memoryEl = section("memory", "Memory", "What this agent carries from one conversation to the next: a page in its folder that it reads and adds to.", memoryView(bot));
   const triggersEl = section("triggers", "Triggers", "When this agent gets to work without you. A trigger keeps one conversation unless set to start a new one each run. New triggers start switched on; pause any trigger at any time.", triggersView(bot, { showIntro: false }));
@@ -101,7 +126,7 @@ export function renderBotSettings(id: string): Node {
       class: "btn",
       onclick: () => go({ view: "page", path: bot.space!.entry }),
     }, icon("app", 14), "Open space")
-    : bot.kind !== "vault" && !bot.archived
+    : bot.kind !== "vault" && !bot.archived && (!roomsTeam || isOwner)
       ? h("button", {
         type: "button",
         class: "btn",
@@ -109,12 +134,14 @@ export function renderBotSettings(id: string): Node {
       }, icon("sparkle", 14), "Give this agent a space")
       : null;
 
-  const stateLabel = stateText(bot);
+  const stateLabel = summary
+    ? (summary.detail && !activeLinks ? `${summary.stateWord} · ${summary.detail}` : summary.stateWord)
+    : stateText(bot);
   const convLabel = `${bot.conversations} conversation${bot.conversations === 1 ? "" : "s"}`;
 
   const root = h("div", { class: "settings bot-settings" },
     h("div", { class: "bot-settings-head" },
-      crew(bot, 96, { grounded: true }),
+      crew(bot, roomsTeam ? 74 : 96, { grounded: true }),
       h("div", { class: "who" },
         h("h1", null, bot.name),
         h("p", { class: "status", title: `${stateLabel} · ${convLabel}` },
@@ -130,6 +157,7 @@ export function renderBotSettings(id: string): Node {
             showChat();
           },
         }, icon("comment", 14), "Chat"))),
+    activeLinks ? h("div", { class: "rooms-bot-active-links" }, activeLinks) : null,
     h("div", { class: "seg-bar" }, seg),
     setupEl,
     memoryEl,

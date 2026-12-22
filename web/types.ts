@@ -97,6 +97,8 @@ export type PageData = {
   owner: string;
   /** Latest history version number when this page has recorded versions (ADR 0021). */
   version?: number;
+  /** Immediately preceding retained text when the latest hash matches this read. */
+  compare?: { base_n: number; single: boolean };
   /** Version number that was current right before a restore (`POST /api/file/restore`). */
   previous_version?: number;
   /** Generated content the layout marks read-only. */
@@ -314,7 +316,7 @@ export type ThreadView = {
   trigger_id?: string;
   from_thread?: string;
   model?: { provider: string; model: string; thinking?: string };
-  ask?: { message_id?: string; question: string; answers: string[] };
+  ask?: { message_id?: string; question: string; answers: string[]; why?: string; caution?: string; source_count?: number };
 };
 
 export type LiveStep = {
@@ -337,6 +339,9 @@ export type ThreadStateEvent = { bot_id: string; thread_id: string; state: Threa
 export type LiveThreadUpdate = BotActivityEvent | ThreadStateEvent;
 
 export type TodayAsk = {
+  why?: string;
+  caution?: string;
+  source_count?: number;
   bot_id: string;
   bot: string;
   thread_id: string;
@@ -492,6 +497,8 @@ export type Mentioned = { bot_id: string; name: string; thread_id: string };
 
 export type ModelChoice = { provider: "claude" | "codex" | "antigravity"; model: string; label: string; isDefault: boolean; efforts: { id: string; label: string }[] };
 
+export type TaskList = { tasks: TaskView[]; total: number; truncated: boolean; task_file_limit?: number };
+
 export type TaskView = {
   path: string;
   line: number;
@@ -504,13 +511,26 @@ export type TaskView = {
   scheduled?: string;
   repeater?: string;
   level?: number;
+  /** For a checkbox, the closed keyword on its closest enclosing Org task, if any. */
+  closed_heading?: string;
+  /** Open choices in an explicitly configured Org workflow. */
+  open_keywords?: string[];
+  /** Page version and duplicate-title warning from the same task parse. */
+  source_hash?: string;
+  duplicate_title?: true;
+  /** Key/value pairs from an Org heading's :PROPERTIES: drawer. */
+  properties?: Record<string, string>;
   date?: string;
   bot_id: string;
   bot: string;
 };
 
 export type StateResponse = {
-  vault: { id: string; name: string; owner: string; tz: string };
+  home_pins?: string[];
+  rooms?: string[];
+  /** Optional first Home snapshot. Bot statuses are shared with the top-level list. */
+  today?: Record<string, unknown>;
+  vault: { id: string; name: string; owner: string; tz: string; connections?: boolean };
   user?: UserInfo;
   users?: UserInfo[];
   layout: Layout | null;
@@ -562,8 +582,8 @@ export type PushStatus = {
 
 export type Route =
   | { view: "today" }
-  | { view: "tasks" }
-  | { view: "needs" }
+  | ({ view: "tasks"; bot?: string } & import("../src/vault/agenda.ts").AgendaRange)
+  | { view: "needs"; updates?: boolean }
   | { view: "page"; path: string }
   | { view: "sources"; bot: string }
   | { view: "settings" }

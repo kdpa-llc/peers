@@ -1,0 +1,380 @@
+/* Calendar, including Home's read-only preview. Width follows the actual pane. */
+:root[data-rooms~="tasks"] .ra-host {
+  container: agenda / inline-size;
+  margin: 0 0 12px;
+}
+:root[data-rooms~="tasks"] .ra-host:empty { display: none; }
+:root[data-rooms~="tasks"] .ra-host button,
+:root[data-rooms~="tasks"] .ra-home button {
+  min-height: var(--tap, 44px);
+  min-width: var(--tap, 44px);
+  color: var(--rooms-ink);
+  touch-action: manipulation;
+}
+:root[data-rooms~="tasks"] .ra-modes {
+  width: min(100%, 336px);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  border-radius: 16px;
+  background: var(--rooms-soft);
+  border: 1px solid var(--rooms-line);
+}
+:root[data-rooms~="tasks"] .ra-modes button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 13px;
+  color: var(--rooms-sub);
+  font-size: .93rem;
+  font-weight: 570;
+}
+:root[data-rooms~="tasks"] .ra-modes [aria-pressed="true"] {
+  background: var(--rooms-paper);
+  color: var(--rooms-link);
+  box-shadow: var(--rooms-shadow);
+  font-weight: 680;
+}
+:root[data-rooms~="tasks"] .ra-strip {
+  margin-top: 10px;
+  border: 1px solid var(--rooms-line);
+  border-radius: var(--rooms-round);
+  padding: 4px 10px 10px;
+  background: var(--rooms-paper);
+  box-shadow: var(--rooms-shadow);
+  font-variant-numeric: tabular-nums;
+}
+:root[data-rooms~="tasks"] .ra-heading {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0 -4px 4px;
+}
+:root[data-rooms~="tasks"] .ra-heading button {
+  border-radius: 12px;
+  font-weight: 620;
+  color: var(--rooms-link);
+  padding: 4px;
+}
+:root[data-rooms~="tasks"] .ra-heading .ra-range {
+  flex: 1;
+  color: var(--rooms-ink);
+  text-wrap: balance;
+}
+:root[data-rooms~="tasks"] .ra-heading .ra-nav {
+  display: grid;
+  place-content: center;
+  flex-shrink: 0;
+}
+:root[data-rooms~="tasks"] .ra-heading .ra-today {
+  font-size: .87rem;
+  flex-shrink: 0;
+  padding-inline: 9px;
+}
+:root[data-rooms~="tasks"] .ra-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(44px, 1fr));
+  gap: 3px;
+}
+:root[data-rooms~="tasks"] .ra-days button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 74px;
+  padding: 6px 0;
+  font-size: .78rem;
+  font-weight: 550;
+  line-height: 1.15;
+  color: var(--rooms-sub);
+  border-radius: 14px;
+}
+:root[data-rooms~="tasks"] .ra-days strong { color: var(--rooms-ink); font-size: 1.08rem; }
+:root[data-rooms~="tasks"] .ra-days .ra-full-week { display: none; }
+:root[data-rooms~="tasks"] .ra-days .is-today { box-shadow: inset 0 0 0 1.5px var(--rooms-edge); }
+:root[data-rooms~="tasks"] .ra-days .has-work { color: var(--rooms-link); background: var(--rooms-wash); }
+:root[data-rooms~="tasks"] .ra-quantity {
+  font-size: .75rem;
+  padding: 3px 6px;
+  border-radius: 12px;
+  min-width: 21px;
+}
+:root[data-rooms~="tasks"] .has-work .ra-quantity {
+  background: var(--rooms-tint);
+  color: var(--rooms-link);
+  font-weight: 700;
+}
+:root[data-rooms~="tasks"] .ra-reviews {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 10px;
+}
+:root[data-rooms~="tasks"] .ra-reviews .ra-review {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: start;
+  flex: auto;
+  gap: 6px;
+  padding: 5px 9px;
+  line-height: 1.2;
+  border-radius: 14px;
+  font-size: .82rem;
+  font-weight: 500;
+  background: var(--rooms-soft);
+}
+:root[data-rooms~="tasks"] .ra-reviews .ra-number {
+  color: var(--rooms-link);
+  font-weight: 710;
+  font-variant-numeric: tabular-nums;
+  font-size: .93rem;
+}
+:root[data-rooms~="tasks"] .ra-reviews [data-agenda="deadlines"] .ra-number { color: var(--rooms-danger); }
+:root[data-rooms~="tasks"] .ra-strip button[aria-pressed="true"] {
+  color: var(--rooms-on-commit);
+  background: var(--rooms-commit);
+}
+:root[data-rooms~="tasks"] .ra-strip button[aria-pressed="true"] strong,
+:root[data-rooms~="tasks"] .ra-strip button[aria-pressed="true"] .ra-number { color: inherit; }
+:root[data-rooms~="tasks"] .ra-home .ra-week-link,
+:root[data-rooms~="tasks"] .ra-home .ra-opening {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 12px;
+  min-height: 60px;
+  padding: 8px 0;
+  text-align: start;
+  line-height: 1.36;
+  font-size: .93rem;
+  overflow-wrap: anywhere;
+}
+:root[data-rooms~="tasks"] .ra-home .ra-week-link { min-height: 48px; color: var(--rooms-link); font-weight: 600; }
+:root[data-rooms~="tasks"] .ra-home :is(.ra-opening, .ra-week-link):not(:first-child) { border-top: 1px solid var(--rooms-line); }
+:root[data-rooms~="tasks"] .ra-home .ra-opening.is-same-day {
+  border-top: 0;
+  background: linear-gradient(var(--rooms-line), var(--rooms-line)) 52px 0 / 100% 1px no-repeat;
+}
+:root[data-rooms~="tasks"] .ra-opening > svg,
+:root[data-rooms~="tasks"] .ra-week-link > svg { flex: none; color: var(--rooms-sub); }
+:root[data-rooms~="tasks"] .ra-stamp {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  min-height: 44px;
+  padding: 4px 0;
+  line-height: 1.1;
+  border-radius: 13px;
+  font-size: .75rem;
+  font-weight: 570;
+  color: var(--rooms-link);
+  background: var(--rooms-wash);
+}
+:root[data-rooms~="tasks"] .ra-stamp strong { font-size: 1.08rem; }
+:root[data-rooms~="tasks"] .ra-stamp.is-blank { min-height: 0; padding: 0; background: none; }
+:root[data-rooms~="tasks"] .is-today .ra-stamp:not(.is-blank) {
+  color: var(--rooms-on-commit);
+  background: var(--rooms-commit);
+}
+:root[data-rooms~="tasks"] .ra-subject { min-width: 0; flex: 1; }
+:root[data-rooms~="tasks"] .ra-subject strong { font-weight: 600; font-size: 1rem; letter-spacing: -.014em; line-height: 1.25; }
+:root[data-rooms~="tasks"] .ra-home { container: home-agenda / inline-size; }
+:root[data-rooms~="tasks"] .ra-home .ra-reviews { margin: 0; padding: 0 0 12px; }
+:root[data-rooms~="tasks"] .ra-meta,
+:root[data-rooms~="tasks"] .ra-caption {
+  display: block;
+  color: var(--rooms-sub);
+  margin: 3px 0 0;
+  font-size: .84rem;
+}
+:root[data-rooms~="tasks"] .ra-meta > :first-child { display: inline-flex; vertical-align: middle; margin-inline-end: 4px; }
+@container home-agenda (max-width: 470px) {
+  :root[data-rooms~="tasks"] .ra-home .ra-reviews {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+  }
+  :root[data-rooms~="tasks"] .ra-home .ra-reviews .ra-review {
+    text-align: center;
+    flex-direction: column;
+    gap: 2px;
+    font-size: .8rem;
+    text-wrap: balance;
+    padding-inline: 3px;
+    overflow-wrap: anywhere;
+  }
+}
+@container agenda (max-width: 500px) {
+  :root[data-rooms~="tasks"] .ra-strip .ra-reviews {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+  }
+  :root[data-rooms~="tasks"] .ra-modes { width: 100%; }
+  :root[data-rooms~="tasks"] .ra-strip .ra-review {
+    flex: 1 1 0;
+    flex-direction: column;
+    text-align: center;
+    padding-inline: 3px;
+    gap: 3px;
+    text-wrap: balance;
+    font-size: .78rem;
+  }
+}
+@container agenda (max-width: 348px) {
+  :root[data-rooms~="tasks"] .ra-strip .ra-review-label { max-width: 11ch; }
+  :root[data-rooms~="tasks"] .ra-days { grid-template-columns: repeat(4, minmax(44px, 1fr)); }
+  :root[data-rooms~="tasks"] .ra-days .ra-full-week { display: flex; color: var(--rooms-link); }
+  :root[data-rooms~="tasks"] .ra-days button { min-height: 63px; gap: 2px; padding-block: 4px; }
+  :root[data-rooms~="tasks"] .ra-heading .ra-range { font-size: .85rem; padding-inline: 0; }
+  :root[data-rooms~="tasks"] .ra-heading .ra-today { padding-inline: 4px; }
+}
+/* Keep all seven dates on one row when the pane has room for seven
+   full-size targets. Borrow only the outer margin on narrow phones. */
+@media (min-width: 320px) and (max-width: 380px) {
+  :root[data-rooms~="tasks"]:not([data-duo-rail="left"]):not([data-duo-rail="right"]) .ra-host:has(.ra-strip) {
+    margin-inline: min(0px, calc(50% - 157px));
+  }
+  :root[data-rooms~="tasks"] .ra-modes { max-width: calc(100vw - 26px); margin-inline: auto; }
+}
+@container agenda (min-width: 314px) and (max-width: 348px) {
+  :root[data-rooms~="tasks"] .ra-strip { padding-inline: 2px; }
+  :root[data-rooms~="tasks"] .ra-days { grid-template-columns: repeat(7, minmax(44px, 1fr)); gap: 0; }
+  :root[data-rooms~="tasks"] .ra-days .ra-full-week { display: none; }
+  :root[data-rooms~="tasks"] .ra-heading { margin-inline: 0; }
+  :root[data-rooms~="tasks"] .ra-strip .ra-reviews { margin-inline: 4px; }
+}
+@media (max-height: 690px) {
+  :root[data-rooms~="tasks"] .ra-host { margin-bottom: 0; }
+  :root[data-rooms~="tasks"] .ra-strip { margin-top: 5px; padding-block: 0 5px; }
+  :root[data-rooms~="tasks"] .ra-strip .ra-reviews { margin-top: 5px; }
+  :root[data-rooms~="tasks"] .ra-days button { min-height: 64px; gap: 1px; padding-block: 3px; }
+}
+@media (hover: hover) {
+  :root[data-rooms~="tasks"] .ra-host button:hover:not([aria-pressed="true"]),
+  :root[data-rooms~="tasks"] .ra-home button:hover { background-color: var(--rooms-tint); }
+}
+@media (forced-colors: active) {
+  :root[data-rooms~="tasks"] .ra-host button[aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -4px; }
+  :root[data-rooms~="tasks"] .ra-days .is-today { border: 1px dashed ButtonText; }
+}
+
+/* One task, two independently reviewed dates. A detail sheet can remain open below it. */
+:root[data-rooms~="tasks"] .scrim:has(+ .modal > .rt-plan) { z-index: 80; }
+:root[data-rooms~="tasks"] .modal:has(> .rt-plan) {
+  background: var(--rooms-paper);
+  color: var(--rooms-ink);
+  border-color: var(--rooms-line);
+  animation: fade-in 140ms var(--ease);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px clamp(12px, 4vw, 22px) 8px;
+}
+:root[data-rooms~="tasks"]:not([data-duo-mode="folded-l"]) .modal:has(> .rt-plan) {
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+}
+:root[data-rooms~="tasks"] .rt-plan {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-rooms~="tasks"] .rt-plan button { min-height: 44px; min-width: 44px; }
+:root[data-rooms~="tasks"] .rt-plan-head,
+:root[data-rooms~="tasks"] .rt-plan-label,
+:root[data-rooms~="tasks"] .rt-plan-input {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+:root[data-rooms~="tasks"] .rt-plan-head { color: var(--rooms-link); gap: 9px; }
+:root[data-rooms~="tasks"] .rt-plan-head h3 {
+  color: var(--rooms-ink);
+  font-weight: 660;
+  flex: 1;
+  margin: 0;
+}
+:root[data-rooms~="tasks"] .rt-plan .rt-plan-title {
+  color: var(--rooms-ink);
+  margin: 0 0 10px;
+  font-size: .95rem;
+  line-height: 1.35;
+}
+:root[data-rooms~="tasks"] .rt-plan-field {
+  border-top: 1px solid var(--rooms-line);
+  padding-bottom: 9px;
+}
+:root[data-rooms~="tasks"] .rt-plan-label label {
+  flex: 1;
+  font-weight: 640;
+  font-size: .94rem;
+}
+:root[data-rooms~="tasks"] .rt-plan-quiet,
+:root[data-rooms~="tasks"] .rt-plan-quick {
+  color: var(--rooms-link);
+  font-size: .86rem;
+  font-weight: 585;
+  border-radius: 12px;
+  padding: 0 6px;
+}
+:root[data-rooms~="tasks"] .rt-plan button:disabled { color: var(--rooms-sub); opacity: .73; }
+:root[data-rooms~="tasks"] .rt-plan input {
+  flex: 1 1 0;
+  background: var(--rooms-soft);
+  padding: 7px 11px;
+  border: 1px solid var(--rooms-control);
+  color: var(--rooms-ink);
+  font: 540 1rem/1.3 var(--font-ui);
+  border-radius: 12px;
+  min-height: 46px;
+  min-width: 0;
+  width: 100%;
+}
+:root[data-rooms~="tasks"] .rt-plan-hint {
+  display: block;
+  color: var(--rooms-sub);
+  font-size: .82rem;
+  line-height: 1.4;
+  margin: 5px 0 0;
+}
+:root[data-rooms~="tasks"] .rt-plan-summary {
+  background: var(--rooms-tint);
+  color: var(--rooms-link);
+  font-size: .9rem;
+  padding: 9px 12px;
+  line-height: 1.4;
+  border-radius: 12px;
+}
+:root[data-rooms~="tasks"] .rt-plan-summary.is-warning {
+  color: var(--rooms-warning-ink);
+  background: var(--rooms-warning);
+}
+:root[data-rooms~="tasks"] .rt-plan .actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  position: sticky;
+  inset-block-end: -8px;
+  padding-block: 9px 12px;
+  margin-top: 2px;
+  background: var(--rooms-paper);
+}
+:root[data-rooms~="tasks"] .rt-plan .btn { padding: 7px; border-radius: 13px; justify-content: center; text-align: center; }
+:root[data-rooms~="tasks"] .rt-plan .btn.primary:enabled {
+  background: var(--rooms-commit);
+  color: var(--rooms-on-commit);
+  border-color: transparent;
+}
+:root[data-rooms~="tasks"] .rt-plan .btn.primary:disabled {
+  background: var(--rooms-soft);
+  border-color: var(--rooms-line);
+}
+@media (hover: hover) {
+  :root[data-rooms~="tasks"] .rt-plan-quick:hover,
+  :root[data-rooms~="tasks"] .rt-plan-quiet:enabled:hover { background: var(--rooms-tint); }
+}
+@media (forced-colors: active) {
+  :root[data-rooms~="tasks"] .rt-plan .btn.primary:enabled { border: 1px solid ButtonText; }
+}

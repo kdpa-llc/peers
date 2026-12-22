@@ -35,7 +35,7 @@ export type MdListItem = { task: boolean | null; c: MdBlock[]; line: Lines };
 
 export type MdBlock =
   /** `todo`, `priority` and `tags` come from Org headings (`* NEXT [#A] Call the bank :admin:`). */
-  | { t: "heading"; level: number; c: MdInline[]; id: string; line: Lines; todo?: string; done?: boolean; priority?: string; tags?: string[] }
+  | { t: "heading"; level: number; orgDepth?: number; c: MdInline[]; id: string; line: Lines; todo?: string; done?: boolean; priority?: string; tags?: string[] }
   | { t: "para"; c: MdInline[]; line: Lines }
   | { t: "code"; lang: string; v: string; line: Lines }
   | { t: "quote"; c: MdBlock[]; line: Lines }

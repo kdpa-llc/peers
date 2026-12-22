@@ -2,6 +2,7 @@
 import {
   agentGroup,
   agentLine,
+  stripPageExt,
   agentNeedsYou,
   agentTreeAncestorsOf,
   agentTreeDescendantCount,
@@ -17,6 +18,8 @@ import {
 import { h } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { sidebarRequestFor } from "../lib/request-card.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
+import { canEditSharedBotSettings, teamAgentSummary, teamAgentThreads, teamAttentionIssues } from "../lib/rooms-team.ts";
 import {
   agentGroups,
   botById,
@@ -26,6 +29,8 @@ import {
   isOrdinaryMode,
   persist,
   routeAgentId,
+  selectBot,
+  showChat,
   sidebarForm,
   store,
   toggleAgentBranch,
@@ -36,10 +41,12 @@ import { agentStateMark, openAgentPlace } from "./common.ts";
 import { crew } from "./crew.ts";
 import { attachFolderDrop, openNodeMenu } from "./menus.ts";
 import { repaintSidebarAgents, requestCardTrigger } from "./request-card.ts";
+import { renderTeamAttentionBanner, renderTeamThreadLinks } from "./rooms-team.ts";
 import { attachLongPress, treeNode } from "./tree.ts";
 
 const NEEDS_FILTER = "__needs__";
 let lastRouteKey = "";
+let phoneFiltersOpen = false;
 let phoneFilter: string | null = null;
 
 type PhoneRowContext = {
@@ -56,6 +63,8 @@ type AgentRenderContext = {
   stateRows: HTMLElement[];
   onSelected: (row: HTMLElement) => void;
   phoneCtx?: PhoneRowContext;
+  roomsTeam: boolean;
+  today: State["today"];
 };
 
 function phoneContextFromToday(t: any): PhoneRowContext {
@@ -154,8 +163,48 @@ function appendAgentNode(
   let lineTone = "";
   let lineQuiet = false;
   let mark: HTMLElement | null = null;
+  let roomsStateWord = "";
+  let roomsPlace = "";
+  let roomsLinks: HTMLElement | null = null;
 
-  if (ctx.phoneCtx) {
+  if (ctx.roomsTeam) {
+    const freshSpace = ctx.phoneCtx?.spaceByBot.get(bot.id);
+    const effectiveBot: BotStatus = freshSpace
+      ? {
+          ...bot,
+          space: {
+            root: bot.space?.root ?? "",
+            entry: bot.space?.entry ?? freshSpace.entry ?? "",
+            ...(bot.space ?? {}),
+            ...(freshSpace.status !== undefined ? { status: freshSpace.status } : {}),
+            ...(freshSpace.stale !== undefined ? { stale: freshSpace.stale } : {}),
+            ...(freshSpace.problems !== undefined ? { problems: freshSpace.problems } : {}),
+            ...(freshSpace.ok !== undefined ? { ok: freshSpace.ok } : {}),
+            ...(freshSpace.built_at !== undefined ? { built_at: freshSpace.built_at } : {}),
+          },
+        }
+      : bot;
+    const summary = teamAgentSummary(effectiveBot, ctx.today);
+    roomsStateWord = summary.stateWord;
+    roomsPlace = summary.place;
+    lineText = summary.detail;
+    lineShimmer = summary.shimmer;
+    lineTone = summary.tone === "attention" ? "attention"
+      : summary.tone === "error" ? "error"
+      : summary.tone === "working" ? "working"
+      : summary.tone === "unread" ? "unread"
+      : "";
+    lineQuiet = summary.tone === "quiet" || summary.tone === "muted";
+    const markCls = summary.tone === "attention" || summary.tone === "error" ? "needs"
+      : summary.tone === "working" ? "working"
+      : summary.tone === "unread" ? "replied"
+      : "quiet";
+    mark = h("span", { class: ["state", markCls, "rooms-state-pill", `tone-${summary.tone}`] },
+      h("span", { class: "word" }, summary.stateWord));
+    const threadLinks = teamAgentThreads(effectiveBot, ctx.today);
+    roomsLinks = renderTeamThreadLinks(effectiveBot, threadLinks);
+    if (threadLinks.length > 1) lineText = threadLinks.length + " conversations";
+  } else if (ctx.phoneCtx) {
     const freshSpace = ctx.phoneCtx.spaceByBot.get(bot.id);
     const effectiveBot: BotStatus = freshSpace
       ? {
@@ -193,10 +242,26 @@ function appendAgentNode(
     mark = agentStateMark(bot, undefined, { wrapWord: true });
   }
 
-  const lastSpan = lineText
-    ? h("span", { class: ["last", lineShimmer && "shimmer-text working"] }, lineText)
+  const lastSpan = ctx.roomsTeam
+    ? h("span", { class: "rooms-agent-meta" },
+        h("span", { class: ["rooms-agent-state", `tone-${lineTone || (lineQuiet && roomsStateWord === "Quiet" ? "quiet" : "muted")}`] }, roomsStateWord),
+        lineText
+          ? [
+              h("span", { class: "sep", "aria-hidden": "true" }, " · "),
+              h("span", { class: ["last", lineShimmer && "shimmer-text working"] }, lineText),
+            ]
+          : null)
+    : (lineText
+        ? h("span", { class: ["last", lineShimmer && "shimmer-text working"] }, lineText)
+        : null);
+  // The group and name usually repeat the assignment. Keep it accessible,
+  // and show the actual path on screen when a name alone cannot identify it.
+  const redundantPlace = roomsPlace && stripPageExt(roomsPlace.split("/").at(-1) ?? "") === bot.name
+    && !store.get().bots.some((b) => b.id !== bot.id && b.name === bot.name);
+  const placeSpan = ctx.roomsTeam && roomsPlace
+    ? h("span", { class: ["rooms-agent-place", redundantPlace && "sr-only"], title: roomsPlace }, roomsPlace)
     : null;
-  const sub = closedCover
+  const sub = closedCover && !ctx.roomsTeam
     ? ((mark || lastSpan)
         ? h("span", { class: "agent-sub" },
             mark,
@@ -204,7 +269,7 @@ function appendAgentNode(
             lastSpan)
         : null)
     : lastSpan;
-  const crewSize = closedCover
+  const crewSize = ctx.roomsTeam ? (isNested ? 32 : ctx.phoneCtx ? 41 : 34) : closedCover
     ? (isNested ? 34 : 42)
     : ctx.phoneCtx
       ? (node.depth === 0 ? 52 : node.depth === 1 ? 40 : 34)
@@ -221,8 +286,19 @@ function appendAgentNode(
     crew(bot, crewSize),
     h("span", { class: "who" },
       h("span", { class: "n", title: bot.name }, bot.name),
-      sub),
-    closedCover ? null : mark);
+      ctx.roomsTeam ? " " : null, sub,
+      placeSpan ? " " : null, placeSpan),
+    closedCover || ctx.roomsTeam ? null : mark,
+    null);
+
+  if (ctx.roomsTeam) {
+    mainBtn.dataset.teamTarget = "agent:" + bot.id;
+    if (mainBtn.dataset.hasRequest) {
+      // Derive the name from the visible agent, state and question in that order.
+      mainBtn.removeAttribute("aria-label");
+      mainBtn.setAttribute("aria-description", "Opens question card");
+    }
+  }
 
   let toggleBtn: HTMLElement | null = null;
   if (hasChildren) {
@@ -285,6 +361,26 @@ function appendAgentNode(
       hasSelectedChild && "has-selected-child",
     ],
   }, mainBtn, toggleBtn, moreBtn);
+  if (roomsLinks?.childElementCount === 1) {
+    const open = roomsLinks.firstElementChild as HTMLButtonElement;
+    open.classList.add("room-thread-shortcut");
+    open.title = open.getAttribute("aria-label") ?? "Open conversation";
+    open.replaceChildren(icon("comment", 19));
+    row.insertBefore(open, moreBtn);
+    roomsLinks = null;
+  } else if (!roomsLinks && ctx.roomsTeam && ctx.phoneCtx && !bot.archived && (bot.front || bot.space?.entry)) {
+    // A quiet agent with a page still needs a direct route to chat. Opening
+    // the composer does not create a conversation or dispatch a message.
+    const label = "Chat with " + bot.name;
+    row.insertBefore(h("button", {
+      class: "room-thread-shortcut",
+      type: "button",
+      title: label,
+      "aria-label": label,
+      dataset: { teamTarget: "chat:" + bot.id },
+      onclick: () => { selectBot(bot.id, { pin: true }); showChat(); },
+    }, icon("comment", 19)), moreBtn);
+  }
   const menu = (pt: { x: number; y: number }): void => openNodeMenu(botById(bot.id)?.path ?? bot.path, bot.id, pt);
   row.oncontextmenu = (e) => {
     e.preventDefault();
@@ -301,6 +397,7 @@ function appendAgentNode(
       class: "agent-tree-node",
       dataset: { depth: String(Math.min(node.depth, 3)) },
     }, row);
+    if (roomsLinks) wrap.append(roomsLinks);
     if (selected && !isMobile()) {
       const files = agentFiles(bot, ctx.current, hasChildren ? collectDescendantIds(node) : undefined);
       if (files) wrap.append(files);
@@ -320,6 +417,7 @@ function appendAgentNode(
   }
 
   parent.append(row);
+  if (roomsLinks) parent.append(roomsLinks);
   if (selected && !isMobile()) {
     const files = agentFiles(bot, ctx.current);
     if (files) parent.append(files);
@@ -334,7 +432,7 @@ function appendAgentTree(
   for (const node of nodes) appendAgentNode(parent, node, ctx);
 }
 
-export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean } = {}): void {
+export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean; filterHost?: HTMLElement } = {}): void {
   const s = store.get();
   const phoneTab = Boolean(opts.phoneTab);
   const current = s.route.view === "page" ? s.route.path : "";
@@ -371,8 +469,15 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean } = {
     const g = agentGroup(bot);
     if (g) groupCounts.set(g, (groupCounts.get(g) ?? 0) + 1);
   }
+  const roomsTeam = roomsEnabled("team");
   const groups = agentGroups().filter((g) => (groupCounts.get(g) ?? 0) > 0);
   const listCard = h("div", { class: "list-card" });
+
+  if (roomsTeam) {
+    const issues = teamAttentionIssues(s.today, canEditSharedBotSettings(s.user));
+    const banner = renderTeamAttentionBanner(issues);
+    if (banner) frag.append(banner);
+  }
 
   if (phoneTab) {
     const phoneCtx = phoneContextFromToday(s.today);
@@ -417,15 +522,30 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean } = {
         }, g, h("span", { class: "n" }, String(groupCounts.get(g) ?? 0))));
       }
     }
-    frag.append(h("div", { class: "grp-filter", role: "group", "aria-label": "Filter team" }, chips));
+    const filter = h("div", { class: "grp-filter", role: "group", "aria-label": "Filter team" }, chips);
+    if (roomsTeam && opts.filterHost) {
+      const toggle = h("button", {
+        class: "room-team-toggle", type: "button", "aria-controls": "room-team-filter-list",
+        "aria-expanded": String(phoneFiltersOpen),
+        onclick: () => {
+          phoneFiltersOpen = !phoneFiltersOpen;
+          toggle.setAttribute("aria-expanded", String(phoneFiltersOpen));
+          filter.hidden = !phoneFiltersOpen;
+        },
+      }, h("span", null, activeFilter === NEEDS_FILTER ? "Needs you" : activeFilter ?? "Filter team"), icon("chevronDown", 16));
+      opts.filterHost.append(toggle);
+      filter.id = "room-team-filter-list";
+      filter.hidden = !phoneFiltersOpen;
+      frag.append(filter);
+    } else if (roomsTeam) {
+      const details = h("details", {
+        class: "room-team-filter",
+        ontoggle: () => { if (details.isConnected) phoneFiltersOpen = details.open; },
+      }, h("summary", null, activeFilter === NEEDS_FILTER ? "Needs you" : activeFilter ?? "Filter team", icon("chevronDown", 16)), filter) as HTMLDetailsElement;
+      details.open = phoneFiltersOpen;
+      frag.append(details);
+    } else frag.append(filter);
 
-    const visibleBots = activeFilter === NEEDS_FILTER
-      ? ordered.filter((b) => agentNeedsYou(b))
-      : activeFilter
-        ? ordered.filter((b) => agentGroup(b) === activeFilter)
-        : ordered;
-    const visibleTree = buildAgentTree(visibleBots, activeIds);
-    revealAncestors(visibleTree);
     const ctx: AgentRenderContext = {
       current,
       selectedId,
@@ -433,8 +553,30 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean } = {
       stateRows,
       onSelected: recordSelected,
       phoneCtx,
+      roomsTeam,
+      today: s.today,
     };
-    appendAgentTree(listCard, visibleTree, ctx);
+
+    function addGroup(rows: BotStatus[], title?: string) {
+      if (!rows.length) return;
+      const roots = buildAgentTree(rows, activeIds);
+      revealAncestors(roots);
+      if (!roomsTeam) { appendAgentTree(listCard, roots, ctx); return; }
+      const group = h("div", { class: "room-agent-group" });
+      if (title) listCard.append(h("h2", { class: "sec-label" }, title));
+      appendAgentTree(group, roots, ctx);
+      listCard.append(group);
+    }
+    if (roomsTeam && !activeFilter && groups.length >= 2) {
+      for (const g of groups) addGroup(ordered.filter((b) => agentGroup(b) === g), g);
+      const ungrouped = ordered.filter((b) => agentGroup(b) === null && b.kind !== "vault");
+      const vaultBots = ordered.filter((b) => b.kind === "vault");
+      addGroup([...ungrouped, ...vaultBots], ungrouped.length ? "Everything else" : "Vault");
+    } else {
+      addGroup(activeFilter === NEEDS_FILTER
+        ? ordered.filter((b) => agentNeedsYou(b))
+        : activeFilter ? ordered.filter((b) => agentGroup(b) === activeFilter) : ordered);
+    }
 
     const visibleArchived = activeFilter === NEEDS_FILTER
       ? []
@@ -459,6 +601,8 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean } = {
       expandedMap,
       stateRows,
       onSelected: recordSelected,
+      roomsTeam,
+      today: s.today,
     };
 
     if (groups.length >= 2) {

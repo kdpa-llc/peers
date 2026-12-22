@@ -6,9 +6,11 @@ import { COMPACT_TREE_COLLAPSED_KEY, findTreeNode, levelFor, NOTE_EXT, ownerOfPa
 import { api, q } from "../lib/api.ts";
 import { isCommenting } from "../lib/comments.ts";
 import { h, onOutside, replace } from "../lib/dom.ts";
+import { icon } from "../lib/icons.ts";
 import { ago, agoLong } from "../lib/time.ts";
 import { canDuoInlineTree,
   botById,
+  browseFolder,
   currentPageHeader,
   encodeRoutePath,
   fail,
@@ -43,6 +45,11 @@ import { canMarkCurrentPage, clampOverlayToDuo, confirmDialog, markToolsFor, ope
 import { crew } from "./crew.ts";
 import { commentButton, commentTray } from "./comments.ts";
 import { spaceVersionMenuItem, staleSpaceUpdateItem } from "./spacehead.ts";
+import { pinAction } from "./rooms-pins.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
+import { versionAuthor } from "../lib/rooms-reading.ts";
+import { scopedTasksMenuLabel, scopedTasksOwner } from "../lib/tasks.ts";
+import { reviewChange, type ChangeHooks } from "./rooms-reading.ts";
 
 /** Reveal a file or folder in the Files tree across desktop, drawer, and cover-rail layouts. */
 export function revealInFiles(path: string, isDir = false): void {
@@ -64,7 +71,9 @@ export function revealInFiles(path: string, isDir = false): void {
     store.set({ expanded });
     persist("expanded", JSON.stringify(expanded));
   }
-  if (isMobile()) {
+  if (roomsEnabled("shell") && isPhoneTabMode(s)) {
+    browseFolder(isDir ? path : path.split("/").slice(0, -1).join("/"), "reveal");
+  } else if (isMobile()) {
     showTab("files");
   } else if (isOrdinaryMode(s)) {
     store.set({
@@ -87,7 +96,9 @@ export function revealInFiles(path: string, isDir = false): void {
   }
   if (path) {
     requestAnimationFrame(() => {
-      document.querySelector<HTMLElement>(`.tree-scroll .tree-row[data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: "nearest" });
+      const row = document.querySelector<HTMLElement>(`.tree-scroll .tree-row[data-path="${CSS.escape(path)}"]`);
+      row?.scrollIntoView({ block: "nearest" });
+      if (roomsEnabled("shell") && isPhoneTabMode(store.get())) row?.focus({ preventScroll: true });
     });
   }
 }
@@ -425,7 +436,8 @@ async function openVersionPreview(
     fail(err);
     return;
   }
-  const who = detail.author === "external" ? "Outside Peers" : detail.author_name === "you" ? "You" : detail.author_name;
+  const who = roomsEnabled("reading") || roomsEnabled("decisions") ? versionAuthor(detail)
+    : detail.author === "external" ? "Outside Peers" : detail.author_name === "you" ? "You" : detail.author_name;
   const canDiff = !detail.deleted && detail.current_content !== null;
   const diffRows = canDiff ? diffLines(detail.current_content!, detail.content) : null;
   let mode: "diff" | "full" = diffRows ? "diff" : "full";
@@ -526,6 +538,13 @@ export async function openPageHistory(
     tabindex: -1,
   });
 
+  const roomsHistory = roomsEnabled("reading");
+  if (roomsHistory) {
+    if (sheet) el.setAttribute("aria-modal", "true");
+    el.append(h("header", { class: "rooms-history-head" },
+      h("h2", null, "History"),
+      h("button", { type: "button", class: "icon-btn", "aria-label": "Close history", onclick: () => close(true) }, icon("x", 20))));
+  }
   if (versions.length === 0) {
     el.appendChild(h("div", { class: "ver-empty" }, "No earlier versions"));
   } else {
@@ -535,8 +554,9 @@ export async function openPageHistory(
           h("div", { class: "ver-deleted", title: v.after_delete_at }, `Deleted ${agoLong(v.after_delete_at, Date.now(), "recently")}, made again`),
         );
       }
-      const bot = botById(v.author);
-      const who = v.author === "external" ? "Outside Peers" : v.author_name === "you" ? "You" : v.author_name;
+      const verifiedOnly = roomsEnabled("reading") || roomsEnabled("decisions");
+      const bot = verifiedOnly ? undefined : botById(v.author);
+      const who = verifiedOnly ? versionAuthor(v) : v.author === "external" ? "Outside Peers" : v.author_name === "you" ? "You" : v.author_name;
       const isCurrent = !isDeleted && v.current;
       const row = h("div", { class: "ver-row" },
         h("div", { class: "ver-meta", title: v.at },
@@ -623,6 +643,15 @@ export async function openPageHistory(
       e.preventDefault();
       e.stopPropagation();
       close(true);
+    } else if (roomsHistory && sheet && e.key === "Tab") {
+      const list = [...el.querySelectorAll<HTMLButtonElement>("button:enabled")];
+      const last = list.at(-1);
+      const first = list[0];
+      if (!first || !last) return;
+      if (document.activeElement === (e.shiftKey ? first : last) || !el.contains(document.activeElement)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
     }
   };
   const onHash = (): void => close(false);
@@ -645,6 +674,33 @@ export async function openPageHistory(
   closeHistoryMenu = () => close(false);
   const firstBtn = el.querySelector<HTMLButtonElement>("button");
   (firstBtn ?? el).focus();
+}
+
+const roomsChangeHooks: ChangeHooks = {
+  openHistory: (page) => void openPageHistory(page),
+  previewRestore: (path, version, onRestore) => void openVersionPreview(path, version, { isDeleted: false, canRestore: true, onRestore }),
+  restore: restorePageVersion,
+};
+
+/**
+ * Rooms reading: review how `path` changed since the text whose hash is `fromHash` (a Home
+ * receipt keeps it). Rechecks this viewer's access, compares the retained version with the
+ * current text (before → after, with time, recorded author and the exact passage), and offers
+ * Open note, an anchored comment and History. A missing comparison falls back to History.
+ * Restore is a separate, previewed action checked against the reviewed hash.
+ */
+export async function openRoomsChange(path: string, fromHash?: string): Promise<void> {
+  if (!roomsEnabled("reading")) {
+    go({ view: "page", path });
+    return;
+  }
+  // Without a retained hash there is nothing to compare: reviewChange falls back to History.
+  await reviewChange(path, fromHash ? { hash: fromHash } : {}, roomsChangeHooks);
+}
+
+/** Rooms reading: review the change since kept version `n` (the page's "what changed" base). */
+export async function openRoomsChangeSince(path: string, n: number): Promise<void> {
+  await reviewChange(path, { n }, roomsChangeHooks);
 }
 
 /** Open the Vault / Settings menu anchored to a trigger button. */
@@ -733,6 +789,7 @@ function destinationItem(bot: BotStatus): MenuItem | null {
 
 function agentLifecycleItems(bot: BotStatus): MenuItem[] {
   const s = store.get();
+  if (s.user?.role === "member") return [];
   return [
     ...(bot.path && s.archive && !bot.archived
       ? [{ label: `Move to ${s.archive}`, icon: "archive", run: () => void archiveFolder(bot.path) }]
@@ -753,14 +810,21 @@ export type AgentMenuOptions = {
   keepLive?: boolean;
   onHideChat?: () => void;
   onNewConversation?: () => void;
+  onTogglePin?: () => void;
 };
 
 /** Build consistent agent menu items for Agents list, Files folder rows, and Chat headers. */
 export function buildAgentMenuItems(bot: BotStatus, opts: AgentMenuOptions): MenuItem[] {
   const s = store.get();
   const dest = destinationItem(bot);
+  const inChat = roomsEnabled("team") && opts.context === "chat";
+  const thread = inChat && opts.openConvId && s.conversation?.thread.id === opts.openConvId
+    && s.conversation.thread.bot_id === bot.id ? s.conversation.thread : undefined;
   const needsSeparateSpaceItem = !bot.space && bot.kind !== "vault" && !bot.archived;
   const items: MenuItem[] = [
+    ...(inChat && opts.onTogglePin
+      ? [{ label: s.companionPinned ? "Unpin companion" : "Pin companion", icon: "pin", run: opts.onTogglePin }, "divider" as const]
+      : []),
     ...(opts.context === "chat" && opts.onNewConversation
       ? [{ label: "New conversation", icon: "plus", run: opts.onNewConversation }, "divider" as const]
       : []),
@@ -773,9 +837,13 @@ export function buildAgentMenuItems(bot: BotStatus, opts: AgentMenuOptions): Men
       : []),
     ...(needsSeparateSpaceItem ? [spaceActionItem(bot)!] : []),
     "divider",
-    bot.state === "working"
-      ? { label: "Stop", icon: "pause", run: () => void stopBot(bot) }
-      : { label: "Run now", icon: "play", run: () => void runBotNow(bot) },
+    ...(inChat && thread?.state === "working"
+      ? [{ label: "Stop this conversation", icon: "pause", run: () => {
+          void import("./rooms-team.ts").then(({ stopConversationThread }) => stopConversationThread(thread.id, bot)).catch(fail);
+        } }]
+      : bot.state === "working" && inChat ? []
+      : bot.state === "working" ? [{ label: "Stop", icon: "pause", run: () => void stopBot(bot) }]
+      : [{ label: "Run now", icon: "play", run: () => void runBotNow(bot) }]),
     ...(bot.kind === "folder" && bot.path
       ? [{ label: "New page…", icon: "plus", run: () => void newPage(bot.id, bot.path) }]
       : []),
@@ -808,7 +876,7 @@ export function buildAgentMenuItems(bot: BotStatus, opts: AgentMenuOptions): Men
 export function openChatMenu(
   btn: HTMLElement,
   bot: BotStatus,
-  opts: { openConvId?: string; keepLive: boolean; onHideChat: () => void; onNewConversation?: () => void },
+  opts: { openConvId?: string; keepLive: boolean; onHideChat: () => void; onNewConversation?: () => void; onTogglePin?: () => void },
 ): void {
   const r = btn.getBoundingClientRect();
   openMenu(buildAgentMenuItems(bot, { context: "chat", ...opts }), {
@@ -838,10 +906,18 @@ export function buildPageMenuItems(path: string, opts: PageMenuOptions): MenuIte
   const hasDrafts = draftCount > 0;
   const isApp = opts.page?.kind === "app";
 
+  const tasksOwner = roomsEnabled("tasks") && opts.context === "page" && opts.page
+    ? scopedTasksOwner(owner)
+    : null;
   const agentSection: MenuItem[] = [];
+  const pin = pinAction(path);
+  if (pin) agentSection.push({ label: pin.label, icon: pin.icon, run: pin.run });
   if (owner) {
     agentSection.push(
       { label: `Chat with ${owner.name}`, icon: "comment", run: () => { selectBot(owner.id, { pin: true }); showChat(); } },
+      ...(tasksOwner
+        ? [{ label: scopedTasksMenuLabel(tasksOwner.name), icon: "roomsTasks", run: () => go({ view: "tasks", bot: tasksOwner.id }) }]
+        : []),
       { label: "Agent settings", icon: "sliders", run: () => go({ view: "bot", id: owner.id }) },
     );
   }
@@ -854,7 +930,7 @@ export function buildPageMenuItems(path: string, opts: PageMenuOptions): MenuIte
         : { label: "Run now", icon: "play", run: () => void runBotNow(directBot) },
       ...agentLifecycleItems(directBot),
     );
-  } else if (NOTE_EXT.test(path)) {
+  } else if (s.user?.role !== "member" && NOTE_EXT.test(path)) {
     agentSection.push({ label: "Give this page an agent", icon: "bot", run: () => void addAgent(path) });
   }
 
@@ -1013,8 +1089,10 @@ export function openFolderMenu(
   openMenu([
     { label: "Upload files…", icon: "upload", run: () => void uploadFilesToFolder(n.path) },
     { label: "New folder…", icon: "folder", run: () => void newFolder(n.path) },
-    "divider",
-    { label: "Give this folder an agent", icon: "bot", run: () => void addAgent(n.path) },
+    ...(store.get().user?.role === "member" ? [] : [
+      "divider" as const,
+      { label: "Give this folder an agent", icon: "bot", run: () => void addAgent(n.path) },
+    ]),
   ], at);
 }
 

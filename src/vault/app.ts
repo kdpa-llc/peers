@@ -7,18 +7,23 @@ import { chmodSync, closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdir
 import { dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { BadRequest, Conflict, Forbidden, HttpError, NotFound } from "./http-errors.ts";
+import { T3Refusal } from "./t3/client.ts";
 import { AnnotationForbiddenError, Notes } from "./annotations.ts";
 import { BotRegistry, type Bot, type BotDef, type BotTrigger } from "./bots.ts";
+import { Assistants } from "./assistants.ts";
+import { prepareExchange } from "./assistant-exchange.ts";
+import { Captures } from "./capture.ts";
 import { AskConflictError, Conversations, type DisplayMessage, type ThreadView } from "./conversations.ts";
 import { DemoEngine, parseDemoStates, T3Engine, type BotEngine, type BotModel, type EngineThread, type T3OpenLinks } from "./engine.ts";
-import { FileTracker, sha256, type Attribution, type FileChange } from "./files.ts";
+import { FileTracker, sha256, type Attribution, type FileChange, type FileRow } from "./files.ts";
 import { DeletedPageConflictError, PageHistory, type PageVersionInfo } from "./history.ts";
 import { pairRunsToMessages, RunRecorder, type BotUsageReport, type LiveWork, type StoredRun, type StoredRunStep, type VaultUsageReport } from "./runs.ts";
 import { scanSearch, SEARCH_MAX_RESULTS, SearchIndex, type SearchResult } from "./search.ts";
-import { AppError, appEntry, AppGrants, AppSessions, canRead, effectiveGrant, findApp, KIT_ROOT, MANIFEST, readManifest, type AppInfo } from "./apps.ts";
+import { AppError, appListing, AppGrants, AppSessions, canRead, effectiveGrant, findApp, KIT_ROOT, MANIFEST, readManifest, type AppInfo } from "./apps.ts";
 import { AppServers, type SandboxMode } from "./appserver.ts";
 import { emptyLayout, frontPage, layoutFile, PAGE_EXT, PARA_FOLDERS, paraLayout, readLayout, suggestLayout, validateLayout, within, type Layout } from "./layout.ts";
-import { checkRead, extname, normalize, PolicyError, visibleName } from "./paths.ts";
+import { checkRead, extname, normalize, PolicyError, readVaultFileNoFollow, visibleName } from "./paths.ts";
 import { briefFactGroup, BriefWriter, type MorningBrief } from "./morning-brief.ts";
 import { PushManager } from "./push.ts";
 import { withContext, type ChatAttachmentRef } from "./messages.ts";
@@ -32,7 +37,9 @@ import {
 import { SignIns } from "./signin.ts";
 import { checkSpace, createSpace, findSpace, homeOf, SPACE_NOTES_PROMPT, SPACE_WEEKLY_PROMPT, SpaceError, spaceHash, SpaceVersions, watchableFromPath, type SpaceCheck, type SpaceVersionInfo } from "./spaces.ts";
 import { CitationIndex, fallbackTitle, type SourceCitation, type SourceRow, type TrailNote } from "./citations.ts";
-import { dateAfterDays, MAX_TASKS, nextActions, TaskIndex, type TaskView } from "./tasks.ts";
+import { HomePins } from "./home-pins.ts";
+import { homeAgenda } from "./agenda.ts";
+import { dateAfterDays, MAX_TASK_FILES, MAX_TASKS, nextActions, TaskIndex, type TaskList } from "./tasks.ts";
 import { appendTask, applyTaskAction, TaskConfirmNeededError, type TaskActionInput, type TaskActionKind } from "./task-actions.ts";
 import { validTimeZone, zonedTime } from "./schedules.ts";
 import { defaultAgentHomes, type AgentHomes } from "./t3/runtime.ts";
@@ -48,6 +55,8 @@ export type OpenVaultOptions = {
   clock?: Clock;
   /** "t3" (default), "demo", or an engine instance (tests). */
   engine?: "t3" | "demo" | BotEngine;
+  /** Dedicated, separately provisioned copy-only exchange (ADR 0057). */
+  assistantExchange?: boolean;
   /** The bots' own Claude Code and Codex config folders. */
   homes?: AgentHomes;
   t3Bin?: string;
@@ -58,7 +67,7 @@ export type OpenVaultOptions = {
   log?: (line: string) => void;
   /** How app servers are sandboxed (ADR 0007); detected when absent. "off" is for tests and development. */
   appSandbox?: SandboxMode;
-  /** Debounce window before snapshotting a space after an agent edits it (defaults to 10 s; SPACES.md P10). */
+  /** Debounce window before snapshotting a space after an agent edits it (defaults to 10 s; ADR 0011). */
   spaceSnapshotMs?: number;
   /** Test-only Web Push overrides (local HTTP push endpoint list, burst window, timeout). */
   push?: { allowedHosts?: readonly string[]; burstMs?: number; requestTimeoutMs?: number };
@@ -122,8 +131,10 @@ export class VaultApp {
   readonly vault: Vault;
   readonly registry: BotRegistry;
   readonly history: PageHistory;
+  readonly captures: Captures;
   readonly searchIndex: SearchIndex;
   readonly files: FileTracker;
+  readonly homePins: HomePins;
   readonly engine: BotEngine;
   readonly conversations: Conversations;
   readonly runs: RunRecorder;
@@ -131,6 +142,7 @@ export class VaultApp {
   readonly triggers: Triggers;
   readonly signins: SignIns;
   readonly push: PushManager;
+  readonly assistants: Assistants;
   readonly morningBrief: BriefWriter;
   readonly bus = new Bus();
   /** Capability tokens for app frames, and what the owner allowed each app (ADR 0006). */
@@ -138,7 +150,7 @@ export class VaultApp {
   readonly appGrants: AppGrants;
   /** App servers, run on demand in a sandbox (ADR 0007). */
   readonly appServers: AppServers;
-  /** Kept versions of each space (SPACES.md P10, T7.14). */
+  /** Kept versions of each space (ADR 0011). */
   readonly spaceVersions: SpaceVersions;
   private readonly spaceSnapshotMs: number;
   private readonly spaceTimers = new Map<string, NodeJS.Timeout>();
@@ -174,6 +186,12 @@ export class VaultApp {
 
   private constructor(opts: OpenVaultOptions) {
     this.root = resolve(opts.root);
+    if (opts.assistantExchange) {
+      if (!opts.stateDir || !(opts.engine === "demo" || opts.engine instanceof DemoEngine)) {
+        throw new Error("The exchange requires its own state and scripted agents.");
+      }
+      prepareExchange(this.root, opts.stateDir);
+    }
     this.atomicExclusiveFs = opts.atomicExclusiveFs;
     checkVaultRootBeforeOpen(this.root, {
       ...(opts.stateDir ? { stateDir: opts.stateDir } : {}),
@@ -213,6 +231,7 @@ export class VaultApp {
       ...(opts.searchIndex === false ? { enabled: false } : {}),
       ...(opts.log ? { log: opts.log } : {}),
     });
+    this.homePins = new HomePins(this.db, this.root, () => this.layoutValue.hidden);
     this.files = new FileTracker({
       root: this.root, db: this.db, vault: this.vault, blobDir: join(this.stateDir, "seen"), now,
       attribute: (rel) => this.attribute(rel),
@@ -229,6 +248,7 @@ export class VaultApp {
         };
       },
       hooks: [
+        this.homePins.hook,
         {
           name: "history",
           onWrite: (rec) => {
@@ -334,6 +354,18 @@ export class VaultApp {
         return { id: bot.def.id, name: bot.def.name };
       },
     });
+    this.captures = new Captures({
+      vault: this.vault, db: this.db, layout: () => this.layoutValue, now: () => now().toISOString(),
+      isDeleted: (path) => this.history.isActiveDeleted(path),
+      before: (path) => {
+        const external = this.files.touch(path, { forceNewVersion: true });
+        if (external) this.onFileChange(external);
+      },
+      after: (path, data, user) => {
+        const change = this.asActor(this.actorTag(user), () => this.files.touch(path, { forceNewVersion: true }));
+        this.finishUserWrite(path, data, change, user.id);
+      },
+    });
     this.citations = new CitationIndex({
       root: this.root,
       listFiles: () => this.vault.files().map((f) => f.path),
@@ -368,6 +400,7 @@ export class VaultApp {
       ...(opts.push?.burstMs !== undefined ? { burstMs: opts.push.burstMs } : {}),
       ...(opts.push?.requestTimeoutMs !== undefined ? { requestTimeoutMs: opts.push.requestTimeoutMs } : {}),
     });
+    this.assistants = new Assistants(this, opts.assistantExchange === true);
   }
 
   static async open(opts: OpenVaultOptions): Promise<VaultApp> {
@@ -375,6 +408,7 @@ export class VaultApp {
     app.registry.sync();
     const wasBaseline = app.files.isBaseline();
     app.scan();
+    app.assistants.proposals.recoverAll();
     if (app.files.lastScanReadRoot) {
       rememberVaultRoot(app.db, app.root);
       app.history.pruneUntracked();
@@ -602,6 +636,7 @@ export class VaultApp {
     this.layoutValue = layout;
     this.layoutError = undefined;
     this.registry.sync();
+    this.assistants.revalidate();
     this.searchIndex.sync();
     this.bus.publish("tree.changed");
     this.bus.publish("bots.changed");
@@ -625,7 +660,7 @@ export class VaultApp {
     return this.botDetail(bot.def.id, userId);
   }
 
-  /** Copy the space kit guide into Peers' state folder when missing or outdated (SPACES.md P8, T7.12). */
+  /** Copy the space kit guide into Peers' state folder when missing or outdated (ADR 0011). */
   private syncSpaceGuide(): void {
     const src = readFileSync(join(KIT_ROOT, "GUIDE.md"));
     let current: Buffer | undefined;
@@ -635,7 +670,7 @@ export class VaultApp {
     writeFileSync(this.spaceGuidePath, src, { mode: 0o600 });
   }
 
-  /** Give a folder or page agent its space: starter folder, triggers, and first conversation (SPACES.md P8, P11, P12). */
+  /** Give a folder or page agent its space: starter folder, triggers, and first conversation (ADR 0011). */
   async giveSpace(botId: string, actor?: VaultUser): Promise<{ space: { root: string; entry: string }; thread_id: string }> {
     const bot = this.requireBot(botId);
     let created;
@@ -882,6 +917,7 @@ export class VaultApp {
   }
 
   private onFileChange(c: FileChange): void {
+    this.assistants?.revalidate(c.path);
     this.triggers.onChange(c);
     this.appServers.fileChanged(c.path);
     this.bus.publish("file.changed", { paths: [c.path], author: c.author, op: c.op });
@@ -954,6 +990,7 @@ export class VaultApp {
       // The layout or an agent definition changed on disk (an editor, a sync, a bot).
       if (rel === ".peers/layout.json") this.layoutValue = this.loadLayout();
       if (!this.syncRegistryOnWatch()) return;
+      this.assistants.revalidate();
       this.bus.publish("bots.changed");
       this.bus.publish("tree.changed");
       return;
@@ -1003,6 +1040,7 @@ export class VaultApp {
         if (removed > 0) this.bus.publish("tree.changed");
       }
       this.push.tick();
+      this.assistants.store.prune();
       this.runs.maybePruneDaily();
     } finally {
       this.ticking = false;
@@ -1112,21 +1150,26 @@ export class VaultApp {
     };
   }
 
-  private spaceFileMeta(rel: string): { exists: boolean; hash?: string; time?: string } {
+  private spaceFileMeta(rel: string): { exists: boolean; hash?: string; time?: string; stamp?: string } {
     let safe: string;
     try { safe = checkRead(this.root, rel); } catch { return { exists: false }; }
     const abs = join(this.root, safe);
     let st;
     try { st = statSync(abs); } catch { return { exists: false }; }
     if (!st.isFile()) return { exists: false };
+    // A sync tool can restore the original mtime after changing the bytes.
+    // Invalidate the cached report even on a same-length, backdated edit.
+    const stamp = [st.dev, st.ino, st.size, st.mtimeMs, st.ctimeMs].join("/");
     const row = this.files.row(safe);
     if (row && row.size === st.size && row.mtime_ms === st.mtimeMs) {
-      return { exists: true, hash: row.hash, time: row.updated_at };
+      return { exists: true, hash: row.hash, time: row.updated_at, stamp };
     }
     try {
-      const hash = sha256(readFileSync(abs));
+      const read = readVaultFileNoFollow(this.root, safe, { maxBytes: MAX_FILE_BYTES });
+      if (!read) return { exists: true, stamp };
+      const hash = sha256(read.data);
       const time = row && row.hash === hash ? row.updated_at : new Date(st.mtimeMs).toISOString();
-      return { exists: true, hash, time };
+      return { exists: true, hash, time, stamp };
     } catch {
       return { exists: false };
     }
@@ -1134,24 +1177,25 @@ export class VaultApp {
 
   private checkSpaceCached(space: { root: string; entry: string }): SpaceCheck {
     const manifestRel = `${space.root}/${MANIFEST}`;
-    const manifestAbs = join(this.root, manifestRel);
     let manifestHash = "missing";
     let reads: string[] = [];
     try {
-      const raw = readFileSync(manifestAbs);
-      manifestHash = sha256(raw);
-      reads = readManifest(this.root, space.root).reads ?? [];
+      checkRead(this.root, manifestRel);
+      const manifest = readManifest(this.root, space.root);
+      manifestHash = sha256(JSON.stringify(manifest));
+      reads = manifest.reads ?? [];
     } catch {
       // Unreadable manifest yields empty reads.
     }
+    const allowed = (p: string) => !within(p, this.layoutValue.hidden) && canRead({ root: space.root, reads }, p);
     const tokenOf = (rel: string): string => {
       const m = this.spaceFileMeta(rel);
-      return m.exists ? `1:${m.hash ?? ""}:${m.time ?? ""}` : "0";
+      return m.exists ? `1:${m.hash ?? ""}:${m.time ?? ""}:${m.stamp}` : "0";
     };
     const entryToken = tokenOf(space.entry);
     const cacheId = `${space.root}\0${space.entry}`;
     const keyFor = (fromPaths: string[]): string =>
-      `${manifestHash}|${entryToken}|${fromPaths.map((p) => `${p}=${tokenOf(p)}`).join(";")}`;
+      JSON.stringify([manifestHash, entryToken, fromPaths.map(p => [p, allowed(p) ? tokenOf(p) : "denied"])]);
 
     const cached = this.spaceChecks.get(cacheId);
     if (cached && keyFor(cached.fromPaths) === cached.key) {
@@ -1159,7 +1203,7 @@ export class VaultApp {
     }
 
     const check = checkSpace(this.root, space, {
-      canRead: (p) => canRead({ root: space.root, reads }, p),
+      canRead: allowed,
       updatedAt: (p) => this.spaceFileMeta(p).time,
     });
     const pathSet = new Set<string>();
@@ -1186,7 +1230,7 @@ export class VaultApp {
     };
   }
 
-  /** Full space check report for an agent, or 404 when it has no space (SPACES.md P9, T7.13). */
+  /** Full space check report for an agent, or 404 when it has no space (ADR 0011). */
   spaceReport(botId: string): { space: Record<string, unknown>; check: SpaceCheck } {
     const bot = this.requireBot(botId);
     const space = findSpace(this.root, bot);
@@ -1195,7 +1239,7 @@ export class VaultApp {
     return { space: this.spaceSummary(space, check), check };
   }
 
-  /** Kept versions of an agent's space, newest first (SPACES.md P10, T7.14). */
+  /** Kept versions of an agent's space, newest first (ADR 0011). */
   listSpaceVersions(botId: string): { versions: SpaceVersionInfo[] } {
     const bot = this.requireBot(botId);
     const space = findSpace(this.root, bot);
@@ -1203,7 +1247,7 @@ export class VaultApp {
     return { versions: this.spaceVersions.list(bot.def.id) };
   }
 
-  /** Restore version `n` of an agent's space as a user change and snapshot it (SPACES.md P10, T7.14). */
+  /** Restore version `n` of an agent's space as a user change and snapshot it (ADR 0011). */
   restoreSpaceVersion(botId: string, n: number, actor?: VaultUser): {
     n: number | null;
     versions: SpaceVersionInfo[];
@@ -1357,6 +1401,7 @@ export class VaultApp {
     } catch (err) {
       throw new BadRequest(err instanceof Error ? err.message : String(err));
     }
+    this.assistants.revalidate();
     this.bus.publish("bots.changed", { bot_id: id });
     return this.botDetail(id, userId);
   }
@@ -1427,9 +1472,9 @@ export class VaultApp {
 
   async send(args: {
     botId: string; threadId?: string; text: string; context?: { path?: string; selection?: string; attachment_ids?: string[] };
-    model?: BotModel; askMessageId?: string; actor?: VaultUser;
+    model?: BotModel; askMessageId?: string; actor?: VaultUser; clientKey?: string; beforeDispatch?: () => void;
   }) {
-    const bot = this.requireBot(args.botId);
+    const bot = this.requireReadableBot(args.botId, args.actor);
     if (bot.archived) throw new Conflict(`${bot.def.name} is archived; restore it to talk to it`);
     const resolvedAttachments: ChatAttachmentRef[] = [];
     if (args.context?.attachment_ids?.length) {
@@ -1443,6 +1488,9 @@ export class VaultApp {
     if (!text) throw new BadRequest("message is empty");
     if (text.length > 20000) throw new HttpError(413, "message is too long");
     if (args.askMessageId && !args.threadId) throw new BadRequest("ask_message_id requires thread_id");
+    if (args.askMessageId && (text !== args.text || args.model || args.context?.path || args.context?.selection || resolvedAttachments.length)) {
+      throw new BadRequest("Send just the selected answer.");
+    }
     if (args.threadId) {
       const t = this.requireThread(args.threadId, args.actor?.id);
       if (t.bot_id !== bot.def.id) throw new BadRequest("that conversation belongs to another agent");
@@ -1459,11 +1507,12 @@ export class VaultApp {
         text,
         ...(context ? { context } : {}),
         ...(args.model ? { model: args.model } : {}),
-        ...(args.askMessageId ? { askMessageId: args.askMessageId } : {}),
+        ...(args.askMessageId ? { askMessageId: args.askMessageId, clientKey: args.clientKey, beforeDispatch: args.beforeDispatch } : {}),
         ...(args.actor ? { speaker: { id: args.actor.id, name: args.actor.name } } : {}),
       });
     } catch (err) {
       if (err instanceof AskConflictError) throw new Conflict(err.message);
+      if (args.askMessageId && err instanceof T3Refusal) throw new HttpError(422, "Answer not sent. Review the question before trying again.");
       throw err;
     }
   }
@@ -1510,19 +1559,25 @@ export class VaultApp {
     });
     const tree = prune(this.vault.tree({ skipDir: (rel) => within(rel, layout.hidden) }));
     const owners: Record<string, string> = {};
-    for (const b of this.registry.list()) if (b.path) owners[b.path] = b.def.id;
+    for (const b of this.registry.list()) {
+      if (b.path && !within(b.path, layout.hidden)) owners[b.path] = b.def.id;
+    }
     const fronts: Record<string, string> = {};
     const apps: string[] = [];
+    const spaceApps: string[] = [];
     const readonly: string[] = [];
     const sources: string[] = [];
     const walk = (n: TreeNode): void => {
       for (const c of n.children ?? []) {
         if (c.type === "dir") {
           // An app folder opens its app (ADR 0006); any other folder its front page.
-          const app = appEntry(this.root, c.path);
-          if (app) apps.push(c.path);
-          const fp = app ?? frontPage(this.root, c.path);
-          if (fp) fronts[c.path] = fp;
+          const app = appListing(this.root, c.path);
+          if (app && !within(app.path, layout.hidden)) {
+            apps.push(c.path);
+            if (app.space) spaceApps.push(c.path);
+          }
+          const fp = app?.path ?? frontPage(this.root, c.path);
+          if (fp && !within(fp, layout.hidden)) fronts[c.path] = fp;
           walk(c);
         }
         if (layout.readonly.length && within(c.path, layout.readonly) && !within(n.path, layout.readonly)) readonly.push(c.path);
@@ -1531,7 +1586,7 @@ export class VaultApp {
     };
     walk(tree);
     const rootFront = frontPage(this.root, "");
-    return { tree, owners, fronts, apps, readonly, sources, ...(rootFront ? { root_front: rootFront } : {}), inbox: layout.inbox ?? null, archive: layout.archive ?? null };
+    return { tree, owners, fronts, apps, space_apps: spaceApps, readonly, sources, ...(rootFront && !within(rootFront, layout.hidden) ? { root_front: rootFront } : {}), inbox: layout.inbox ?? null, archive: layout.archive ?? null };
   }
 
   readFile(rel: string, userId = this.primaryOwnerId): Record<string, unknown> {
@@ -1544,19 +1599,29 @@ export class VaultApp {
     const row = this.files.row(path);
     const author = row?.author ?? "external";
     const out: Record<string, unknown> = {
-      path, kind, hash: this.files.hashOf(path), author, author_name: this.authorName(author, userId),
+      path, kind, hash: kind === "page" || kind === "text" ? null : this.files.hashOf(path), author, author_name: this.authorName(author, userId),
       updated_at: row?.updated_at ?? new Date(st.mtimeMs).toISOString(),
       owner: this.registry.ownerOf(path).def.id,
       ...(within(path, this.layoutValue.readonly) ? { readonly: true } : {}),
       ...(within(path, this.layoutValue.sources) ? { source: true } : {}),
     };
     if (kind === "page" || kind === "text") {
-      const content = readFileSync(abs, "utf8");
+      const read = readVaultFileNoFollow(this.root, path, { maxBytes: MAX_FILE_BYTES });
+      if (!read) throw new NotFound(`no file ${path}`);
+      // Version checks, source anchors and seen marks belong to the text actually shown.
+      const content = read.data.toString("utf8");
+      out.hash = sha256(read.data);
       out.content = content;
       const canHaveHistory = this.history.isEligible(path, st.size);
       if (canHaveHistory) {
-        const latest = this.history.latest(path);
+        // Three metadata rows distinguish one retained change from several.
+        // Never infer a comparison from version numbers, which can have gaps,
+        // or offer a shortcut across a deletion or an unindexed outside edit.
+        const [latest, previous, older] = this.history.list(path, 3);
         if (latest) out.version = latest.n;
+        if (latest && previous && latest.hash === out.hash && previous.hash !== out.hash && !latest.after_delete_at) {
+          out.compare = { base_n: previous.n, single: !older };
+        }
       }
       const change = this.files.changeFor(path, content, userId);
       if (change) {
@@ -1965,8 +2030,10 @@ export class VaultApp {
     let mode: number;
     let diskData: Buffer;
     try {
-      mode = lstatSync(abs).mode & 0o777;
-      diskData = readFileSync(abs);
+      const read = readVaultFileNoFollow(this.root, path, { maxBytes: MAX_FILE_BYTES });
+      if (!read) throw new Error("File too large");
+      mode = read.stat.mode & 0o777;
+      diskData = read.data;
     } catch {
       throw new NotFound(`no file ${path}`);
     }
@@ -1989,8 +2056,9 @@ export class VaultApp {
     let change: FileChange | undefined;
     this.asActor(tag, () => {
       try {
-        writeFileSync(tmp, data, { mode });
+        writeFileSync(tmp, data, { mode, flag: "wx" });
         chmodSync(tmp, mode);
+        if (expectHash && this.files.hashOf(path) !== expectHash) throw new Conflict("Page changed. Review this action again.");
         renameSync(tmp, abs);
       } catch (err) {
         try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
@@ -2096,8 +2164,8 @@ export class VaultApp {
   /** The user has seen this file as it is (when `hash` still matches). */
   markSeen(rel: string, hash?: string, userId = this.primaryOwnerId): boolean {
     const path = checkRead(this.root, rel);
-    if (hash && this.files.hashOf(path) !== hash) return false;
-    const ok = !!this.files.markSeen(path, undefined, userId);
+    const ok = !!this.files.markSeen(path, undefined, userId, hash);
+    if (!ok) return false;
     this.bus.publish("seen.changed", { path }, { userId });
     this.bus.publish("today.changed", {}, { userId });
     return ok;
@@ -2344,10 +2412,13 @@ export class VaultApp {
 
   // ------------------------------------------------------------------ overview
 
-  tasks(): { tasks: TaskView[]; total: number; truncated: boolean } {
+  tasks(): TaskList {
     const { tasks: all, filesTruncated } = this.taskIndex.openWithMeta();
     const truncated = all.length > MAX_TASKS;
-    return { tasks: truncated ? all.slice(0, MAX_TASKS) : all, total: all.length, truncated: truncated || filesTruncated };
+    return {
+      tasks: truncated ? all.slice(0, MAX_TASKS) : all, total: all.length, truncated: truncated || filesTruncated,
+      ...(filesTruncated ? { task_file_limit: MAX_TASK_FILES } : {}),
+    };
   }
 
   /** Append a new open task to a writable Markdown or Org page (with Undo support). */
@@ -2359,7 +2430,7 @@ export class VaultApp {
     path: string;
     hash: string;
     previous_version?: number;
-    tasks: { tasks: TaskView[]; total: number; truncated: boolean };
+    tasks: TaskList;
   } {
     const path = this.checkTaskWritablePath(req.path);
     const abs = join(this.root, path);
@@ -2369,8 +2440,10 @@ export class VaultApp {
     let mode: number;
     let diskData: Buffer;
     try {
-      mode = lstatSync(abs).mode & 0o777;
-      diskData = readFileSync(abs);
+      const read = readVaultFileNoFollow(this.root, path, { maxBytes: MAX_FILE_BYTES });
+      if (!read) throw new Error("File too large");
+      mode = read.stat.mode & 0o777;
+      diskData = read.data;
     } catch {
       throw new NotFound(`no file ${path}`);
     }
@@ -2384,7 +2457,7 @@ export class VaultApp {
     });
     if (!res.ok) throw new BadRequest(res.message);
 
-    const newHash = this.writeUserFileAtomic(path, abs, mode, Buffer.from(res.text, "utf8"), actor);
+    const newHash = this.writeUserFileAtomic(path, abs, mode, Buffer.from(res.text, "utf8"), actor, beforeHash);
     return {
       ok: true,
       path,
@@ -2396,7 +2469,7 @@ export class VaultApp {
 
   /** Edit one Markdown or Org task in place as a user change with PageHistory undo support. */
   actOnTask(
-    req: { path: string; line: number; title: string; action: TaskActionKind; date?: string | null; todo?: string; force?: boolean },
+    req: TaskActionInput & { path: string; expect_hashes?: Record<string, string> },
     actor?: VaultUser,
   ): {
     ok: true;
@@ -2406,9 +2479,11 @@ export class VaultApp {
     previous_version?: number;
     repeated?: boolean;
     next_date?: string;
-    tasks: { tasks: TaskView[]; total: number; truncated: boolean };
+    tasks: TaskList;
   } {
     const path = this.checkTaskWritablePath(req.path);
+    if (req.action === "dates" && (!req.expect_hashes || !Object.hasOwn(req.expect_hashes, path)
+      || Object.keys(req.expect_hashes).length !== 1)) throw new BadRequest("Review this file before changing dates.");
     const abs = join(this.root, path);
     const preChange = this.files.touch(path, { forceNewVersion: true });
     if (preChange) this.onFileChange(preChange);
@@ -2416,23 +2491,31 @@ export class VaultApp {
     let mode: number;
     let diskData: Buffer;
     try {
-      mode = lstatSync(abs).mode & 0o777;
-      diskData = readFileSync(abs);
+      const read = readVaultFileNoFollow(this.root, path, { maxBytes: MAX_FILE_BYTES });
+      if (!read) throw new Error("File too large");
+      mode = read.stat.mode & 0o777;
+      diskData = read.data;
     } catch {
       throw new NotFound(`no file ${path}`);
     }
     const beforeHash = sha256(diskData);
     const previousVersion = this.history.findByHash(path, beforeHash);
 
+    if (req.expect_hashes && req.expect_hashes[path] !== beforeHash) {
+      throw new Conflict(req.action === "delete" ? "The page changed. Review the deletion again." : "The page changed. Refresh and review the task again.");
+    }
     const input: TaskActionInput = {
       action: req.action,
       line: req.line,
       title: req.title,
+      ...(req.dates !== undefined ? { dates: req.dates } : {}),
       ...(req.date !== undefined ? { date: req.date } : {}),
       ...(req.todo !== undefined ? { todo: req.todo } : {}),
       ...(req.force ? { force: true } : {}),
     };
-    const res = applyTaskAction(diskData.toString("utf8"), path, input, { now: this.clock.now(), tz: this.settings.tz });
+    const res = applyTaskAction(diskData.toString("utf8"), path, input, {
+      now: this.clock.now(), tz: this.settings.tz, exactOnly: !!req.expect_hashes,
+    });
     if (!res.ok) {
       if (res.reason === "needs_confirm") throw new TaskConfirmNeededError(res.message, res.detail);
       if (res.reason === "not_found" || res.reason === "ambiguous") throw new Conflict(res.message);
@@ -2452,7 +2535,7 @@ export class VaultApp {
     }
 
     const outData = Buffer.from(res.text, "utf8");
-    const newHash = this.writeUserFileAtomic(path, abs, mode, outData, actor);
+    const newHash = this.writeUserFileAtomic(path, abs, mode, outData, actor, beforeHash);
     return {
       ok: true,
       path,
@@ -2473,16 +2556,18 @@ export class VaultApp {
       todo?: string;
       force?: boolean;
       items: { path: string; line: number; title: string }[];
+      expect_hashes?: Record<string, string>;
     },
     actor?: VaultUser,
   ): {
     ok: true;
     applied: number;
+    confirmed: { path: string; line: number; title: string; repeated?: boolean; next_date?: string }[];
     repeated: number;
     needs_confirm: { path: string; line: number; title: string; message: string; detail: string }[];
     failed: { path: string; line: number; title: string; error: string }[];
     undo: { path: string; n: number; hash: string }[];
-    tasks: { tasks: TaskView[]; total: number; truncated: boolean };
+    tasks: TaskList;
   } {
     if (!Array.isArray(req.items) || req.items.length === 0) {
       throw new BadRequest("at least one task is required");
@@ -2495,7 +2580,7 @@ export class VaultApp {
     const failed: { path: string; line: number; title: string; error: string }[] = [];
     const needsConfirm: { path: string; line: number; title: string; message: string; detail: string }[] = [];
     const undo: { path: string; n: number; hash: string }[] = [];
-    let applied = 0;
+    const confirmed: { path: string; line: number; title: string; repeated?: boolean; next_date?: string }[] = [];
     let repeated = 0;
 
     for (const raw of req.items) {
@@ -2514,7 +2599,7 @@ export class VaultApp {
       byPath.set(safePath, list);
     }
 
-    const opts = { now: this.clock.now(), tz: this.settings.tz };
+    const opts = { now: this.clock.now(), tz: this.settings.tz, exactOnly: !!req.expect_hashes };
     for (const [path, fileItems] of byPath) {
       // Edit bottom-to-top within each file so deleting/inserting lines preserves earlier line numbers.
       const ordered = [...fileItems].sort((a, b) => b.line - a.line);
@@ -2525,8 +2610,10 @@ export class VaultApp {
       let mode: number;
       let diskData: Buffer;
       try {
-        mode = lstatSync(abs).mode & 0o777;
-        diskData = readFileSync(abs);
+        const read = readVaultFileNoFollow(this.root, path, { maxBytes: MAX_FILE_BYTES });
+        if (!read) throw new Error("File too large");
+        mode = read.stat.mode & 0o777;
+        diskData = read.data;
       } catch {
         for (const it of ordered) failed.push({ ...it, error: `no file ${path}` });
         continue;
@@ -2534,6 +2621,12 @@ export class VaultApp {
       const beforeHash = sha256(diskData);
       const previousVersion = this.history.findByHash(path, beforeHash);
 
+      if (req.expect_hashes && req.expect_hashes[path] !== beforeHash) {
+        const error = req.action === "delete" ? "Page changed. Review the deletion again." : "Page changed. Refresh and review these tasks again.";
+        for (const it of ordered) failed.push({ ...it, error });
+        continue;
+      }
+      const accepted: typeof confirmed = [];
       let currentText = diskData.toString("utf8");
       let fileChanged = false;
       for (const it of ordered) {
@@ -2558,8 +2651,7 @@ export class VaultApp {
           }
           continue;
         }
-        applied++;
-        if (res.repeated) repeated++;
+        accepted.push({ ...it, ...(res.repeated ? { repeated: true, next_date: res.nextDate } : {}) });
         if (res.changed) {
           currentText = res.text;
           fileChanged = true;
@@ -2568,12 +2660,20 @@ export class VaultApp {
 
       if (fileChanged) {
         const outData = Buffer.from(currentText, "utf8");
-        const newHash = this.writeUserFileAtomic(path, abs, mode, outData, actor);
-        if (previousVersion !== undefined) undo.push({ path, n: previousVersion, hash: newHash });
+        try {
+          const newHash = this.writeUserFileAtomic(path, abs, mode, outData, actor, beforeHash);
+          if (previousVersion !== undefined) undo.push({ path, n: previousVersion, hash: newHash });
+        } catch (err) {
+          if (!(err instanceof Conflict)) throw err;
+          for (const { path, title, line } of accepted) failed.push({ path, line, title, error: err.message });
+          continue;
+        }
       }
+      confirmed.push(...accepted);
+      repeated += accepted.filter((it) => it.repeated).length;
     }
 
-    return { ok: true, applied, repeated, needs_confirm: needsConfirm, failed, undo, tasks: this.tasks() };
+    return { ok: true, applied: confirmed.length, confirmed, repeated, needs_confirm: needsConfirm, failed, undo, tasks: this.tasks() };
   }
 
   private checkTaskWritablePath(rel: string): string {
@@ -2588,15 +2688,16 @@ export class VaultApp {
     return path;
   }
 
-  private writeUserFileAtomic(path: string, abs: string, mode: number, data: Buffer, actor?: VaultUser): string {
+  private writeUserFileAtomic(path: string, abs: string, mode: number, data: Buffer, actor?: VaultUser, expectHash?: string): string {
     const tag = this.actorTag(actor);
     const viewerId = actor?.id ?? this.primaryOwnerId;
     const tmp = `${abs}.${randomBytes(4).toString("hex")}.peers-tmp`;
     let change: FileChange | undefined;
     this.asActor(tag, () => {
       try {
-        writeFileSync(tmp, data, { mode });
+        writeFileSync(tmp, data, { mode, flag: "wx" });
         chmodSync(tmp, mode);
+        if (expectHash && this.files.hashOf(path) !== expectHash) throw new Conflict("Page changed. Review this action again.");
         renameSync(tmp, abs);
       } catch (err) {
         try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
@@ -2604,15 +2705,19 @@ export class VaultApp {
       }
       change = this.files.touch(path, { forceNewVersion: true });
     });
+    this.finishUserWrite(path, data, change, viewerId);
+    return sha256(data);
+  }
+
+  private finishUserWrite(path: string, data: Buffer, change: FileChange | undefined, viewerId: string): void {
     this.taskIndex.invalidate(path);
     if (change) this.onFileChange(change);
     this.files.markSeen(path, data, viewerId);
     this.bus.publish("seen.changed", { path }, { userId: viewerId });
     this.bus.publish("today.changed", {});
-    return sha256(data);
   }
 
-  /** Sources an agent's notes cite, plus sources inside its home, newest first (SPACES.md P2, P3). */
+  /** Sources an agent's notes cite, plus sources inside its home, newest first (ADR 0011). */
   sourcesFor(botId: string): { sources: SourceRow[]; notes: number; truncated: boolean } {
     const bot = this.requireBot(botId);
     const layout = this.layoutValue;
@@ -2680,7 +2785,7 @@ export class VaultApp {
     return { sources, notes: ownedPages.length, truncated };
   }
 
-  /** The notes behind a card (`path` or `path#heading`) and the sources they cite (SPACES.md P6). */
+  /** The notes behind a card (`path` or `path#heading`) and the sources they cite (ADR 0011). */
   trail(botId: string, from: string[]): { notes: TrailNote[] } {
     const bot = this.requireBot(botId);
     const layout = this.layoutValue;
@@ -2783,8 +2888,12 @@ export class VaultApp {
     );
   }
 
-  today(userId = this.primaryOwnerId): Record<string, unknown> {
-    const home = this.homeData(userId);
+  today(userId = this.primaryOwnerId, options: { rooms?: boolean; visit?: boolean; evidence?: boolean } = {}): Record<string, unknown> {
+    const home: Record<string, unknown> = this.homeData(userId, { ...options, fullNeeds: options.rooms });
+    if (options.rooms && this.getUser(userId)?.role === "owner") {
+      const pending = this.assistants.proposals.list(userId,true);
+      if (pending.length) home.connection_reviews = pending.map(({reason: _reason,...item}) => item);
+    }
     if (!this.settingsValue.brief?.enabled || this.getUser(userId)?.role !== "owner") return home;
     const brief = this.morningBrief.today();
     return brief ? { ...home, brief } : home;
@@ -2792,7 +2901,7 @@ export class VaultApp {
 
   private briefFacts(day: string, previous?: MorningBrief): string[] {
     const userId = this.primaryOwnerId;
-    const home = this.homeData(userId, true);
+    const home = this.homeData(userId, { fullNeeds: true });
     const { needs_you: needs } = home;
     const names = (id: string): string => this.registry.get(id)?.def.name ?? id;
     const factGroups: string[] = [];
@@ -2840,14 +2949,29 @@ export class VaultApp {
     return factGroups;
   }
 
-  private homeData(userId: string, fullNeeds = false) {
-    const bots = this.registry.list();
+  private homeData(userId: string, options: {
+    fullNeeds?: boolean; rooms?: boolean; visit?: boolean; evidence?: boolean;
+  }) {
+    const { fullNeeds = false, rooms = false, visit = false, evidence = true } = options;
+    const viewer = this.getUser(userId);
+    const admin = !rooms || viewer?.role === "owner";
+    const bots = rooms ? this.readableBots(viewer) : this.registry.list();
+    const active = new Set(bots.filter((b) => !b.archived).map((b) => b.def.id));
     const names = (id: string): string => this.registry.get(id)?.def.name ?? id;
     const threads = this.conversations.all(userId).filter((t) => !t.archived && (t.origin !== "brief" || t.state === "waiting"));
     const day = 24 * 3600_000;
     const now = this.clock.now().getTime();
-    const unseen = this.files.unseen(60, userId);
-    const openTasks = this.taskIndex.open();
+    const recent = rooms ? this.files.recentForHome(userId, path => within(path, this.layoutValue.hidden)) : null;
+    const unseen = recent?.files ?? this.files.unseen(60, userId);
+    const change = (f: FileRow) => ({
+      path: f.path, author: f.author, author_name: this.authorName(f.author, userId), at: f.updated_at,
+      created: !this.files.seenHash(f.path, userId), kind: kindOf(f.path),
+    });
+    const review = rooms ? this.files.outsideReview(userId,
+      (path) => within(path, this.layoutValue.hidden), (path) => within(path, this.layoutValue.sources),
+      visit ? Infinity : 60) : null;
+    const { tasks: openTasks, filesTruncated } = this.taskIndex.openWithMeta();
+    const today = rooms ? dateAfterDays(this.clock.now(), this.settingsValue.tz, 0) : "";
     const spaces: {
       bot_id: string;
       bot: string;
@@ -2885,11 +3009,25 @@ export class VaultApp {
       if (ta !== tb) return tb - ta;
       return a.bot.localeCompare(b.bot);
     });
-    const openAsks = this.conversations.openAsks();
+    const visible = rooms ? threads.filter((t) => active.has(t.bot_id)) : threads;
+    const openAsks = this.conversations.openAsks(rooms ? visible : undefined);
     const asked = new Set(openAsks.map((a) => a.thread_id));
     return {
+      ...(rooms ? {
+        checked_at: this.clock.now().toISOString(),
+        agenda: homeAgenda(openTasks.slice(0, MAX_TASKS), today),
+        home_pins: this.homePins.list(userId),
+        ...(filesTruncated ? { task_file_limit: MAX_TASK_FILES }
+          : { tasks_overdue: openTasks.filter((t) => t.date && t.date < today).length }),
+        receipts: this.conversations.decisions.recent(userId, new Set(visible.map((t) => t.id)))
+          .map((r) => ({ ...r, bot_id: this.conversations.botOf(r.thread_id) })),
+        working: visible.filter((t) => t.state === "working").map((t) => ({
+          bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title, at: t.updated_at, activity: t.activity,
+        })),
+      } : {}),
       needs_you: {
         asks: openAsks.map((a) => ({
+          ...(rooms && evidence ? this.conversations.questionSummary(a.thread_id, a.message_id) : {}),
           bot_id: a.bot_id,
           bot: names(a.bot_id),
           thread_id: a.thread_id,
@@ -2898,30 +3036,30 @@ export class VaultApp {
           answers: a.answers,
           at: a.at,
         })),
-        replies: threads.filter((t) => t.unread && t.origin !== "trigger" && t.state !== "failed" && !asked.has(t.id))
+        replies: visible.filter((t) => t.unread && (!rooms || (t.state !== "working" && t.state !== "waiting")) && t.origin !== "trigger" && t.state !== "failed" && !asked.has(t.id))
           .sort((a, b) => (b.last_run_at ?? "").localeCompare(a.last_run_at ?? ""))
           .slice(0, fullNeeds ? undefined : 10)
           .map((t) => ({ bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title, at: t.last_run_at })),
-        waiting: threads.filter((t) => t.state === "waiting").map((t) => ({ bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title })),
-        failures: threads.filter((t) => t.state === "failed" && now - Date.parse(t.updated_at) < day)
+        waiting: visible.filter((t) => t.state === "waiting").map((t) => ({ ...(rooms ? { at: t.updated_at } : {}), bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title })),
+        failures: visible.filter((t) => t.state === "failed" && now - Date.parse(t.updated_at) < day)
           .map((t) => ({ bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title, detail: t.error, at: t.updated_at })),
         notes: this.notes.unresolved(userId).slice(0, fullNeeds ? undefined : 10),
-        review: bots.filter((b) => b.def.needs_review).map((b) => ({ bot_id: b.def.id, bot: b.def.name })),
-        invalid: [
+        review: bots.filter((b) => admin && b.def.needs_review).map((b) => ({ bot_id: b.def.id, bot: b.def.name })),
+        invalid: !admin ? [] : [
           ...(this.layoutError ? [{ folder: ".peers/layout.json", reason: this.layoutError }] : []),
           ...[...this.registry.invalid.entries()].map(([folder, reason]) => ({ folder, reason })),
         ],
-        lost: [...this.registry.lost.values()].map((d) => ({ bot_id: d.id, bot: d.name, path: d.path ?? "" })),
-        outside_scope: unseen.filter((f) => f.outside_scope).map((f) => ({
+        lost: !admin ? [] : [...this.registry.lost.values()].map((d) => ({ bot_id: d.id, bot: d.name, path: d.path ?? "" })),
+        ...(review ? { outside_remaining: review.remaining } : {}),
+        outside_scope: (review?.items ?? unseen.filter((f) => f.outside_scope)).map((f) => ({
+          ...(rooms ? { hash: f.hash } : {}),
           path: f.path, bot_id: f.author, bot: names(f.author), at: f.updated_at,
           ...(within(f.path, this.layoutValue.sources) ? { source: true } : {}),
         })),
         spaces: spaces.filter((s) => !s.ok),
       },
-      changes: unseen.slice(0, 30).map((f) => ({
-        path: f.path, author: f.author, author_name: this.authorName(f.author, userId), at: f.updated_at,
-        created: !this.files.seenHash(f.path, userId), kind: kindOf(f.path),
-      })),
+      changes: unseen.slice(0, 30).map(change),
+      ...(recent?.notes ? { recent_notes: recent.notes.map(change) } : {}),
       coming_up: this.triggers.coming(),
       next_actions: nextActions(openTasks, this.clock.now(), this.settingsValue.tz),
       tasks_open: openTasks.length,
@@ -3025,17 +3163,7 @@ export function writeFileAtomicExclusive(
   }
 }
 
-export class HttpError extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
-export class NotFound extends HttpError { constructor(m: string) { super(404, m); } }
-export class Conflict extends HttpError { constructor(m: string) { super(409, m); } }
-export class BadRequest extends HttpError { constructor(m: string) { super(400, m); } }
-export class Forbidden extends HttpError { constructor(m: string) { super(403, m); } }
+export { BadRequest, Conflict, Forbidden, HttpError, NotFound } from "./http-errors.ts";
 
 export function statusFor(err: unknown): number {
   if (err instanceof HttpError) return err.status;

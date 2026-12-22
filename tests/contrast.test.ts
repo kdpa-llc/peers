@@ -160,16 +160,19 @@ const KIT_PAIRS: Pair[] = [
   { fg: "--text", bg: "--surface-2", min: 3 },
 ];
 
-test("all space kit (web/kit/kit.css) colour pairs meet WCAG 2 contrast in day and night themes", () => {
+test("all space kit (web/kit/kit.css) colour pairs meet WCAG 2 contrast in day and night themes, also inside Rooms", () => {
   const css = readFileSync(KIT_PATH, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const themes: Record<Theme, Map<string, string>> = {
-    day: extractBlock(css, ':root, html[data-theme="day"] {'),
-    night: extractBlock(css, 'html[data-theme="night"] {'),
+  const day = extractBlock(css, ':root, html[data-theme="day"] {');
+  const night = extractBlock(css, 'html[data-theme="night"] {');
+  const themes = {
+    day,
+    night,
+    "rooms day": new Map([...day, ...extractBlock(css, 'html:where([data-look="rooms"])[data-theme="day"] {')]),
+    "rooms night": new Map([...night, ...extractBlock(css, 'html:where([data-look="rooms"])[data-theme="night"] {')]),
   };
 
   const failures: string[] = [];
-  for (const theme of ["day", "night"] as const) {
-    const tokens = themes[theme];
+  for (const [theme, tokens] of Object.entries(themes)) {
     const surfaceRaw = tokens.get("--surface");
     assert.ok(surfaceRaw, `missing --surface in kit.css ${theme}`);
     const surface = parseHex(surfaceRaw);
@@ -249,4 +252,38 @@ test("space kit .pk-ms .pk-pt upcoming marker uses --field-line and clears 3:1 o
     }
   }
   assert.deepEqual(failures, [], `Kit .pk-ms .pk-pt contrast failures:\n${failures.join("\n")}`);
+});
+
+test("Rooms text, answer outlines and focus indicators keep their contrast in both palettes and Neutral", () => {
+  const css = readFileSync(join(import.meta.dirname, "..", "web", "styles", "rooms.css"), "utf8");
+  const selectors = [":root[data-rooms] {", ':root[data-rooms][data-theme="night"] {'];
+  const neutral = extractBlock(css, ":root[data-rooms][data-rooms-neutral] {");
+  const failures: string[] = [];
+  for (const selector of selectors) for (const muted of [false, true]) {
+    const tokens = extractBlock(css, selector);
+    if (muted) for (const [k, v] of neutral) tokens.set(k, v);
+    const value = (token: string) => {
+      const v = tokens.get("--rooms-" + token);
+      assert.ok(v, "Missing Rooms token " + token);
+      const alias = /^var\((--rooms-[\w-]+)\)$/.exec(v);
+      return parseHex(alias ? tokens.get(alias[1]!)! : v);
+    };
+    const check = (fg: string, bg: string, min = 4.5) => {
+      const actual = ratio(value(fg), value(bg));
+      if (actual < min) failures.push([selector, muted ? "neutral" : "tinted", fg, bg, actual.toFixed(2), min].join(" "));
+    };
+    for (const panel of ["canvas", "paper", "soft", "wash", "tint"]) {
+      for (const fg of ["ink", "sub", "link", "danger", "replied"]) check(fg, panel);
+      check("edge", panel, 3);
+      check("control", panel, 3);
+    }
+    for (const fg of ["ink", "sub", "link"]) check(fg, "sky");
+    check("ink", "answer");
+    check("link", "answer");
+    check("edge", "answer", 3);
+    check("warning-ink", "warning");
+    check("on-commit", "commit");
+    check("on-message", "message");
+  }
+  assert.deepEqual(failures, []);
 });

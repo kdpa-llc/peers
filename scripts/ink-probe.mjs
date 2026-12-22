@@ -28,7 +28,7 @@ export async function startDemo(root, port, prepare = () => {}, { demoStates = "
   const origin = `http://127.0.0.1:${port}`;
   cpSync(join(root, "examples/vault"), vault, { recursive: true });
   prepare(vault);
-  const cli = ["--no-warnings", join(root, "src/cli/main.ts")];
+  const cli = ["--experimental-strip-types", "--no-warnings", join(root, "src/cli/main.ts")];
   const server = spawn(process.execPath, [...cli, "serve", vault, "--scripted", "--port", String(port), "--state-dir", state], {
     cwd: root, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, USER: "sam", PEERS_APP_SANDBOX: "off", PEERS_DEMO_STATES: demoStates },
   });

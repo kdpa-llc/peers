@@ -3,6 +3,7 @@ import { agentLine, dockLine, teamRowInfo } from "../lib/agents.ts";
 import { h, onOutside, replace, type Child } from "../lib/dom.ts";
 import { readSafeAreaInsets } from "../lib/duo-browser.ts";
 import { icon } from "../lib/icons.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
 import { finishAfterMotion } from "../lib/motion.ts";
 import { currentCommentTools, go, isDuoOpenRail, isMobile, selectBot, showChat, store, type State, type Tool } from "../state.ts";
 import type { BotStatus } from "../types.ts";
@@ -95,9 +96,12 @@ export function draftNoteCount(s: Pick<State, "page" | "notes">): number {
 
 /** Open an agent consistently across Home, Agents, and search lists. */
 export function openAgent(bot: BotStatus): void {
-  if (bot.space) {
+  // On Team the name opens the assigned place. A page agent and a
+  // folder with a front page both have a destination without a Space.
+  const entry = bot.space?.entry ?? (roomsEnabled("team") ? bot.front : undefined);
+  if (entry) {
     selectBot(bot.id);
-    go({ view: "page", path: bot.space.entry });
+    go({ view: "page", path: entry });
     return;
   }
   if (isMobile()) {

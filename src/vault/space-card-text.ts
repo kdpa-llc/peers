@@ -24,6 +24,7 @@ const BARE_VALUE = /[^\t\n\f\r <>]+/y;
 const CHARACTER_REFERENCE = /&(?:#([xX][0-9a-fA-F]+|[0-9]+);?|([A-Za-z][A-Za-z0-9]{0,30};?))/g;
 
 function decode(text: string, inAttribute = false): string {
+  if (!text.includes("&")) return text;
   return text.replace(CHARACTER_REFERENCE, (ref: string, numeric: string | undefined, named: string | undefined, offset: number) => {
     if (named) {
       // The first match is the longest one, including legacy names without a semicolon.
@@ -53,6 +54,7 @@ function readAt(pattern: RegExp, html: string, at: number): string {
 // Only look ahead from the current cursor. An unfinished quote consumes the
 // rest of the input, so embedded '<' characters never restart that scan.
 function readAttributes(html: string, at: number): { end: number; attrs?: Map<string, string>; selfClosing?: boolean } {
+  if (html[at] === "<" || at === html.length) return { end: at };
   const attrs = new Map<string, string>();
   while (at < html.length) {
     at += readAt(TAG_SPACE, html, at).length;
@@ -79,7 +81,11 @@ function readAttributes(html: string, at: number): { end: number; attrs?: Map<st
       }
     }
     const name = key.toLowerCase();
-    if (!attrs.has(name)) attrs.set(name, decode(value, true));
+    // Page locations, hashes and SVG attributes can dwarf the comment text.
+    // Scan their quotes above, but only decode attributes used by the projection.
+    if ((name === "class" || name === "style" || name === "hidden" || name === "data-card") && !attrs.has(name)) {
+      attrs.set(name, decode(value, true));
+    }
   }
   return { end: at };
 }

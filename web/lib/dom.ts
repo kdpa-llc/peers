@@ -137,3 +137,19 @@ export function watchKeyboard(update: () => void): () => void {
     window.removeEventListener("resize", update);
   };
 }
+
+/** Hold the visible passage across a change of reading width, including on WebKit. */
+export function readingAnchor(scroll: HTMLElement): (() => void) | null {
+  const top = scroll.getBoundingClientRect().top;
+  const block = Array.from(scroll.querySelectorAll<HTMLElement>(".md-block")).find((b) => b.getBoundingClientRect().bottom > top + 4);
+  if (!block) return null;
+  const offset = block.getBoundingClientRect().top - top;
+  return () => {
+    if (!block.isConnected || !scroll.clientHeight || !block.getClientRects().length) return;
+    const b = block.getBoundingClientRect();
+    // Keep at least the last line in view even if the passage gets shorter.
+    const target = Math.max(offset, Math.min(0, 8 - b.height));
+    const delta = b.top - scroll.getBoundingClientRect().top - target;
+    if (Math.abs(delta) > 1) scroll.scrollTop += delta;
+  };
+}

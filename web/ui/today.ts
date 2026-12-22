@@ -1,12 +1,17 @@
 /** Home hand-over and shared Home helpers: requests, answers, changes, next actions, coming up, demo notice (LAYOUT.md C8, C12, C14.2). */
-import { h, replace } from "../lib/dom.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
+import { inferredWriter } from "../lib/rooms-reading.ts";
+import { disambiguators } from "../lib/rooms-search.ts";
+import { deliveryLabel } from "../lib/decisions.ts";
+import { waitingInfo } from "./rooms-decision.ts";
+import { h, replace, type Child } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { api } from "../lib/api.ts";
 import { stripPageExt } from "../lib/agents.ts";
 import { sendToVault, type VaultSendAction, type VaultSendKind } from "../lib/command-bar.ts";
 import { AskFlightTracker } from "../lib/redraw-hold.ts";
 import { ago, clock } from "../lib/time.ts";
-import { answerAsk, botById, fail, go, HAS_TASKS, loadState, loadToday, openThread, persist, selectBot, showChat, store, toast, type AskAnswerResult } from "../state.ts";
+import { answerAsk, botById, deliveryState, fail, go, HAS_TASKS, loadState, loadToday, openThread, persist, selectBot, showChat, store, toast, type AskAnswerResult } from "../state.ts";
 import type { BotStatus, TaskView } from "../types.ts";
 import { confirmDialog, withButtonLoading } from "./common.ts";
 import { crew } from "./crew.ts";
@@ -67,6 +72,10 @@ let nextActionsOpen = false;
 export type Ask = {
   key: string;
   kind?: "question";
+  why?: string;
+  caution?: string;
+  sourceCount?: number;
+  urgent?: boolean;
   bot: BotStatus | undefined;
   name: string;
   stageName?: string;
@@ -100,12 +109,14 @@ export function formatShortTodayDate(now: Date): string {
 
 export function homeAsks(t: any): Ask[] {
   const n = t?.needs_you ?? {};
+  const rooms = roomsEnabled("decisions");
   const vaultBot = store.get().bots.find((b) => b.kind === "vault");
   const asks: Ask[] = [];
   (n.asks ?? []).forEach((a: any, i: number) => {
     asks.push({
       key: `ask:${a.bot_id}:${a.thread_id}:${a.message_id ?? i}`,
       kind: "question",
+      ...(rooms ? { why: a.why, caution: a.caution, sourceCount: a.source_count } : {}),
       bot: botById(a.bot_id),
       name: a.bot,
       stageName: `${a.bot} asks`,
@@ -137,21 +148,21 @@ export function homeAsks(t: any): Ask[] {
   });
   (n.waiting ?? []).forEach((w: any, i: number) => {
     asks.push({
-      key: `waiting:${w.bot_id}:${w.thread_id ?? i}`,
+      key: `waiting:${w.bot_id}:${w.thread_id ?? i}` + (rooms && w.at ? ":" + w.at : ""),
       bot: botById(w.bot_id),
       name: w.bot,
-      text: `Waits for your approval: ${w.title}`,
+      text: rooms ? (w.title || "Waiting in T3") : `Waits for your approval: ${w.title}`,
       compactText: w.title || "Waits for your approval",
-      button: "See why",
+      button: rooms ? (store.get().user?.role === "owner" && store.get().t3Available ? "Review" : "Details") : "See why",
       needsKind: "waiting",
       conversation: w.thread_id ? { botId: w.bot_id, threadId: w.thread_id, at: w.at } : undefined,
       pose: "needs",
-      open: () => openChat(w.bot_id, w.thread_id),
+      open: rooms ? () => waitingInfo(w.bot, w.bot_id, w.thread_id, w.title) : () => openChat(w.bot_id, w.thread_id),
     });
   });
   (n.failures ?? []).forEach((f: any, i: number) => {
     asks.push({
-      key: `failure:${f.bot_id}:${f.thread_id ?? i}`,
+      key: `failure:${f.bot_id}:${f.thread_id ?? i}` + (rooms && f.at ? ":" + f.at : ""),
       bot: botById(f.bot_id),
       name: f.bot,
       text: `A run failed: ${f.title}`,
@@ -179,10 +190,13 @@ export function homeAsks(t: any): Ask[] {
   });
   (n.outside_scope ?? []).forEach((o: any) => {
     asks.push({
-      key: `outside:${o.bot_id}:${o.path}`,
+      key: `outside:${o.bot_id}:${o.path}` + (rooms ? ":" + (o.hash ?? o.at) : ""),
+      ...(rooms && o.source ? { urgent: true } : {}),
       bot: botById(o.bot_id),
       name: o.bot,
-      text: o.source ? `${o.bot} changed a source` : `Changed a page outside its folder: ${o.path}`,
+      text: rooms ? `${o.source ? "Source changed" : "Change outside the assignment"} · ${o.path}`
+        : o.source ? `${o.bot} changed a source` : `Changed a page outside its folder: ${o.path}`,
+      ...(rooms ? { detail: "This agent was recently active. The author of the change is unverified." } : {}),
       button: "Review",
       pose: "needs",
       open: () => go({ view: "page", path: o.path }),
@@ -191,6 +205,7 @@ export function homeAsks(t: any): Ask[] {
   (n.review ?? []).forEach((r: any) => {
     asks.push({
       key: `review:${r.bot_id}`,
+      ...(rooms ? { urgent: true } : {}),
       bot: botById(r.bot_id),
       name: r.bot,
       text: "Its triggers or write access changed outside Peers",
@@ -245,10 +260,11 @@ export function homeAsks(t: any): Ask[] {
   });
   (n.invalid ?? []).forEach((inv: any, i: number) => {
     asks.push({
-      key: `invalid:${inv.path ?? inv.reason ?? i}`,
+      key: `invalid:${inv.folder ?? inv.path ?? inv.reason ?? i}`,
+      ...(rooms ? { urgent: true, button: "Inspect", open: () => go({ view: "settings" }) } : {}),
       bot: vaultBot,
       name: "Vault",
-      text: `An agent definition can't be read: ${inv.reason}`,
+      text: rooms ? `${inv.folder ?? "Agent settings"} · ${inv.reason}` : `An agent definition can't be read: ${inv.reason}`,
       pose: "needs",
     });
   });
@@ -327,13 +343,19 @@ store.on(["conversation"], (s) => {
 });
 
 export type AskAnswerButtonOpts = {
-  send?: (answer: string, onPostAnswered: () => void) => Promise<void>;
+  send?: (answer: string, onPostAnswered: (result?: AskAnswerResult) => void) => Promise<void>;
   canSendClick?: (e: Event, btn: HTMLButtonElement) => boolean;
   choiceContent?: (answer: string, index: number, busy: boolean) => Node;
   focusAfter?: (hadFocus: boolean) => void;
   onDetachedFailure?: () => void;
   onPostAnswered?: (result: AskAnswerResult) => void;
 };
+
+export function roomChoiceContent(answer: string, _index: number, busy: boolean): HTMLElement {
+  return h("span", { class: "room-pick" },
+    h("span", null, busy ? "Sending…" : answer),
+    busy ? h("span", { class: "spinner", "aria-hidden": "true" }) : icon("send", 19));
+}
 
 export function askAnswerButtons(
   answers: NonNullable<Ask["answers"]>,
@@ -346,6 +368,10 @@ export function askAnswerButtons(
   const { botId, threadId, messageId, choices } = answers;
   const flightKey = askFlightKey(answers);
   const pendingIndex = inFlightAsks.get(flightKey);
+  const locked = () => {
+    const state = roomsEnabled("decisions") && messageId ? deliveryState(threadId, messageId) : undefined;
+    return state && state !== "rejected" ? state : undefined;
+  };
   if (pendingIndex !== undefined) {
     container.setAttribute("aria-busy", "true");
   }
@@ -357,7 +383,7 @@ export function askAnswerButtons(
     const btn = h("button", {
       class: isPendingChoice ? `${buttonClass(i)} is-loading` : buttonClass(i),
       type: "button",
-      disabled: pendingIndex !== undefined,
+      disabled: pendingIndex !== undefined || !!locked(),
       ...(isPendingChoice ? { "aria-busy": "true" } : {}),
       dataset: {
         askChoice: "1",
@@ -369,6 +395,8 @@ export function askAnswerButtons(
       onclick: async (e: Event) => {
         e.stopPropagation();
         if (!allowClick(e, btn)) return;
+        const blocked = locked();
+        if (blocked) { toast(deliveryLabel(blocked)); return; }
         if (inFlightAsks.has(flightKey) || buttons.some((b) => b.disabled)) return;
         const hadFocus = container.contains(document.activeElement);
         const siblings = buttons.filter((b) => b !== btn);
@@ -442,18 +470,23 @@ export function askAnswerButtons(
 }
 
 export function changeRow(c: any, opts: { focusKey?: string } = {}): HTMLElement {
-  const by = c.author === "external" ? "outside Peers" : `by ${c.author_name}`;
+  const inferred = (roomsEnabled("decisions") || roomsEnabled("reading")) && inferredWriter(c.author);
+  const by = inferred ? "· Author unverified" : c.author === "external" ? "outside Peers" : `by ${c.author_name}`;
   const folder = c.path.split("/").slice(0, -1).join("/") || "Vault";
-  const lead = c.author === "external" || c.author === "human" || (typeof c.author === "string" && c.author.startsWith("user:"))
+  const lead = inferred || c.author === "external" || c.author === "human" || (typeof c.author === "string" && c.author.startsWith("user:"))
     ? h("span", { class: "icon-disc" }, icon("file", 16))
     : crew(botById(c.author), 32);
   const pageName = stripPageExt(c.path.split("/").pop()!);
+  const what = `${c.created ? "New" : "Changed"} ${by}`;
+  const age = h("span", { class: "age" }, ago(c.at));
+  // Rooms keeps the time in the sentence, so a phone row has the width for its words.
+  const inline = roomsEnabled("decisions");
   return h("div", { class: "queue-row", onclick: () => go({ view: "page", path: c.path }) },
     lead,
     h("div", { class: "body" },
       h("div", { class: "t" }, pageName),
-      h("div", { class: "d" }, `${c.created ? "New" : "Changed"} ${by} · ${folder}`)),
-    h("span", { class: "age" }, ago(c.at)),
+      h("div", { class: "d" }, inline ? [what, " · ", age, " · ", folder] : `${what} · ${folder}`)),
+    inline ? null : age,
     h("button", {
       class: "btn small",
       type: "button",
@@ -474,10 +507,16 @@ export function focusAddedRow(row: HTMLElement | undefined): void {
   row.focus();
 }
 
+/** Rooms puts each Home heading above its surface. The original client keeps
+ * the heading and rows on one card. */
+function cardBody(...children: Child[]): Child {
+  return roomsEnabled("decisions") ? h("div", { class: "room-list" }, children) : children;
+}
+
 export function buildChangesCard(
   changes: any[],
   extraClass?: string,
-  opts: { focusKeys?: boolean; separateHeadAction?: boolean } = {},
+  opts: { focusKeys?: boolean; separateHeadAction?: boolean; beforeRows?: HTMLElement } = {},
 ): HTMLElement | null {
   if (!changes.length) return null;
   const shown = changesOpen ? changes : changes.slice(0, 4);
@@ -489,30 +528,31 @@ export function buildChangesCard(
     dataset: { tap: "extended", ...(opts.focusKeys ? { focus: "home:changes:seen" } : {}) },
     onclick: (e: Event) => void withButtonLoading(e.currentTarget as HTMLButtonElement, () => act("/api/seen/all", "Marked everything as seen")),
   }, "Mark all seen");
-  const head = opts.separateHeadAction
+  const head = roomsEnabled("decisions")
+    ? h("h2", { class: "sec" }, "Recent changes")
+    : opts.separateHeadAction
     ? h("div", { class: "card-head" },
         h("h2", { class: "sec" }, "Changed since you looked", h("span", { class: "count" }, String(changes.length))),
         seenBtn)
     : h("h2", { class: "sec" }, "Changed since you looked", h("span", { class: "count" }, String(changes.length)), seenBtn);
-  const card = h("section", { class: extraClass ? `card home-card ${extraClass}` : "card home-card" },
-    head,
-    shown.map(makeRow));
+  let moreBtn: HTMLButtonElement | null = null;
   if (rest.length) {
-    const moreBtn = h("button", {
+    moreBtn = h("button", {
       class: "btn quiet small",
       type: "button",
       dataset: { tap: "extended", ...(opts.focusKeys ? { focus: "home:changes:more" } : {}) },
       onclick: () => {
         changesOpen = true;
         const added = rest.map(makeRow);
-        moreBtn.before(...added);
-        moreBtn.remove();
+        moreBtn?.before(...added);
+        moreBtn?.remove();
         focusAddedRow(added[0]);
       },
     }, `Show ${rest.length} more`);
-    card.append(moreBtn);
   }
-  return card;
+  return h("section", { class: extraClass ? `card home-card ${extraClass}` : "card home-card" },
+    head,
+    cardBody(opts.beforeRows ?? null, shown.map(makeRow), moreBtn));
 }
 
 export function buildNextActionsCard(
@@ -529,7 +569,8 @@ export function buildNextActionsCard(
     return row;
   };
   const openTotal = typeof t.tasks_open === "number" ? t.tasks_open : allNextTasks.length;
-  const allTasksLabel = openTotal > allNextTasks.length ? `All ${openTotal} tasks` : "All tasks";
+  const allTasksLabel = t.task_file_limit ? "View tasks"
+    : openTotal > allNextTasks.length ? `All ${openTotal} tasks` : "All tasks";
   const allTasksBtn = HAS_TASKS
     ? h("button", {
         class: "btn quiet small",
@@ -542,25 +583,24 @@ export function buildNextActionsCard(
   const head = opts.separateHeadAction
     ? h("div", { class: "card-head" }, h("h2", { class: "sec" }, "Next actions", count), allTasksBtn)
     : h("h2", { class: "sec" }, "Next actions", count, allTasksBtn);
-  const card = h("section", { class: "card next-actions" },
-    head,
-    shownTasks.map(makeTask));
+  let moreTasksBtn: HTMLButtonElement | null = null;
   if (restTasks.length) {
-    const moreTasksBtn = h("button", {
+    moreTasksBtn = h("button", {
       class: "btn quiet small",
       type: "button",
       dataset: { tap: "extended", ...(opts.focusKeys ? { focus: "home:next:more" } : {}) },
       onclick: () => {
         nextActionsOpen = true;
         const added = restTasks.map(makeTask);
-        moreTasksBtn.before(...added);
-        moreTasksBtn.remove();
+        moreTasksBtn?.before(...added);
+        moreTasksBtn?.remove();
         focusAddedRow(added[0]);
       },
     }, `Show ${restTasks.length} more`);
-    card.append(moreTasksBtn);
   }
-  return card;
+  return h("section", { class: "card next-actions" },
+    head,
+    cardBody(shownTasks.map(makeTask), moreTasksBtn));
 }
 
 export function buildComingCard(
@@ -571,16 +611,19 @@ export function buildComingCard(
   const apps = opts.apps ?? [];
   const fronts = opts.fronts ?? {};
   if (!coming.length && !apps.length) return null;
-  return h("section", { class: opts.extraClass ? `card home-card ${opts.extraClass}` : "card home-card" },
-    h("h2", { class: "sec" }, coming.length ? "Coming up" : "Dashboards"),
-    coming.map((c: any) =>
-      h("div", { class: "soon-row" },
-        h("span", { class: "time" }, clock(c.at)),
-        crew(botById(c.bot_id), 22),
-        h("span", { class: "label" }, `${c.bot} · ${c.label}`))),
-    apps.length && coming.length ? h("div", { class: "sub-label" }, "Dashboards") : null,
-    apps.map((path) => {
-      const name = path.split("/").pop() || path;
+  const folders = roomsEnabled("decisions") ? disambiguators(apps.map((path) => {
+    const parts = path.split("/");
+    return { title: parts.pop() || path, folder: parts.join("/") };
+  })) : [];
+  const rooms = roomsEnabled("decisions");
+  const events = coming.map((c: any) =>
+    h("div", { class: "soon-row" },
+      h("span", { class: "time" }, clock(c.at)),
+      crew(botById(c.bot_id), 22),
+      h("span", { class: "label" }, `${c.bot} · ${c.label}`)));
+  const tiles = apps.map((path, index) => {
+      const base = path.split("/").pop() || path;
+      const name = folders[index] ? `${folders[index]} · ${base}` : base;
       const target = fronts[path] || `${path}/index.html`;
       return h("button", {
         class: "soon-row",
@@ -589,7 +632,14 @@ export function buildComingCard(
       },
         h("span", { class: "icon-disc" }, icon("app", 20)),
         h("span", { class: "label" }, name));
-    }));
+    });
+  return h("section", { class: opts.extraClass ? `card home-card ${opts.extraClass}` : "card home-card" },
+    h("h2", { class: "sec" }, coming.length ? "Coming up" : "Dashboards"),
+    events.length ? cardBody(events) : null,
+    tiles.length && events.length ? rooms
+      ? h("h2", { class: "sec room-tiles-head" }, "Dashboards")
+      : h("div", { class: "sub-label" }, "Dashboards") : null,
+    rooms && tiles.length ? h("div", { class: "room-tiles" }, tiles) : tiles);
 }
 
 export function renderToday(existingRoot?: HTMLElement | null): Node {

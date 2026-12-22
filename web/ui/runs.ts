@@ -9,6 +9,9 @@ import {
   formatDuration, formatRunLine, formatRunOrigin, formatRunsCount, formatRunStatus,
   formatTokenBreakdown, formatTokens, stepDuration, stepIconName, stepIsLinkable,
 } from "../lib/runs.ts";
+import {
+  agentTokens, combineUsage, completedRunsLabel, tokensSentence, USAGE_FOOTNOTE, usageScopeLine, vaultDayLabel,
+} from "../lib/rooms-account.ts";
 import { ago } from "../lib/time.ts";
 import { preserveInActiveThread, requestThreadDetach } from "../lib/thread-scroll.ts";
 import { botById, fail, go, openThread, showChat, store } from "../state.ts";
@@ -326,7 +329,7 @@ export function renderBotUsageCard(bot: BotStatus, isDisposed: () => boolean): H
 // ------------------------------------------------------------------ 3. Settings "Use by agent" card
 
 /** Vault Settings card: "Use by agent" for this month, ordered most tokens first. */
-export function renderVaultUsageCard(isDisposed: () => boolean): HTMLElement {
+export function renderVaultUsageCard(isDisposed: () => boolean, opts: { title?: string } = {}): HTMLElement {
   const body = h("div", { class: "use-agents-body" },
     skeletonLines(["48%", "84%", "68%"], { compact: true, label: "Loading usage by agent" }));
 
@@ -402,7 +405,7 @@ export function renderVaultUsageCard(isDisposed: () => boolean): HTMLElement {
   };
 
   const card = h("section", { class: "card use-vault-card", id: "settings-use" },
-    h("h2", { class: "sec" }, "Use by agent"),
+    h(opts.title ? "h3" : "h2", { class: opts.title ? "sub-sec" : "sec" }, opts.title ?? "Use by agent"),
     body);
   void load();
   const activeSig = (bots: BotStatus[]): string => bots.map((b) => `${b.id}:${b.last_active ?? ""}`).join("|");
@@ -419,4 +422,133 @@ export function renderVaultUsageCard(isDisposed: () => boolean): HTMLElement {
     }
   });
   return card;
+}
+
+// ------------------------------------------------------------------ 4. Rooms "Usage today" (SPEC §7 "Use")
+
+type TodayRow = { bot_id: string; name: string; today: UsageBucket | null };
+
+/**
+ * Today's completed runs in the vault's day: the sum of the agents' own buckets, so the summary
+ * always reconciles with the rows under it. Missing or partial reports stay labelled and are
+ * never shown as zero; live runs are listed apart and not counted (ADR 0023).
+ */
+export function renderUsageToday(
+  isDisposed: () => boolean,
+  opts: { owner: boolean; onSummary?: (text: string) => void },
+): HTMLElement {
+  const body = h("div", { class: "rooms-usage-body" },
+    skeletonLines(["40%", "70%", "84%"], { compact: true, label: "Loading today's usage" }));
+  const live = h("div", { class: "rooms-usage-live" });
+  let generation = 0;
+
+  const paintLive = (bots: BotStatus[]): void => {
+    const running = bots.filter((b) => b.state === "working" || b.active_threads?.some((t) => t.state === "working"));
+    if (!running.length) {
+      replace(live);
+      return;
+    }
+    replace(live,
+      h("h3", { class: "sub-sec" }, "Still running"),
+      h("p", { class: "muted rooms-usage-note" }, "Not counted until each run finishes."),
+      h("div", { class: "rooms-usage-list" }, running.map((bot) =>
+        h("button", {
+          type: "button", class: "rooms-usage-row is-live", dataset: { botId: bot.id },
+          onclick: () => go({ view: "bot", id: bot.id }),
+        },
+          h("span", { class: "rooms-usage-face" }, crew(bot, 28)),
+          h("span", { class: "rooms-usage-name" }, bot.name),
+          h("span", { class: "rooms-usage-figs muted" }, bot.activity?.trim() || "Working")))));
+  };
+
+  const load = async (): Promise<void> => {
+    const mine = ++generation;
+    try {
+      const month = await api.get<VaultUsageReport>("/api/usage");
+      if (isDisposed() || mine !== generation) return;
+      // Today is inside this month, so only agents with runs this month can have runs today.
+      const candidates = month.agents.filter((a) => a.runs > 0);
+      const settled = await Promise.allSettled(candidates.map((a) =>
+        api.get<BotUsageReport>(`/api/usage?bot=${encodeURIComponent(a.bot_id)}`)));
+      if (isDisposed() || mine !== generation) return;
+      const rows: TodayRow[] = candidates.map((a, idx) => {
+        const r = settled[idx]!;
+        return { bot_id: a.bot_id, name: a.name, today: r.status === "fulfilled" ? r.value.today : null };
+      });
+      const missing = rows.filter((r) => r.today === null);
+      const done = rows.filter((r): r is TodayRow & { today: UsageBucket } => r.today !== null && r.today.runs > 0);
+      const total = combineUsage(done.map((r) => r.today), missing.length);
+      const day = vaultDayLabel(new Date(), month.tz);
+      const duration = formatDuration(total.duration_ms);
+
+      const summary = total.runs > 0
+        ? `Today · ${[duration, completedRunsLabel(total.runs)].filter(Boolean).join(" · ")}`
+        : missing.length ? "Today · not fully loaded" : "No runs today";
+      opts.onSummary?.(summary);
+
+      replace(body,
+        h("p", { class: "rooms-usage-day" },
+          h("span", null, `Today · ${day}`),
+          h("span", { class: "muted", title: month.tz }, " · Vault time")),
+        total.runs > 0
+          ? h("div", { class: "rooms-usage-total", dataset: { usageStatus: total.usage_status } },
+              h("span", { class: "rooms-usage-big" }, duration || "Under a second"),
+              h("span", { class: "rooms-usage-sub" }, completedRunsLabel(total.runs)),
+              h("span", { class: ["rooms-usage-sub", total.usage_status !== "reported" && "is-partial"] },
+                tokensSentence(total.tokens, total.usage_status)))
+          : h("p", { class: "rooms-usage-empty" }, missing.length
+              ? "Today’s figures could not all be loaded, so no total is shown."
+              : "No completed runs yet today."),
+        done.length
+          ? h("div", { class: "rooms-usage-group" },
+              h("h3", { class: "sub-sec" }, "Completed runs"),
+              h("div", { class: "rooms-usage-list" }, done.map((r) => {
+                const bot = botById(r.bot_id);
+                const parts = [formatDuration(r.today.duration_ms), agentTokens(r.today)].filter(Boolean);
+                return h("button", {
+                  type: "button", class: "rooms-usage-row", dataset: { botId: r.bot_id, usageStatus: r.today.usage_status },
+                  onclick: () => go({ view: "bot", id: r.bot_id }),
+                },
+                  h("span", { class: "rooms-usage-face" }, crew(bot, 28)),
+                  h("span", { class: "rooms-usage-name" }, r.name),
+                  h("span", { class: "rooms-usage-figs" }, parts.join(" · ")),
+                  h("span", { class: "rooms-usage-runs muted" }, formatRunsCount(r.today.runs)));
+              })))
+          : null,
+        missing.length
+          ? h("div", { class: "rooms-usage-missing", role: "status" },
+              h("p", null, `Couldn’t load today’s figures for ${missing.map((r) => r.name).join(", ")}. They are not in the total above.`),
+              h("button", { type: "button", class: "btn small", onclick: () => void load() }, "Try again"))
+          : null,
+        h("p", { class: "muted rooms-usage-note" }, usageScopeLine(opts.owner)),
+        h("p", { class: "muted rooms-usage-note" }, "Time adds up each run’s duration, so it can be more than the clock time that passed."),
+        h("p", { class: "muted rooms-usage-note" }, USAGE_FOOTNOTE));
+    } catch (err) {
+      if (isDisposed() || mine !== generation) return;
+      fail(err);
+      opts.onSummary?.("Usage not loaded");
+      replace(body,
+        h("p", { class: "muted" }, "Couldn't load today's usage. Nothing is shown rather than a guess."),
+        h("button", { type: "button", class: "btn small", onclick: () => void load() }, "Try again"));
+    }
+  };
+
+  void load();
+  paintLive(store.get().bots);
+  const activeSig = (bots: BotStatus[]): string => bots.map((b) => `${b.id}:${b.last_active ?? ""}:${b.state}`).join("|");
+  let lastSig = activeSig(store.get().bots);
+  const host = h("div", { class: "rooms-usage", dataset: { roomsUsage: "today" } }, body, live);
+  const unsub = store.on(["bots"], (cur) => {
+    if (isDisposed()) {
+      unsub();
+      return;
+    }
+    paintLive(cur.bots);
+    const next = activeSig(cur.bots);
+    if (next !== lastSig) {
+      lastSig = next;
+      void load();
+    }
+  });
+  return host;
 }

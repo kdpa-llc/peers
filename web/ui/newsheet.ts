@@ -13,10 +13,14 @@ import {
   resolveNewSheetSendFailure,
   type FailedNewSheetSend,
 } from "../lib/newsheet.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
 import { readKeyboardViewport } from "../lib/viewport.ts";
 import { isOrdinaryMode, sendNewMessage, store } from "../state.ts";
 import type { BotStatus } from "../types.ts";
 import { crew } from "./crew.ts";
+import {
+  adoptLegacyNewSheet, clearRoomsCaptureSession, closeRoomsCapture, isRoomsCaptureOpen, onRoomsUnsentChange, openRoomsCapture, roomsUnsentCount,
+} from "./rooms-capture.ts";
 import { finishAfterSheetExit } from "./sheet-motion.ts";
 import { dispatchAgentSend } from "./today.ts";
 
@@ -43,21 +47,41 @@ let draftBotId: string | null = null;
 let pendingFailed: FailedNewSheetSend[] = [];
 const unsentListeners = new Set<(count: number) => void>();
 
+/** Unsent work marking the plus: the current sheet's failed sends plus the Rooms trial's (SPEC §4). */
 export function unsentNewSheetCount(): number {
-  return pendingFailed.length;
+  return pendingFailed.length + roomsUnsentCount();
 }
+
+let roomsUnsentWatch: (() => void) | null = null;
 
 export function onNewSheetUnsentChange(fn: (count: number) => void): () => void {
   unsentListeners.add(fn);
+  roomsUnsentWatch ??= onRoomsUnsentChange(() => {
+    const count = unsentNewSheetCount();
+    for (const listener of unsentListeners) listener(count);
+  });
   return () => {
     unsentListeners.delete(fn);
   };
 }
 
 function notifyUnsentChange(): void {
-  const count = pendingFailed.length;
+  const count = unsentNewSheetCount();
   active?.syncUnsent();
   for (const fn of unsentListeners) fn(count);
+}
+
+/**
+ * Forget every unsent draft and failed send of this session in both sheets (logout, revoked
+ * device). Drafts live in memory only and never outlive the signed-in viewer.
+ */
+export function clearNewSheetSession(): void {
+  active?.close({ restoreFocus: false, immediate: true });
+  draftText = "";
+  draftBotId = null;
+  pendingFailed = [];
+  clearRoomsCaptureSession();
+  notifyUnsentChange();
 }
 
 function heldDraftText(): string {
@@ -91,11 +115,12 @@ function putBackUnsent(): void {
 }
 
 export function isNewSheetOpen(): boolean {
-  return active !== null;
+  return active !== null || isRoomsCaptureOpen();
 }
 
 export function closeNewSheet(opts?: { restoreFocus?: boolean; immediate?: boolean }): void {
   active?.close(opts);
+  closeRoomsCapture(opts);
 }
 
 function setAppBackgroundInert(inert: boolean): void {
@@ -167,7 +192,31 @@ function measureCaretMetrics(ta: HTMLTextAreaElement): { top: number; bottom: nu
   return { top, bottom: top + height, padTop, padBottom, borderTop };
 }
 
-export function openNewSheet(opts: { text?: string; botId?: string } = {}): void {
+export type NewSheetOptions = {
+  /** Restore the invoking control even on devices that do not focus buttons on touch. */
+  opener?: HTMLElement;
+  /** Rooms trial only: Note (default), Tasks or Ask. The current sheet ignores it. */
+  mode?: "note" | "tasks" | "ask";
+  /** Rooms trial only: a writable page for Tasks, from a contextual Add task. */
+  path?: string;
+  text?: string;
+  botId?: string;
+};
+
+export function openNewSheet(opts: NewSheetOptions = {}): void {
+  if (roomsEnabled("capture")) {
+    // Rooms New sheet (SPEC §4): works on phone, Duo and desktop. Old drafts stay in the old sheet.
+    active?.close({ restoreFocus: false, immediate: true });
+    if (draftText.trim() || pendingFailed.length) {
+      adoptLegacyNewSheet(draftText, pendingFailed);
+      draftText = "";
+      draftBotId = null;
+      pendingFailed = [];
+      notifyUnsentChange();
+    }
+    openRoomsCapture(opts);
+    return;
+  }
   if (opts.text !== undefined) draftText = opts.text;
   if (opts.botId !== undefined) draftBotId = opts.botId;
 

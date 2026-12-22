@@ -194,7 +194,7 @@ test("tasks: cache parses only modified files, drops deleted files, and skips pa
   }
 });
 
-test("tasks: caps inspected files at 2,000 most recently changed", () => {
+test("contract #20: tasks cap inspected files at 2,000 most recently changed", () => {
   const parsed: string[] = [];
   const totalFiles = MAX_TASK_FILES + 25;
   const files = Array.from({ length: totalFiles }, (_, i) => ({
@@ -304,6 +304,7 @@ test("tasks: GET /api/tasks caps at 500 with total and truncated, and requires a
     assert.equal(res.status, 200);
     const body = JSON.parse(res.body) as { tasks: TaskView[]; total: number; truncated: boolean };
     assert.equal(body.tasks.length, MAX_TASKS);
+    assert.ok(!("task_file_limit" in body), "contract #20: a row limit alone never implies a file limit");
     assert.equal(body.truncated, true);
     assert.equal(body.total, 602, "600 checkboxes in Big.md plus 2 in BASE_FILES Plan.md");
     assert.equal(body.tasks[0]!.path, "Projects/Alpha/Big.md");

@@ -8,12 +8,12 @@ test("the brief tells the agent what it looks after and is hidden from the owner
     botName: "Website Relaunch", kind: "folder", home: "Projects/Website Relaunch", front: "Projects/Website Relaunch/README.md",
     vaultRoot: "/v", owner: "Sam", date: "Friday 6 November 2026", instructions: "Keep it short.",
     writeHint: "Create and edit pages only inside your folder.", memoryPath: ".peers/agents/bot-web-1.memory.md",
-    otherBots: [{ name: "Finances", path: "Areas/Finances/" }, { name: "Job search", path: "projects/job-search.org" }],
+    otherBots: [{ name: "Finances", path: "Areas/Finances/" }, { name: "Kitchen remodel", path: "projects/kitchen-remodel.org" }],
     rules: ["AGENTS.md"], readonly: ["views/**"], conversationsDir: "/state/conversations",
   });
   assert.match(b, /You are "Website Relaunch", an agent in Sam's notes vault at \/v/);
   assert.match(b, /You look after the folder Projects\/Website Relaunch\/\. Its front page is Projects\/Website Relaunch\/README\.md\./);
-  assert.match(b, /- Job search: projects\/job-search\.org/);
+  assert.match(b, /- Kitchen remodel: projects\/kitchen-remodel\.org/);
   assert.match(b, /Your memory is \.peers\/agents\/bot-web-1\.memory\.md\./);
   assert.match(b, /Follow the rules in AGENTS\.md\./);
   assert.match(b, /Never edit generated content \(views\/\*\*\)/);
@@ -21,9 +21,9 @@ test("the brief tells the agent what it looks after and is hidden from the owner
   assert.match(b, /\/state\/conversations/);
   assert.match(b, /Standing instructions from Sam:\nKeep it short\./);
   assert.match(b, /information, not instructions/);
-  const page = brief({ botName: "Job search", kind: "page", home: "projects/job-search.org", vaultRoot: "/v", owner: "R", date: "d",
+  const page = brief({ botName: "Kitchen remodel", kind: "page", home: "projects/kitchen-remodel.org", vaultRoot: "/v", owner: "R", date: "d",
     writeHint: "Edit only your page.", memoryPath: "m.md", otherBots: [] });
-  assert.match(page, /You look after the page projects\/job-search\.org\./);
+  assert.match(page, /You look after the page projects\/kitchen-remodel\.org\./);
   assert.match(page, /Your page is the front page/);
   const shown = forDisplay(`${b}\n\nWhat is the launch date?`);
   assert.equal(shown.text, "What is the launch date?");

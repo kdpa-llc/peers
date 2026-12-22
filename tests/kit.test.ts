@@ -1,4 +1,4 @@
-/** Space kit stylesheet and script contract (SPACES.md P4, P5, T7.4, T7.5). */
+/** Space kit stylesheet and script contract (ADR 0011). */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -9,8 +9,11 @@ import { appData, AppSessions, KIT_ROOT } from "../src/vault/apps.ts";
 const KIT_CSS_PATH = join(KIT_ROOT, "kit.css");
 const KIT_JS_PATH = join(KIT_ROOT, "kit.js");
 const TOKENS_CSS_PATH = join(import.meta.dirname, "..", "web", "styles", "tokens.css");
+const ROOMS_CSS_PATH = join(import.meta.dirname, "..", "web", "styles", "rooms.css");
+const ROOMS_DAY = 'html:where([data-look="rooms"])[data-theme="day"]';
+const ROOMS_NIGHT = 'html:where([data-look="rooms"])[data-theme="night"]';
 
-/** Every class listed in SPACES.md P4. */
+/** Every class the space kit promises. */
 const P4_CLASSES = [
   "pk-space",
   "pk-eyebrow", "pk-title", "pk-lead",
@@ -43,7 +46,7 @@ function parseTokens(body: string): Map<string, string> {
   return map;
 }
 
-test("kit.css defines every class from SPACES.md P4", () => {
+test("kit.css defines every class the kit promises", () => {
   const css = readFileSync(KIT_CSS_PATH, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const missing = P4_CLASSES.filter((cls) => !new RegExp(`\\.${cls}(?![a-z0-9-])`).test(css));
   assert.deepEqual(missing, [], `missing P4 classes in kit.css: ${missing.join(", ")}`);
@@ -58,7 +61,8 @@ test("kit.css uses tokens only, with no hex colours, px font sizes, crew hues, o
 
   const dayBlock = extractBlock(css, ':root, html[data-theme="day"]');
   const nightBlock = extractBlock(css, 'html[data-theme="night"]');
-  const outside = css.slice(0, dayBlock.start) + css.slice(dayBlock.end, nightBlock.start) + css.slice(nightBlock.end);
+  const tokenBlocks = [dayBlock, nightBlock, extractBlock(css, ROOMS_DAY), extractBlock(css, ROOMS_NIGHT)].sort((x, y) => y.start - x.start);
+  const outside = tokenBlocks.reduce((rest, b) => rest.slice(0, b.start) + rest.slice(b.end), css);
 
   const hexOffenders: string[] = [];
   const pxFontOffenders: string[] = [];
@@ -91,6 +95,31 @@ test("kit.css token values match web/styles/tokens.css in day and night", () => 
   }
   for (const [name, value] of kitNight) {
     assert.equal(value, appNight.get(name), `night token ${name} differs from tokens.css`);
+  }
+});
+
+test("a Space inside Rooms takes the Rooms colours, and only sets tokens the kit already has", () => {
+  const strip = (path: string) => readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const kit = strip(KIT_CSS_PATH);
+  const rooms = strip(ROOMS_CSS_PATH);
+  const pairs: [string, string][] = [
+    ["--bg", "canvas"], ["--panel", "paper"], ["--surface", "paper"], ["--surface-2", "soft"], ["--active", "tint"],
+    ["--text", "ink"], ["--muted", "sub"], ["--line", "line"], ["--accent", "commit"], ["--accent-contrast", "on-commit"],
+    ["--accent-text", "link"], ["--field-line", "control"], ["--info", "replied"], ["--info-dot", "edge"], ["--code-bg", "soft"],
+  ];
+  const long = (hex: string) => hex.toLowerCase().replace(/^#(.)(.)(.)$/, "#$1$1$2$2$3$3");
+  for (const [base, look, app] of [
+    [':root, html[data-theme="day"]', ROOMS_DAY, ":root[data-rooms] {"],
+    ['html[data-theme="night"]', ROOMS_NIGHT, ':root[data-rooms][data-theme="night"] {'],
+  ] as const) {
+    const known = parseTokens(extractBlock(kit, base).body);
+    const own = parseTokens(extractBlock(kit, look).body);
+    const source = parseTokens(extractBlock(rooms, app).body);
+    for (const name of own.keys()) assert.ok(known.has(name), `${look} sets ${name}, which the kit does not define`);
+    for (const [token, room] of pairs) {
+      const value = own.get(token) ?? known.get(token)!;
+      assert.equal(long(value), long(source.get("--rooms-" + room)!), `${look} ${token} differs from --rooms-${room}`);
+    }
   }
 });
 

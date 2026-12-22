@@ -465,7 +465,7 @@ test("contract #14: a redo keeps the annotation, refuses an occupied place, and 
     fx.app.db.prepare("UPDATE vault_annotations SET doc = json_set(doc, '$.reason', ?) WHERE annotation_id = ?")
       .run("the page changed and this mark no longer points at one place; redraw it", failure.annotation_id);
     assert.equal(fx.app.notes.get(failure.annotation_id)?.reason, failure.reason);
-    fx.clock.advance(1);
+    // Redo and the failed send share a clock tick. Their versions must still differ.
     const redo = {
       path: PLAN, client_key: lost.client_key, tool: "select" as const,
       redo: { from: failure.updated_at!, attempt: "redo-first-window" },
@@ -476,6 +476,7 @@ test("contract #14: a redo keeps the annotation, refuses an occupied place, and 
     const anchor = { lines: [5, 5] as [number, number], quote: { exact: "New place." }, label: "New place." };
     const draft = fx.app.notes.upsert({ ...redo, anchor }, owner);
     assert.equal(draft.annotation_id, lost.annotation_id);
+    assert.ok(draft.updated_at! > failure.updated_at!, "the new mark gets its own send identity");
     assert.equal(draft.instruction, lost.instruction);
     assert.equal(draft.status, "draft");
     assert.equal(draft.attachment_id, null);

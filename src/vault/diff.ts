@@ -79,11 +79,17 @@ export function diffLines(aText: string, bText: string, maxEdits = 4000): Hunk[]
 }
 
 /** Whether any hunk touches the 1-based inclusive line range in the old text. */
-export function touches(hunks: Hunk[], lines: [number, number]): boolean {
+export function touches(hunks: Hunk[], lines: [number, number], before?: string, after?: string): boolean {
   return hunks.some((h) => {
     if (h.aEnd < h.aStart) {
       // Pure insertion between aStart-1 and aStart: counts if inside or at the edge of the range.
-      return h.aStart >= lines[0] && h.aStart <= lines[1] + 1;
+      if (h.aStart >= lines[0] && h.aStart <= lines[1] + 1) return true;
+      // Myers keeps the common leading blank when a new paragraph with a
+      // separator is appended. This is the same edit shifted by one line
+      // only if the inserted block ends with that identical separator.
+      if (h.aStart !== lines[1] + 2 || before === undefined || after === undefined) return false;
+      const separator = splitLines(before)[h.aStart - 2];
+      return separator !== undefined && !separator.trim() && splitLines(after)[h.bEnd - 1] === separator;
     }
     return h.aStart <= lines[1] && h.aEnd >= lines[0];
   });

@@ -7,6 +7,8 @@ writes its pages and takes instructions from your marks and messages.
 | --- | --- |
 | [PRODUCT.md](PRODUCT.md) | Product and UX: layout, tools, agents, flows, look, phone, desktop app |
 | [TECHNICAL.md](TECHNICAL.md) | Architecture, data, API, security, tests |
+| [Rooms](redesign/rooms/IMPLEMENTATION.md) | The optional Rooms design: how to try it, switch back and check it. [Specification](redesign/rooms/SPEC.md) |
+| [Outside assistants](../ASSISTANTS.md) | Optional MCP access for Grok Bot and Claude through a separate copy, with owner-reviewed edits |
 | [MOTION.md](MOTION.md) | What moves, how long, on which curve, and what it must never do |
 | [BENCHMARK.md](BENCHMARK.md) | What we take from Obsidian, OpenClaw, ChatGPT Canvas, tldraw, Codex, Notion, Linear and others |
 
@@ -23,11 +25,13 @@ Decisions: [ADR 0001](../adr/0001-a-notes-vault-with-agents.md) (the product),
 [0012](../adr/0012-answering-agent-requests.md) (answering agent requests),
 [0013](../adr/0013-questions-with-answers.md) (questions with answers to pick),
 [0014](../adr/0014-multi-user.md) (multi-user shared vault with per-user views),
-[0040](../adr/0040-tablet-companion-drawer.md) (the tablet companion drawer).
+[0040](../adr/0040-tablet-companion-drawer.md) (the tablet companion drawer),
+[0042](../adr/0042-rooms-trials.md) (the optional Rooms design),
+[0057](../adr/0057-assistant-connections.md) (outside assistants).
 
 ## Screenshots
 
-One Canvas in the demo vault, with the scripted agents.
+The default design (One Canvas) in the demo vault, with the scripted agents.
 
 | Desktop | Day | Night |
 | --- | --- | --- |
@@ -41,3 +45,11 @@ One Canvas in the demo vault, with the scripted agents.
 | Home | ![Phone Home in Day](screenshots/phone-home.jpg) | ![Phone Home in Night](screenshots/phone-home-night.jpg) |
 | Note | ![Phone note in Day](screenshots/phone-page.jpg) | ![Phone note in Night](screenshots/phone-page-night.jpg) |
 | Chat sheet | ![Phone chat sheet in Day](screenshots/phone-chat.jpg) | ![Phone chat sheet in Night](screenshots/phone-chat-night.jpg) |
+
+The optional [Rooms](redesign/rooms/IMPLEMENTATION.md) design, in the same demo vault.
+
+| Rooms | Day | Night |
+| --- | --- | --- |
+| Desktop Home | ![Rooms Home in Day](screenshots/rooms-desktop-home.jpg) | ![Rooms Home in Night](screenshots/rooms-desktop-home-night.jpg) |
+| Phone Home | ![Rooms phone Home in Day](screenshots/rooms-phone-home.jpg) | ![Rooms phone Home in Night](screenshots/rooms-phone-home-night.jpg) |
+| Phone Tasks | ![Rooms phone Tasks in Day](screenshots/rooms-phone-tasks.jpg) | |

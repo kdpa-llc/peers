@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kdpa-llc.github.io/peers/specs/home-agenda.schema.json",
+  "title": "Home task agenda",
+  "description": "Optional agenda in the Rooms Today response. The source window is the same first 500 open items as Tasks. A day in the vault time zone and the following six dates form the week. A schedule and deadline can fall on different days.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["today", "listed", "week", "deadlines", "scheduled", "next", "preview"],
+  "properties": {
+    "today": { "type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "listed": { "$ref": "#/$defs/count" },
+    "week": { "$ref": "#/$defs/count" },
+    "deadlines": { "$ref": "#/$defs/count", "description": "Earlier deadlines." },
+    "scheduled": { "$ref": "#/$defs/count", "description": "Earlier scheduled dates, including tasks with a later deadline." },
+    "next": { "$ref": "#/$defs/count", "description": "NEXT headings with no planning dates." },
+    "preview": {
+      "type": "array", "maxItems": 3, "uniqueItems": true,
+      "items": { "$ref": "task-list.schema.json#/properties/tasks/items" }
+    }
+  },
+  "$defs": {
+    "count": { "type": "integer", "minimum": 0, "maximum": 500 }
+  }
+}

@@ -16,12 +16,21 @@ npm install
 npm test                                        # deterministic: demo engine, fixed clock, temp folders
 npm run typecheck                               # server and web client
 npm run dev -- /tmp/vault --demo --scripted     # the server in this process, scripted agents
-npm run peers -- up /tmp/vault --demo           # the real thing, in a container (macOS 26+)
+npm run peers -- up /tmp/vault --demo           # the real thing, in a container (Apple container, Podman or Docker)
 ```
 
 The browser journey (`npm run test:e2e`) drives the app in desktop Chromium and phone WebKit.
 Playwright is not a dependency of this repository: install `playwright-core` anywhere and set
 `PEERS_PLAYWRIGHT` to that folder.
+
+Run `npm run test:rooms` for the optional Rooms design. It builds the packaged
+client and tests the original and new designs in Chromium and WebKit with disposable
+vaults. The `start` suite covers `PEERS_ROOMS_DEFAULT=1`, including a broken module
+and a fallback with storage blocked. The `scale` suite checks the file limit on
+a generated vault with more than 5,000 pages. Use
+`npm run test:rooms -- --only start,decisions,write --browser webkit` for a
+focused run. See the [verification guide](docs/design/redesign/rooms/IMPLEMENTATION.md)
+for the additional prior-client check, screenshots and separate timing run.
 
 The test suite needs no account, no network and no wall-clock time. Agents in tests are the
 demo engine (`DemoEngine` in `src/vault/engine.ts`); the T3 client is checked against shapes

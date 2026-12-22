@@ -8,6 +8,35 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Private preview in Settings → Connections.** Owners can inspect a note
+  or section before deciding what to copy. A separate, opt-in exchange
+  supports scoped MCP access for Grok Bot and Claude, owner-reviewed
+  suggestions, revocation and checked Undo. Normal Peers servers cannot
+  enable the connector. See [operator guidance](docs/ASSISTANTS.md).
+
+- **Try Rooms in one tab** from Settings. Review a question and its sources, check delivery
+  separately from later file changes, save a note directly, or add several tasks to one page.
+  The trial includes Home, Team, Tasks, Files, search, reading, pairing and usage. It works
+  with the existing vault layout. The original interface remains the package default.
+  Operators can open Rooms for fresh visits on one installation with `PEERS_ROOMS_DEFAULT=1`.
+  The original client is available from Settings or `?rooms=off`.
+  [Trial and recovery guide](docs/design/redesign/rooms/IMPLEMENTATION.md).
+
+- **Plan the next seven days.** The Rooms agenda shows work dates and deadlines
+  together. Change either date on an Org heading and keep the other timestamp intact.
+  Review earlier dates or undated NEXT actions separately.
+
+- **Pin notes and dashboards to Home.** Each reader gets up to eight shortcuts
+  that follow them across devices. Dashboards can link straight to a task.
+  Space cards can record source versions so syncing unchanged notes keeps them current.
+
+- **Browse Spaces and dashboards** from Home or Files. Search the headings of a long
+  note, jump from a dashboard to a verified passage, or open the live tasks for a project.
+  Unread notes on Home have a separate list so dashboard files cannot crowd them out.
+
+- **Review Org work in context.** Search short task references, see which unchecked
+  boxes sit under closed headings and use the task states declared in the source file.
+
 - **See what a working agent is doing.** Home, the team list, the dock and chat show
   live steps such as “Reading plan.md”. Morning-brief steps are visible only to owners.
 
@@ -15,16 +44,16 @@ All notable changes to this project are documented here. The format follows
   and erase draft marks. Peers checks both ends of a marked place before sending. Spaces
   without the kit accept whole-space comments.
 
-- **Act on a comment from its row** (C1d, ADR 0037). Edit a draft, redo a lost place,
+- **Act on a comment from its row** (ADR 0037). Edit a draft, redo a lost place,
   retry a failed comment by itself, or delete and undo. Home opens the list at the
   comment that needs attention.
 
-- **Point at a paragraph to comment** (C1b, ADR 0036). With commenting on, tap a paragraph, a
+- **Point at a paragraph to comment** (ADR 0036). With commenting on, tap a paragraph, a
   heading, a list item, a table row or a code block of a note to comment on it. On notes,
   commenting starts with this tool. A finger that moves still scrolls, and a mouse drag
   still selects text.
 
-- **One list of comments for every page, and pins that say their state** (C1c, ADR 0035).
+- **One list of comments for every page, and pins that say their state** (ADR 0035).
   Notes, PDFs, pictures, text files and spaces share one **Comments** list in the page's
   order, with **Open** and **All**. Tap a row to see its place. Each place has one pin: its
   colour tells the state, a number tells how many comments stand there, and a tap opens the
@@ -36,7 +65,7 @@ All notable changes to this project are documented here. The format follows
   settle. Read a reply with **Mark as read** or **Open conversation**. The end shows
   what you handled and what is left. **Previous** takes you back to the last item.
 
-- **Sidebar request cards (T1b)** (ADR 0032). Select an agent with a question and choices in
+- **Sidebar request cards** (ADR 0032). Select an agent with a question and choices in
   the ordinary sidebar or one of the iPhone Duo's three open positions to answer from the
   current page. The card also opens the original conversation or the agent's page. On Home,
   Tab reaches the request text and Enter opens its destination.
@@ -50,7 +79,7 @@ All notable changes to this project are documented here. The format follows
 
 - **Morning brief** (ADR 0029). Owners can turn on one daily run of the vault's agent and choose its time in Settings. Home shows up to five plain-text lines, with a short form on small screens. The optional Web Push notification uses the first line. If the run waits for approval, Settings links to the request and the next day's brief starts in a fresh conversation. Owners can archive the conversation once its brief has stopped. Settings explains when stored brief data spends the day.
 
-- **One way to comment (C1a, ADR 0027).** Comment on a space card, a text selection, a drawing, or
+- **One way to comment (ADR 0027).** Comment on a space card, a text selection, a drawing, or
   a region with the same sheet. It saves drafts while you type, including on space cards. Quick
   chips add text. Send the first 50 waiting comments as one message and keep the rest in the tray.
   You can copy a selection with its comment sheet open. Drafts recover on restart and reconnect.
@@ -62,7 +91,7 @@ All notable changes to this project are documented here. The format follows
   an hour. After a lost send reply, Peers checks which comments arrived.
   On the phone the dock is one pill while you comment, and the sheet keeps its controls within reach
   above a small keyboard. The shell cache is `peers-shell-v27`.
-- **One page header and floating dock on phones (L5b)** (ADR 0025). Ordinary phones (`< 820 px`)
+- **One page header and floating dock on phones** (ADR 0025). Ordinary phones (`< 820 px`)
   and the iPhone Duo's upright cover in Safari (`coverRail === "none"`) now draw their page header
   through the same `pageHeaderFor()` and `unifiedHeader()` path as desktop, tablet and Duo
   positions: a `56 px` (`53 pt` on Safari upright cover) title row with Back, the character at `32`
@@ -143,7 +172,7 @@ All notable changes to this project are documented here. The format follows
   keeping pinned lead order on `"Show N more"`, and clearing `"Sending…"` once the request leaves
   the list or after 5 s), removes the retired Home body, inline capture box, cover capture toggle,
   and legacy palette branch, and bumps the service worker shell cache to `peers-shell-v20`.
-- **One-row page header across iPhone Duo postures (L7c)** (ADR 0016). Every iPhone Duo position
+- **One-row page header across iPhone Duo postures** (ADR 0016). Every iPhone Duo position
   except the Safari-constrained upright cover (`coverRail === "none"`, which keeps the phone header)
   now shares the self-measuring C9.1 page header configured per posture by `pageHeaderFor()`: one
   row (`42 pt`) with a centred count-free level switch on sideways cover (plus round `button.space-state.short`
@@ -158,7 +187,7 @@ All notable changes to this project are documented here. The format follows
   switch's extra target extends below into the first `8 pt` of the page, never up into the title
   row, and character art never blocks taps); the laptop deck bar self-measures with the 9.1
   right-side give-way steps, keeps `"Send N"` always in view, and fades any cut edge when scrolling;
-  and outside the Duo `placeOverlayInDuo()` leaves every menu at its exact pre-L7c position.
+  and outside the Duo `placeOverlayInDuo()` leaves every menu at its exact earlier position.
   Service worker cache bumped to `peers-shell-v21`.
 - **Page history survives deletes for 30 days** (ADR 0024). Deleting a page (through Peers, by an
   agent, by a scan, or while stopped) now keeps its versions, blobs, and per-user seen marks for
@@ -293,6 +322,22 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **A calmer Rooms design, with more on each screen** (shell v61). Home puts every decision in
+  one place and uses the same section style throughout. Overdue tasks say how late they are.
+  The desktop sidebar fits about twice as many agents, and phone task rows are shorter.
+  Dates in Org notes read as plain dates. Spaces built with the kit match the app's colours
+  by day and night.
+
+- **Pairing on restart.** After the first device pairs, restarting the
+  vault prints the local address without creating another owner link.
+  Use Settings or `peers pair` to add a device.
+
+- In both designs, only an owner can directly change shared agent settings, defaults,
+  triggers and memory. Members can still choose a model for their own conversation.
+  Changing the model waits until the current turn finishes (ADR 0042).
+- The full opt-in client ships as a smaller browser download with compressed crew art
+  (ADR 0043). The source modules remain available.
+
 - **Chat opens over the canvas on tablets.** At 820–1180 px the companion opens as a
   right-side drawer. On wider screens it opens in a column. Escape dismisses Team first,
   then the drawer, and keyboard focus stays out of covered panes.
@@ -317,17 +362,17 @@ All notable changes to this project are documented here. The format follows
   halves. In Laptop the top edge is exposed and the scroll area ends above the fold and deck.
   Service worker shell cache bumped to `peers-shell-v23`.
 
-- **iPhone Duo Home and command bar** (L7b, ADR 0016). Every iPhone Duo position (except the Safari-constrained upright cover without an owned column) now renders the unified Home (`web/ui/home.ts`, root `div.today.home-v2`) driven by the pure `homeLayoutFor()` table and switches the palette (`web/ui/palette.ts`) to the three-mode command bar (Search, Ask Vault, Capture a note). Cover upright shows a lead request with full-width >= 48 pt answers above compact rows (where "Answer" promotes a question to lead and focuses its first answer, and tapping the column's needs face resets the lead to the first request) followed by a horizontally scrolling "Your team" face strip; cover sideways and laptop use a one-row head (headline and short date) and `54fr 46fr` two-column grid with inline lead answers and a four-row short team card without grey lines; open upright uses one column and open sideways switches between `58fr 42fr` and one column at 700 px canvas width (overlay team drawer on Home); and book splits Home cleanly across the fold with left column in the left half and command field plus right column in the right half, removing the four `duo-book-tabs` while opening Vault chat in the right half with a close button back to Home's right column. Cover "New" opens Capture mode (hidden when there is no vault agent), command bar key hints are omitted on the cover, chips stay on one scrolling row, keyboard-open keeps the field and first results visible, and folded command-bar veils dim only their own half without crossing the fold.
+- **iPhone Duo Home and command bar** (ADR 0016). Every iPhone Duo position (except the Safari-constrained upright cover without an owned column) now renders the unified Home (`web/ui/home.ts`, root `div.today.home-v2`) driven by the pure `homeLayoutFor()` table and switches the palette (`web/ui/palette.ts`) to the three-mode command bar (Search, Ask Vault, Capture a note). Cover upright shows a lead request with full-width >= 48 pt answers above compact rows (where "Answer" promotes a question to lead and focuses its first answer, and tapping the column's needs face resets the lead to the first request) followed by a horizontally scrolling "Your team" face strip; cover sideways and laptop use a one-row head (headline and short date) and `54fr 46fr` two-column grid with inline lead answers and a four-row short team card without grey lines; open upright uses one column and open sideways switches between `58fr 42fr` and one column at 700 px canvas width (overlay team drawer on Home); and book splits Home cleanly across the fold with left column in the left half and command field plus right column in the right half, removing the four `duo-book-tabs` while opening Vault chat in the right half with a close button back to Home's right column. Cover "New" opens Capture mode (hidden when there is no vault agent), command bar key hints are omitted on the cover, chips stay on one scrolling row, keyboard-open keeps the field and first results visible, and folded command-bar veils dim only their own half without crossing the fold.
 
-- **iPhone Duo rails, cover column, and laptop deck** (L7a, ADR 0016). Open-vertical (64 pt), open-horizontal (58 pt), and folded-book (58 pt, inside the left half) now share the crew rail (`web/ui/rail.ts`) with the vault mark, Home, Tasks, Search, Team, crew faces in urgency order (always keeping the vault's face visible) with `+N` overflow, and Settings, with tapping a face or a team panel row opening the agent's place and chat; folded-l's deck starts with Team and keeps the vault menu in the panel head; and the installed cover column never scrolls (dropping Search, then Files from the capsule when room is short) and shows 46 pt round buttons for New and the face of the agent of Home's first request with the headline count badge on Home/Team/Files, Back / agent face / More (including marking) on pages, Back to the page / New conversation in chat, one button sideways, and Home / Team / Files / Search in the capsule, with Settings moved to Home's head.
+- **iPhone Duo rails, cover column, and laptop deck** (ADR 0016). Open-vertical (64 pt), open-horizontal (58 pt), and folded-book (58 pt, inside the left half) now share the crew rail (`web/ui/rail.ts`) with the vault mark, Home, Tasks, Search, Team, crew faces in urgency order (always keeping the vault's face visible) with `+N` overflow, and Settings, with tapping a face or a team panel row opening the agent's place and chat; folded-l's deck starts with Team and keeps the vault menu in the panel head; and the installed cover column never scrolls (dropping Search, then Files from the capsule when room is short) and shows 46 pt round buttons for New and the face of the agent of Home's first request with the headline count badge on Home/Team/Files, Back / agent face / More (including marking) on pages, Back to the page / New conversation in chat, one button sideways, and Home / Team / Files / Search in the capsule, with Settings moved to Home's head.
 
 - **One-canvas desktop and tablet shell** (ADR 0019). Ordinary screens of 820 px and wider replace the three fixed columns with a 64 px left icon rail showing places and crew faces ordered by urgency, a team panel that is hidden, peeks or is pinned (pinned by default at 1440 px and wider), a companion pane that opens on demand or when an agent asks and otherwise floats as a bottom dock, a full-width canvas capped at 1280 px for wide views, and `⌘B` / `⌘J` / Escape shortcuts.
 
-- **Agent pages on desktop and tablet** (L4). In ordinary mode, an agent's page header fits in one 56 px row that measures itself and gives way in six ordered steps: folder path cut (`1a`) then hidden (`1`) while keeping the full path in `.page-who`'s accessible name (and app reads/network chips hidden at step `1` while More holds Permissions), Fresh state and running app server chip hidden (`2`) while stale/problems/crashed/unavailable stay, Version/Comment iconified and Send shortened (`3`) while keeping full screen-reader labels, agent name cut down to at least 64 px (`4`), owner character hidden (`5`), and note discard moved to "Discard N notes" in More with Undo (`6`). While the level switch stands in the row, it keeps its place centred in the row between two equal halves with 16 px gaps so clicking a level, a space turning stale or getting a problem, or notes arriving never moves the switch sideways: each side gives way inside its own half (`data-give-left` through `0, 1a, 1, 4, 5` and `data-give-right` through `0, 2, 3, 6`), while headers without a switch or with the switch in its own row use the unified `data-give` (`0..6`) order. Level switch counts over 99 draw as `"99+"` on every screen while keeping the whole number in the tab's accessible name (such as `"Notes 236"`). Below a canvas of 1048 px with a mouse (1010 px under a coarse pointer), or as a safeguard if either half cannot fit after its last step (staying out across all levels and states until the agent or canvas width changes), the same level-switch element moves into a full-width `div.level-row` below the header row (36 px mouse, 44 px coarse pointer) without rebuilding or dropping focus; under `(pointer: coarse)` every header control takes a real 44 by 44 px tap box with zero overlap, while mouse sizes match the original design. Space freshness/stale/problems states sit in a single button whose accessible name matches its text alongside a separate visually hidden live region, the header updates character poses in place and skips rebuilds/re-fits on resize, unrelated updates, or companion open, Markdown and Org notes show a sticky 200 px outline and cited-sources margin with `overscroll-behavior: contain` beside a 720 px card when the canvas is at least 1000 px wide, and spaces reserve bottom room for the floating companion dock through the existing kit message channel.
+- **Agent pages on desktop and tablet**. In ordinary mode, an agent's page header fits in one 56 px row that measures itself and gives way in six ordered steps: folder path cut (`1a`) then hidden (`1`) while keeping the full path in `.page-who`'s accessible name (and app reads/network chips hidden at step `1` while More holds Permissions), Fresh state and running app server chip hidden (`2`) while stale/problems/crashed/unavailable stay, Version/Comment iconified and Send shortened (`3`) while keeping full screen-reader labels, agent name cut down to at least 64 px (`4`), owner character hidden (`5`), and note discard moved to "Discard N notes" in More with Undo (`6`). While the level switch stands in the row, it keeps its place centred in the row between two equal halves with 16 px gaps so clicking a level, a space turning stale or getting a problem, or notes arriving never moves the switch sideways: each side gives way inside its own half (`data-give-left` through `0, 1a, 1, 4, 5` and `data-give-right` through `0, 2, 3, 6`), while headers without a switch or with the switch in its own row use the unified `data-give` (`0..6`) order. Level switch counts over 99 draw as `"99+"` on every screen while keeping the whole number in the tab's accessible name (such as `"Notes 236"`). Below a canvas of 1048 px with a mouse (1010 px under a coarse pointer), or as a safeguard if either half cannot fit after its last step (staying out across all levels and states until the agent or canvas width changes), the same level-switch element moves into a full-width `div.level-row` below the header row (36 px mouse, 44 px coarse pointer) without rebuilding or dropping focus; under `(pointer: coarse)` every header control takes a real 44 by 44 px tap box with zero overlap, while mouse sizes match the original design. Space freshness/stale/problems states sit in a single button whose accessible name matches its text alongside a separate visually hidden live region, the header updates character poses in place and skips rebuilds/re-fits on resize, unrelated updates, or companion open, Markdown and Org notes show a sticky 200 px outline and cited-sources margin with `overscroll-behavior: contain` beside a 720 px card when the canvas is at least 1000 px wide, and spaces reserve bottom room for the floating companion dock through the existing kit message channel.
 
-- **Two-column desktop and tablet Home** (L2). Ordinary screens replace Home's stage, "More that needs you", "Working now", "Your spaces", and dashboard links with a container-queried `58fr 42fr` grid whose columns end together, compact "Needs you" request rows with inline answer buttons, and a "Your team" card ordered like the rail with live status lines, inline "Stop" for working agents, space stale tags, and a quiet-Home layout showing up to ten agents.
+- **Two-column desktop and tablet Home**. Ordinary screens replace Home's stage, "More that needs you", "Working now", "Your spaces", and dashboard links with a container-queried `58fr 42fr` grid whose columns end together, compact "Needs you" request rows with inline answer buttons, and a "Your team" card ordered like the rail with live status lines, inline "Stop" for working agents, space stale tags, and a quiet-Home layout showing up to ten agents.
 
-- **Unified desktop and tablet command bar** (L3). Ordinary screens turn the `⌘K` palette into one 640 px command bar with Search, Ask Vault, and Capture a note modes (switched with Tab / Shift+Tab or chips), live debounced ranked "In pages" excerpts from two characters with stale-answer rejection, inline Actions rows (never auto-marked, while Enter waits for pending search results), failure recovery that reopens the bar with the typed text and mode (or offers "Put it back" on the error toast when the bar is already open), and a command field in Home's head ("Ask, capture or search", or "Search" with no vault agent) replacing the capture field; Home redraws preserve keyboard focus and in-progress mouse clicks across focus changes without sticking, "Show N more" focuses the first added row, and card heading buttons stand beside their headings.
+- **Unified desktop and tablet command bar**. Ordinary screens turn the `⌘K` palette into one 640 px command bar with Search, Ask Vault, and Capture a note modes (switched with Tab / Shift+Tab or chips), live debounced ranked "In pages" excerpts from two characters with stale-answer rejection, inline Actions rows (never auto-marked, while Enter waits for pending search results), failure recovery that reopens the bar with the typed text and mode (or offers "Put it back" on the error toast when the bar is already open), and a command field in Home's head ("Ask, capture or search", or "Search" with no vault agent) replacing the capture field; Home redraws preserve keyboard focus and in-progress mouse clicks across focus changes without sticking, "Show N more" focuses the first added row, and card heading buttons stand beside their headings.
 
 - **A calmer, clearer interface.** Today opens with the date and a one-line summary, groups
   what needs you and what changed into lists, shows "all clear" when there is nothing, and
@@ -351,6 +396,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A chat refresh that arrives late can no longer hide a newer reply.
+  Working conversations share a single refresh timer. The original Home
+  screen also refreshes answered questions after a send finishes.
+- Choosing an effort and opting in to future conversations while the provider
+  is saving keeps the selected effort. The picker shows when a save is pending.
+- Rooms checks the page version before changing tasks, including batches. Completing
+  a task from a stale list could previously affect another task with the same name.
+  Deleting a deeply nested Org heading now stops at its next sibling. An unfinished
+  properties drawer no longer absorbs a later task.
+
+- Preserve the page position when opening a menu during the entrance animation in WebKit.
+  A comment that has lost its anchor must be placed again before sending. A comment on
+  a passage can now recognise an agent's insertion immediately after it.
+
 - Refreshing vault state keeps an open note's body, scroll and text selection. Point
   comments on narrow space cards stay inside the canvas.
 - The command bar keeps Tab inside, announces the active result, keeps Team in place
@@ -361,7 +420,7 @@ All notable changes to this project are documented here. The format follows
 - Keep the server running if the vault folder disappears during a layout update, and
   release the bookkeeping for completed usage retries.
 
-- **Comment layout on notes and the Duo** (C1e). Note pins clear the text and
+- **Comment layout on notes and the Duo**. Note pins clear the text and
   follow their blocks after edits. Closing a comment keeps your scroll and takes
   back only the movement that made room for the sheet. The upright Duo keeps the
   tapped block above the list. The keyboard sheet keeps the draft switch within

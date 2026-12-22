@@ -327,6 +327,13 @@ export class ChoicePressGuard<T> {
     this.current = { id: ++this.seq, target, down: true, startedAt: now };
   }
 
+  /** A blur, cancellation or slide must not turn into a valid delayed click,
+   * even if the same button is still mounted when the pointer comes back. */
+  cancelPress(): void {
+    if (this.current) this.current.target = null;
+    this.onPointerUp();
+  }
+
   /** Mark the current press as lifted and expire it if no click arrives. */
   onPointerUp(): void {
     if (!this.current) return;

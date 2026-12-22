@@ -6,6 +6,7 @@
  *   peers serve [dir] [--port 4777] [--host 0.0.0.0] [--origin https://mac.tailnet.ts.net]
  *                     [--t3-port 4778] [--t3-origin https://mac.tailnet.ts.net:8443]
  *                     [--demo] [--scripted] [--new-vault] [--t3-bin path] [--agent-homes dir] [--state-dir dir]
+ *   peers serve <empty> --scripted --assistant-exchange --state-dir <new> --exchange-socket <private-socket>
  *   peers pair [dir]              a one-time pairing code for a phone or another browser
  *   peers login claude|codex|antigravity  sign the agents' own Claude Code, Codex or Antigravity in, once
  *
@@ -17,6 +18,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:f
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { VaultApp } from "./app.ts";
+import { listenExchange } from "./assistant-ipc.ts";
 import { seedUserBaselineSql } from "./files.ts";
 import { mintPairingCode, PACKAGE_ROOT, VaultServer } from "./server.ts";
 import {
@@ -35,7 +37,7 @@ export function parse(args: string[]): { positional: string[]; flags: Map<string
     const eq = a.indexOf("=");
     if (eq > 0) { flags.set(a.slice(2, eq), a.slice(eq + 1)); continue; }
     const next = args[i + 1];
-    if (next !== undefined && !next.startsWith("--") && !["--demo", "--scripted", "--no-watch", "--build", "--create", "--new-vault"].includes(a)) {
+    if (next !== undefined && !next.startsWith("--") && !["--demo", "--assistant-exchange", "--scripted", "--no-watch", "--build", "--create", "--new-vault"].includes(a)) {
       flags.set(a.slice(2), next);
       i++;
     } else {
@@ -261,6 +263,15 @@ export async function serve(argv: string[]): Promise<number> {
   const dir = vaultDir(positional);
   const stateOverride = str(flags.get("state-dir"));
   const newVault = !!flags.get("new-vault");
+  const exchange = flags.has("assistant-exchange");
+  const exchangeSocket = str(flags.get("exchange-socket"));
+  if ((!exchange && flags.has("exchange-socket")) || (exchange && (!exchangeSocket || flags.get("assistant-exchange") !== true || positional.length !== 1
+    || flags.get("scripted") !== true || !stateOverride || flags.has("demo") || newVault
+    || (flags.has("host") && flags.get("host") !== "127.0.0.1")
+    || ["t3-bin","t3-port","t3-origin","agent-homes"].some(k=>flags.has(k))))) {
+    console.error("For an isolated exchange use serve <empty-folder> --assistant-exchange --scripted --state-dir <private-folder> --exchange-socket <path> on loopback.");
+    return 2;
+  }
 
   try {
     checkVaultRootBeforeOpen(dir, {
@@ -327,6 +338,7 @@ export async function serve(argv: string[]): Promise<number> {
       ...(stateOverride ? { stateDir: stateOverride } : {}),
       ...(newVault ? { newVault: true } : {}),
       engine: scripted ? "demo" : "t3",
+      assistantExchange: exchange,
       homes,
       ...(t3Bin ? { t3Bin } : {}),
       ...(t3Port !== undefined ? { t3Port, t3Host: "0.0.0.0" } : {}),
@@ -346,20 +358,39 @@ export async function serve(argv: string[]): Promise<number> {
       ...(t3Origin ? { t3_origin: t3Origin } : {}),
     });
   }
+  if (exchange && app.assistants.bridge && !app.assistants.store.checkTrust()) {
+    console.error("Use different HTTPS hostnames for private Peers and the public connector.");
+    await app.stop();
+    return 2;
+  }
   const effectiveT3Origin = t3Origin ?? app.settings.t3_origin;
   const effectiveOrigin = origin ?? app.settings.origin;
   const t3HostWarning = effectiveT3Origin ? t3SameHostnameWarning(effectiveT3Origin, effectiveOrigin) : undefined;
   if (t3HostWarning) console.warn(t3HostWarning);
   // Inside the container the server listens on the container's own interface; the host
   // publishes it on its loopback only (ADR 0004).
-  const host = str(flags.get("host"));
+  const host = exchange ? "127.0.0.1" : str(flags.get("host"));
   const server = new VaultServer(app, {
     port: Number(str(flags.get("port")) ?? process.env.PEERS_PORT ?? 4777),
     ...(origin ? { origin } : {}), ...(host ? { host } : {}),
   });
   const port = await server.listen();
+  let exchangeListener;
+  if (exchangeSocket && app.assistants.bridge) {
+    try {
+      exchangeListener = await listenExchange(app.assistants.bridge, exchangeSocket);
+    } catch {
+      console.error("The exchange socket is unavailable. Check the path and directory permissions.");
+      await server.close();
+      await app.stop();
+      return 1;
+    }
+  }
   app.start();
-  const code = server.createPairingCode();
+  // Never mint an unattended credential on an exchange or a paired vault.
+  // A revoked device is still evidence that onboarding already happened.
+  const code = exchange || app.db.prepare("SELECT 1 FROM vault_devices LIMIT 1").get()
+    ? undefined : server.createPairingCode();
   const model = app.settings.default_model;
   console.log(`\nPeers · ${dir}`);
   console.log(`State:  ${app.stateDir}`);
@@ -370,11 +401,17 @@ export async function serve(argv: string[]): Promise<number> {
     }
     console.log(`        sign-ins: ${homes.claude}, ${homes.codex} and ${antigravityProfileDir(join(app.stateDir, "t3"))}`);
   }
-  console.log(`\nOpen:   http://127.0.0.1:${port}/?pair=${code}`);
-  console.log("        (one-time link, valid 10 minutes; run `peers pair` for a new code)");
-  if (origin) console.log(`Phone:  ${origin}  (pair with \`peers pair ${JSON.stringify(dir)}\`)`);
-  else console.log("Phone:  `tailscale serve --bg " + port + "`, then restart with --origin https://<mac>.<tailnet>.ts.net");
-  if (t3Origin) console.log(`T3:     ${t3Origin}`);
+  if (exchange) {
+    console.log("Private exchange on loopback. Pair separately at a trusted terminal. Outside access is "
+      + (app.assistants.bridge ? "configured." : "off."));
+  } else {
+    console.log(`\nOpen:   http://127.0.0.1:${port}/${code ? "?pair=" + code : ""}`);
+    if (code) console.log("        (one-time link, valid 10 minutes)");
+    console.log("        Run `peers pair <folder> --local` with the same state directory for a new code.");
+    if (origin) console.log(`Phone:  ${origin}  (pair with \`peers pair ${JSON.stringify(dir)}\`)`);
+    else console.log("Phone:  `tailscale serve --bg " + port + "`, then restart with --origin https://<mac>.<tailnet>.ts.net");
+    if (t3Origin) console.log(`T3:     ${t3Origin}`);
+  }
 
   await new Promise<void>((done) => {
     const stop = (): void => { done(); };
@@ -382,6 +419,10 @@ export async function serve(argv: string[]): Promise<number> {
     process.once("SIGTERM", stop);
   });
   console.log("\nStopping…");
+  if (exchangeListener) {
+    const listener = exchangeListener;
+    await new Promise<void>(resolve => listener.close(() => resolve()));
+  }
   await server.close();
   await app.stop();
   return 0;

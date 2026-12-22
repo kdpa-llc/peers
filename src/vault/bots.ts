@@ -224,7 +224,7 @@ export function displayName(root: string, path: string, front?: string): string 
     try {
       const head = readFileSync(join(root, front), "utf8").slice(0, 4000);
       const t = /^#\+TITLE:\s*(.+)$/mi.exec(head)?.[1] ?? /^title:\s*["']?(.+?)["']?\s*$/mi.exec(head)?.[1] ?? /^#\s+(.+)$/m.exec(head)?.[1];
-      // A very long title ("Job Search / Career Evidence (figure-out-next-steps)") makes a
+      // A very long title ("Kitchen Remodel / Contractor Shortlist (compare-three-quotes)") makes a
       // poor name to @mention; the file or folder name is better then.
       if (t && t.trim().length <= 48) return t.trim();
     } catch { /* unreadable: use the name */ }

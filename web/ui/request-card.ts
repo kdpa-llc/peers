@@ -3,6 +3,8 @@ import { h, replace, replaceAround } from "../lib/dom.ts";
 import { readSafeAreaInsets } from "../lib/duo-browser.ts";
 import { CHOICE_REST_MS } from "../lib/redraw-hold.ts";
 import { requestCardPosition, type RequestCardArea, type SidebarRequest } from "../lib/request-card.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
+import { evidence, outcomeNotice } from "./rooms-decision.ts";
 import { botById, sidebarForm, store } from "../state.ts";
 import type { BotStatus, TodayAsk } from "../types.ts";
 import { duoOverlayBounds, openAgentPlace } from "./common.ts";
@@ -366,6 +368,12 @@ function openRequestCard(ask: SidebarRequest, bot: BotStatus, key: string, ancho
   },
     h("div", { class: "request-card-name", id: `${CARD_ID}-name` }, `${bot.name} asks`),
     h("p", { class: "request-card-question", id: `${CARD_ID}-question` }, ask.question),
+    roomsEnabled("decisions") && (ask.why || ask.caution)
+      ? h("p", { class: "room-explanation" }, [ask.why, ask.caution].filter(Boolean).join(" ")) : null,
+    roomsEnabled("decisions") && ask.source_count ? evidence({
+      key: ask.message_id, sourceCount: ask.source_count,
+      answers: { botId: bot.id, threadId: ask.thread_id, messageId: ask.message_id, choices: ask.answers },
+    }, "sidebar") : null,
     actions,
     h("div", { class: "request-card-links" },
       h("button", { class: "btn quiet", type: "button", onclick: () => pick(() => openAgentChat(bot.id, ask.thread_id)) }, "Open conversation"),
@@ -384,13 +392,13 @@ function openRequestCard(ask: SidebarRequest, bot: BotStatus, key: string, ancho
       answered = true;
       displayedAnswered = true;
       if (actions.contains(document.activeElement)) card.focus({ preventScroll: true });
-      replace(actions, h("div", { role: "status" }, "Already answered"));
+      replace(actions, roomsEnabled("decisions") ? outcomeNotice(ask.thread_id, ask.message_id) : h("div", { role: "status" }, "Already answered"));
       return;
     }
     replace(actions, ...askAnswerButtons(
       { botId: bot.id, threadId: ask.thread_id, messageId: ask.message_id, choices: ask.answers },
       actions,
-      (i) => i === 0 ? "btn primary" : "btn",
+      (i) => !roomsEnabled("decisions") && i === 0 ? "btn primary" : "btn",
       undefined,
       undefined,
       {

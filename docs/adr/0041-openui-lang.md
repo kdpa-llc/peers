@@ -4,7 +4,7 @@
 
 Peers agents have two ways to present structured information today: plain Markdown with a single
 trailing `peers-ask` multiple-choice card in chat (ADR 0013), or full HTML/JS Spaces running inside
-opaque sandboxed iframes (ADR 0006, SPACES.md). Between those two extremes, agents often want to
+opaque sandboxed iframes (ADR 0006, ADR 0011). Between those two extremes, agents often want to
 show live comparison tables, KPI strips, charts, timelines, checklists, or multi-field forms inside
 a chat reply or directly inside a Markdown/Org note—or author a Space concisely without writing
 hundreds of lines of HTML boilerplate.

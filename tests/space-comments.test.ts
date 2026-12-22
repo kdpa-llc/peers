@@ -39,6 +39,13 @@ test("C16.8: card text decodes HTML character references with browser case and l
   ]));
 });
 
+test("C16.8: passage links leave only the visible label in a card comment", () => {
+  const link = '<button data-open-page="Guide > Docs.org" data-open-line="42" data-open-hash="'
+    + "ab".repeat(32) + '" data-other="&quot; hidden" CLASS="pk-link">One &amp; two</button>';
+  const html = '<section DaTa-CaRd="source">' + link + '<i hidden>off</i><span class="pk-pin">2</span></section>';
+  assert.deepEqual(extractSpaceCards(html), new Map([["source", "One & two"]]));
+});
+
 test("C16.8: card extraction handles large, incomplete markup in linear time", () => {
   const card = '<div data-card="a">Kept</div>';
   const repeat = (part: string, size: number) => part.repeat(Math.floor(size / part.length));
@@ -55,20 +62,26 @@ test("C16.8: card extraction handles large, incomplete markup in linear time", (
     "raw closing tag whitespace": (size: number) => "<title>" + repeat("</title       x", size),
     "inline style": (size: number) => '<div style="' + repeat("; ", size) + '">',
   };
+  // Measure growth by CPU work so that a descheduled test process does
+  // not look quadratic. Retain the separate wall clock responsiveness cap.
   const measure = (html: string) => {
-    const times = Array.from({ length: 5 }, () => {
-      const start = performance.now();
-      extractSpaceCards(html);
-      return performance.now() - start;
-    });
-    return times.sort((a, b) => a - b)[2]!;
+    const start = performance.now();
+    const cpu = process.cpuUsage();
+    extractSpaceCards(html);
+    const { user, system } = process.cpuUsage(cpu);
+    return { cpu: (user + system) / 1000, elapsed: performance.now() - start };
   };
+  const median = (samples: number[]) => samples.sort((a, b) => a - b)[2]!;
   for (const [name, build] of Object.entries(cases)) {
     extractSpaceCards(build(10_000));
-    const small = measure(build(100_000));
-    const large = measure(build(name === "comment after card" ? 200_000 : 300_000));
-    assert.ok(large < 500 && large < 6 * small + 10,
-      `${name}: ${small.toFixed(1)} ms at 100 KB, ${large.toFixed(1)} ms at full size`);
+    const short = build(100_000);
+    const full = build(name === "comment after card" ? 200_000 : 300_000);
+    const pairs = Array.from({ length: 5 }, () => [measure(short), measure(full)] as const);
+    const small = median(pairs.map(([sample]) => sample.cpu));
+    const large = median(pairs.map(([, sample]) => sample.cpu));
+    const wall = median(pairs.map(([, sample]) => sample.elapsed));
+    assert.ok(wall < 500 && large < 6 * small + 10,
+      `${name}: ${small.toFixed(1)} CPU ms at 100 KB, ${large.toFixed(1)} CPU ms in ${wall.toFixed(1)} ms at full size`);
   }
   assert.deepEqual(extractSpaceCards(card + "<!".repeat(100_000)), new Map([["a", "Kept"]]));
   assert.deepEqual(extractSpaceCards('<div data-card="a">One <script>ignored</SCRIPT > <!doctype html>two</div>'),

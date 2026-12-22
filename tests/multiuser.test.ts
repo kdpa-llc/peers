@@ -640,6 +640,8 @@ test("#11 role enforcement, last-owner 409 guard, device scoping, and immediate 
       ["PUT", "/api/layout", { layout: fx.app.layout }],
       ["POST", "/api/bots", { path: "Resources" }],
       ["DELETE", `/api/bots/${alphaId}`],
+      ["PATCH", `/api/bots/${alphaId}`, { instructions: "Changed by a member" }],
+      ["PUT", `/api/bots/${alphaId}/memory`, { text: "Changed by a member" }],
       ["POST", "/api/providers/claude/cancel", {}],
       ["POST", "/api/providers/antigravity/cancel", {}],
       ["POST", "/api/t3/link", {}],

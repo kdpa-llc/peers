@@ -2,6 +2,8 @@
 import { dockLine, railRouteFocusSelector } from "../lib/agents.ts";
 import { h, replace } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
+import { roomsDockContent } from "../lib/rooms-team.ts";
 import {
   currentPlaceBot, isCompanionOpen, isOrdinaryMode, openCompanion, selectBot, store, type State,
 } from "../state.ts";
@@ -67,7 +69,9 @@ export function mountCompanionDock(): HTMLElement {
       replace(btn);
       return;
     }
-    const content = dockLine(bot, unreadReplyText(s, bot.id));
+    const content = roomsEnabled("team")
+      ? roomsDockContent(bot, s.today, unreadReplyText(s, bot.id), s.page?.path)
+      : dockLine(bot, unreadReplyText(s, bot.id));
     btn.classList.toggle("has-status", content.dot !== "");
     const aria = content.text.toLowerCase().includes(bot.name.toLowerCase())
       ? `${content.text}. Open chat`
@@ -84,7 +88,7 @@ export function mountCompanionDock(): HTMLElement {
 
   store.on([
     "route", "page", "pageError", "bots", "botId", "owners", "pinned", "conversation", "threads",
-    "botCollapsed", "companionPinned", "homeChat", "layout", "duo", "layoutTick",
+    "today", "botCollapsed", "companionPinned", "homeChat", "layout", "duo", "layoutTick",
   ], render);
   render();
   return btn;

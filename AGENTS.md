@@ -2,9 +2,10 @@
 
 ## Installing Peers for someone
 
-1. Check the requirements: macOS 26+ on Apple silicon with Apple's `container` tool
-   (`container system status` succeeds; `container system start` if it is installed but
-   stopped), Node.js 22.13+, and `git`.
+1. Check the requirements: Node.js 22.13+ and a container runtime. On macOS 26+ with Apple
+   silicon, use Apple's `container` tool (`container system status` succeeds; run
+   `container system start` if it is installed but stopped). On Linux, or on macOS without it,
+   use Podman or Docker.
 2. `npm install -g peers-vault` (it installs the `peers` command; `npx peers-vault …` works too).
 3. Ask which folder holds their notes (or use `~/Peers Vault` and add `--demo` for a tour).
    Run `peers up "<folder>"`. The first run builds the container image, which takes a few
@@ -22,7 +23,8 @@ Codex or Antigravity configuration: the agents' sign-ins are separate on purpose
 Read [CONTRIBUTING.md](CONTRIBUTING.md) first. In short:
 
 - `npm test`, `npm run typecheck`, `npm run build`, `npm run test:package` must pass.
-  `npm run test:e2e` drives the app in a browser (it needs `playwright-core`).
+  `npm run test:e2e` drives the app in a browser and `npm run test:rooms` covers the optional
+  Rooms design (both need `playwright-core`).
 - Schemas in `docs/specs/` come first; cross-record rules are numbered in
   `docs/specs/CONTRACT_TESTS.md` and tests cite the number they enforce.
 - No parameter properties (`erasableSyntaxOnly`): the CLI and the web client run through type

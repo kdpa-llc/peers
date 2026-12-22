@@ -89,24 +89,35 @@ test("R2 live text redacts outside paths in flags, lists, shell paths and file U
   }
 });
 
-test("R2 live path scanning scales linearly before the mask's input cap", () => {
-  const times = [20_000, 40_000, 80_000].map((size) => {
-    // The old tilde expression repeatedly searched the remaining input for a slash.
-    const input = "=~".repeat(size / 2);
-    const samples = Array.from({ length: 5 }, () => {
-      const start = performance.now();
-      const output = redactLivePaths(input, "/vault");
-      const elapsed = performance.now() - start;
-      assert.equal(output, input);
-      return elapsed;
-    });
-    const elapsed = Math.min(...samples);
-    assert.ok(elapsed < 40, size + " characters took " + elapsed + " ms");
+// Warm each size and interleave measurements. Under parallel node --test a
+// single scheduling or compilation pause can exceed the scan time itself.
+// Use the fastest complete run at each size for both the absolute and growth
+// bounds. Check the output of every run, including warm-up.
+function checkLiveScanScaling(pattern: string, maxMs: number): void {
+  const inputs = [20_000, 40_000, 80_000].map(size => pattern.repeat(Math.ceil(size / pattern.length)));
+  const scan = (input: string) => {
+    const start = performance.now();
+    const output = redactLivePaths(input, "/vault");
+    const elapsed = performance.now() - start;
+    assert.equal(output, input);
+    return elapsed;
+  };
+  inputs.forEach(scan);
+  inputs.forEach(scan);
+  const rounds = Array.from({ length: 9 }, () => inputs.map(scan));
+  const times = inputs.map((input, i) => {
+    const elapsed = Math.min(...rounds.map(round => round[i]!));
+    assert.ok(elapsed < maxMs, pattern + " at " + input.length + " characters took " + elapsed + " ms");
     return elapsed;
   });
   for (let i = 1; i < times.length; i++) {
-    assert.ok(times[i]! <= 3 * times[i - 1]! + 2, "scan timings in ms: " + times.join(", "));
+    assert.ok(times[i]! <= 3 * times[i - 1]! + 2, pattern + " scan timings in ms: " + times.join(", "));
   }
+}
+
+test("R2 live path scanning scales linearly before the mask's input cap", () => {
+  // The old tilde expression repeatedly searched the remaining input for a slash.
+  checkLiveScanScaling("=~", 40);
 });
 
 test("R2 live text redacts paths attached to clustered and dash-only options (§20.2)", () => {
@@ -136,24 +147,7 @@ test("R2 live text redacts paths attached to clustered and dash-only options (§
 });
 
 test("R2 repeated dash flags scan in linear time", () => {
-  for (const flag of ["-xzf", "-", "--verbose "]) {
-    const times = [20_000, 40_000, 80_000].map((size) => {
-      const input = flag.repeat(Math.ceil(size / flag.length));
-      const samples = Array.from({ length: 5 }, () => {
-        const start = performance.now();
-        const output = redactLivePaths(input, "/vault");
-        const elapsed = performance.now() - start;
-        assert.equal(output, input);
-        return elapsed;
-      });
-      const elapsed = Math.min(...samples);
-      assert.ok(elapsed < 100, flag + " at " + size + " characters took " + elapsed + " ms");
-      return elapsed;
-    });
-    for (let i = 1; i < times.length; i++) {
-      assert.ok(times[i]! <= 3 * times[i - 1]! + 2, flag + " scan timings in ms: " + times.join(", "));
-    }
-  }
+  for (const flag of ["-xzf", "-", "--verbose "]) checkLiveScanScaling(flag, 100);
 });
 
 test("R2 snapshot seeds the latest safe step and leaves older runs behind", () => {

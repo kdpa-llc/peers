@@ -316,13 +316,18 @@ async function exercise(page, browserContext, app, origin, path, form, fixtures,
   await named("Home keeps its words and opens Comments at each item", async () => {
     const today = /\/api\/today$/;
     for (const [note, label] of [[offline, "Open page"], [retryLost, "Comment again"]]) {
-      await page.route(today, async (route) => {
-        const response = await route.fetch();
-        const data = await response.json();
-        await route.fulfill({ response, json: {
-          ...data, needs_you: { notes: data.needs_you.notes.filter((item) => item.client_key === key(note)) },
-        } });
-      });
+      // Take the paired viewer's real snapshot before routing. A live Home
+      // refresh can be cancelled mid-navigation in WebKit. Reading upstream
+      // inside the handler would then try to fulfill a cancelled request.
+      const response = await page.request.get("/api/today");
+      assert.equal(response.status(), 200);
+      const data = await response.json();
+      await response.dispose();
+      const notes = data.needs_you.notes.filter((item) => item.client_key === key(note));
+      assert.equal(notes.length, 1);
+      await page.route(today, route => route.fulfill({ json: {
+        ...data, needs_you: { notes },
+      } }));
       try {
         await page.goto(url.replace(/#\/p\/.*/, "#/today"));
         const item = page.locator(".req-row", { hasText: note.instruction });

@@ -1,11 +1,28 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { chatSheetHeight, measureKeyboardViewport } from "../web/lib/viewport.ts";
+import { chatSheetHeight, measureKeyboardViewport, readKeyboardViewport } from "../web/lib/viewport.ts";
 
 describe("keyboard room (LAYOUT.md C14.4, C15.2, C15.3)", () => {
   it("measures an unzoomed keyboard and accounts for viewport panning", () => {
     assert.deepEqual(measureKeyboardViewport(852, { height: 520, offsetTop: 20, scale: 1 }),
       { room: 520, kb: 312, kbOpen: true });
+  });
+
+  it("counts the iOS keyboard pan once when positioning a fixed sheet", (t) => {
+    const viewport = { height: 306, offsetTop: 239, scale: 1 };
+    const globals = { document: { documentElement: { clientHeight: 678 } },
+      innerHeight: 439, visualViewport: viewport };
+    for (const [key, value] of Object.entries(globals)) {
+      const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+      Object.defineProperty(globalThis, key, { configurable: true, value });
+      t.after(() => {
+        if (previous) Object.defineProperty(globalThis, key, previous);
+        else Reflect.deleteProperty(globalThis, key);
+      });
+    }
+    assert.deepEqual(readKeyboardViewport(), { room: 306, kb: 133, kbOpen: true });
+    viewport.offsetTop = 0;
+    assert.deepEqual(readKeyboardViewport(), { room: 306, kb: 372, kbOpen: true });
   });
 
   for (const scale of [1, 1.5, 2, 3]) {

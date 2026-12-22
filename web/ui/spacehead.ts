@@ -1,4 +1,4 @@
-/** Space check status line and versions menu in the app header slot (SPACES.md P9, P10, P11, P12, T7.13, T7.14, LAYOUT.md C9.1, C15.1). */
+/** Space check status line and versions menu in the app header slot (ADR 0011, LAYOUT.md C9.1, C15.1). */
 import { pageSubline } from "../lib/agents.ts";
 import { api } from "../lib/api.ts";
 import { h, onOutside, replace } from "../lib/dom.ts";

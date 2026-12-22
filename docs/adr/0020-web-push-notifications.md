@@ -4,7 +4,7 @@
 Accepted.
 
 ## Context
-The owner runs Peers mostly from an iPhone as an installed web app, over HTTPS via Tailscale Serve.
+Peers is often used from a phone, as an installed web app over HTTPS (for example Tailscale Serve).
 Until now Peers had no push notifications and no count on its icon, so an agent that asked a
 question (ADR 0013), waited for an approval (ADR 0012), replied, or failed stayed invisible until
 the owner opened the app.

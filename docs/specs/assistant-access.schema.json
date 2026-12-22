@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kdpa-llc.github.io/peers/specs/assistant-access.schema.json",
+  "title": "Owner connection actions",
+  "description": "Authenticated owner requests to /api/connections/<action>. The action is the last URL segment. The remaining properties are the JSON body. The inspect action only displays a private excerpt. A document grant always requires a separate preview bound to one account. Link issues that connection’s client ID, client secret and a separate one-time code. No OAuth client can use these operations.",
+  "type": "object",
+  "required": ["action"],
+  "properties": {
+    "action": { "type": "string" },
+    "id": { "$ref": "#/$defs/id" },
+    "space_id": { "$ref": "#/$defs/id" },
+    "client": { "enum": ["claude", "grok"] },
+    "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "days": { "type": "integer", "minimum": 1, "maximum": 30 },
+    "limit": { "type": "integer", "minimum": 1, "maximum": 1000 },
+    "path": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "heading": { "type": "integer", "minimum": 1 },
+    "capture": { "type": "boolean" },
+    "changes": { "type": "boolean" },
+    "version": { "$ref": "#/$defs/proof" },
+    "review": { "$ref": "#/$defs/proof" },
+    "edit": { "type": "string", "minLength": 1, "maxLength": 500 }
+  },
+  "additionalProperties": false,
+  "oneOf": [
+    { "properties": { "action": { "const": "link" }, "label": { "maxLength": 60 } }, "required": ["client","label","days","limit"], "maxProperties": 5 },
+    { "properties": { "action": { "enum": ["pause","resume","revoke","decline","undo"] } }, "required": ["id"], "maxProperties": 2 },
+    { "properties": { "action": { "const": "disconnect_all" } }, "maxProperties": 1 },
+    { "properties": { "action": { "const": "renew" } }, "required": ["id","days","limit"], "maxProperties": 4 },
+    { "properties": { "action": { "const": "inspect" } }, "required": ["path"], "propertyNames": { "enum": ["action","path","heading"] } },
+    { "properties": { "action": { "const": "preview" } }, "required": ["id","path"], "propertyNames": { "enum": ["action","id","path","heading"] } },
+    { "properties": { "action": { "const": "share" } }, "required": ["id","path","label","capture","changes","version"], "propertyNames": { "enum": ["action","id","path","heading","label","capture","changes","version"] } },
+    { "properties": { "action": { "const": "unshare" } }, "required": ["id","space_id"], "maxProperties": 3 },
+    { "properties": { "action": { "const": "review" } }, "required": ["id"], "propertyNames": { "enum": ["action","id","edit"] } },
+    { "properties": { "action": { "const": "apply" } }, "required": ["id","review"], "propertyNames": { "enum": ["action","id","edit","review"] } }
+  ],
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{8,160}$" },
+    "proof": { "type": "string", "pattern": "^[A-Za-z0-9._-]{32,256}$" }
+  }
+}

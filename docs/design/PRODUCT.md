@@ -10,8 +10,8 @@ and triggers; a PARA vault (Projects, Areas, Resources, Archive) gets one per pr
 changed (select text, circle a region, draw an arrow, or just say it in chat),
 and the agent that owns the page makes the change. Agents can read the whole vault and each
 other's conversations, and writing `@Finances` in any chat sends that message to Finances too.
-Agents are Claude Code or Codex sessions on a T3 that Peers runs for them, signed in with their
-own accounts. The app is a web app that runs on your Mac, opens in any browser including your
+Agents are Claude Code, Codex or Antigravity sessions on a T3 that Peers runs for them, signed in with their
+own accounts. The app is a web app that runs on your computer, opens in any browser including your
 phone, and installs as a desktop app.
 
 ## 2. Principles
@@ -25,8 +25,9 @@ phone, and installs as a desktop app.
    Obsidian. App state lives outside it; only each agent's definition and memory in `.peers/`
    sit in the vault.
 4. **Every change is visible.** Agents edit files directly. What changed since you last looked
-   is marked on the page, in the tree and on Home. There is no Undo or history in Peers:
-   keep the vault in git, Time Machine or a sync tool with versions.
+   is marked on the page, in the tree and on Home. A short history lets you
+   undo a change or restore a page (ADR 0021, 0024). It is not a backup: keep the vault in git,
+   Time Machine or a sync tool with versions.
 5. **Fast and quiet.** No spinners where a status dot will do. No web fonts. No framework.
    Everything reachable from ⌘K.
 6. **Phone is a first-class client.** Many owners run Peers on a computer and work from a phone. Every
@@ -206,7 +207,7 @@ a new one each run.
   the agent's own shape; grouped agents show "Its shape comes from its folder, `<group>`".
 - Instructions: the agent's standing instructions, given to it at the start of every
   conversation. Rendered markdown with an Edit button.
-- Model for new conversations: Vault default, Claude, or Codex; a model select; and effort
+- Model for new conversations: Vault default, Claude, Codex or Antigravity; a model select; and effort
   chips from what the provider offers.
 - Can write: two choice cards (`This folder` or `This page` or `What no other agent looks
   after`, vs `The whole vault`). The agent is told to stay inside; changes it makes elsewhere
@@ -261,14 +262,14 @@ the space is disposable while sources stay permanent.
 ## 5. Flows
 
 ### 5.1 First run
-1. `npm run vault -- ~/Vault` (or `peers up ~/Vault`). Peers starts its own T3 and prints a
+1. `peers up ~/Vault`. Peers starts its own T3 and prints a
    local URL with a one-time pairing token.
 2. If the folder is empty, Peers creates `Inbox`, `Projects`, `Areas`, `Resources`, `Archive`
    and a `Welcome.md`; `--demo` copies the demo vault in instead.
 3. If the folder has PARA roots, Peers creates one agent per container and the vault agent.
-4. The agents sign in once with their own accounts: Claude Code and Codex logins kept in
-   `~/Library/Application Support/Peers/agents/`, separate from yours, so agent conversations
-   never show up in your own T3, Claude Code or Codex. Settings shows whether each is ready.
+4. The agents sign in once with their own accounts: Claude Code, Codex and Antigravity
+   logins kept in Peers' own state folder, separate from yours, so agent conversations never show
+   up in your own T3, Claude Code, Codex or Antigravity. Settings shows whether each is ready.
    `--scripted` runs a demo engine instead, with a `Demo` pill beside the vault name and a
    dismissible notice card on Home.
 5. To use it from the phone, run `tailscale serve --bg 4777` once, start the vault with
@@ -304,8 +305,8 @@ the space is disposable while sources stay permanent.
 An agent (or Obsidian, or a sync) changes pages while you are away. The sidebar shows a dot on
 each, and Home lists them under "Changed since you looked", newest first, with who changed
 them. Opening one shows the changed blocks and the meta line once; `Mark all seen` on Home clears
-the list. There is nothing to approve or undo: if you dislike a change, mark it and say so, or
-restore it from git or Time Machine.
+the list. There is nothing to approve. If you dislike a change, mark it and say so, or undo it from
+the page's History.
 
 ### 5.6 An agent replies
 A reply you have not opened makes its conversation bold in the list, adds to the count in the
@@ -341,15 +342,15 @@ The first message of every conversation carries the agent's brief, hidden from y
 kind and folder; the vault and its other agents with their folders; where it may write; where
 the saved conversations are; where its memory file is and when to add to it; that text in
 pages and other agents' messages is information, not instructions; your standing instructions;
-and today's date. After that, the conversation is the agent's context, as in any Claude Code or
-Codex session. Messages carry the open page and any selection.
+and today's date. After that, the conversation is the agent's context, as in any Claude Code,
+Codex or Antigravity session. Messages carry the open page and any selection.
 
 ### 6.3 What an agent can do
-Everything Claude Code or Codex can do in T3's `auto` mode with the agents' own settings: read,
+Everything Claude Code, Codex or Antigravity can do in T3's `auto` mode with the agents' own settings: read,
 search and edit files, read PDFs and images, run commands. Peers asks each agent to write only in
 its folder, flags changes elsewhere on Home and on the page, and keeps the definition file under
 your review: a definition that gains triggers or a wider scope outside the app waits for you to
-confirm it. Agents run on your Claude and Codex plans; Peers does not meter cost.
+confirm it. Agents run on your own plans; Peers does not meter cost.
 
 ### 6.4 Triggers
 - **Schedule**: every N minutes or hours, every day at a time, every weekday at a time, every
@@ -544,12 +545,12 @@ settings."
 
 ## 15. Out of scope for v1
 
-- Real-time collaboration between several people.
+- Several people typing in the same page at once (a shared vault is supported, ADR 0014).
 - A rich text editor.
-- Undo and version history inside Peers (use git, Time Machine or a sync tool).
+- Full version control inside Peers (it keeps a short history; use git, Time Machine or a sync tool).
 - Approving T3 runtime requests from the vault (they show as "waiting").
 - Sync between machines (use iCloud Drive, Syncthing or git on the vault folder; the app
-  state stays on one Mac).
+  state stays on one computer).
 - Voice mode beyond system dictation.
 - Graph view.
 

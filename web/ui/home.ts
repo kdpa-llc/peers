@@ -3,11 +3,14 @@ import {
   crewPose, homeColumns, homeHeadline, homeLayoutFor, homeSubline, leadAfterAnswer, needsCount, railOrder,
   resolveLeadAskKey, sliceNeedsWithLead, teamRowInfo, teamVisibleCount, type CrewPose, type HomeCardId, type HomeLayoutSpec,
 } from "../lib/agents.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
+import { roomTools } from "./rooms-tools.ts";
+import { roomsBookHome, roomsHome } from "./rooms-home.ts";
 import { commandFieldLabel } from "../lib/command-bar.ts";
 import { h, replace } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { CHOICE_REST_MS, ChoicePressGuard, didChoiceButtonsMove, parseTransformOffset, RedrawHold, type ChoiceButtonBox } from "../lib/redraw-hold.ts";
-import { botById, fail, go, isMobile, loadToday, persist, saved, showTab, store, type State } from "../state.ts";
+import { botById, fail, go, isMobile, isPhoneTabMode, loadToday, persist, saved, showTab, store, type State } from "../state.ts";
 import type { BotStatus, MorningBrief } from "../types.ts";
 import { openAgentPlace, skeletonLines, withButtonLoading } from "./common.ts";
 import { crew } from "./crew.ts";
@@ -165,6 +168,22 @@ function eventElement(target: EventTarget | null): Element | null {
   return null;
 }
 
+let pressedChoice: { pointer: number; button: HTMLButtonElement; label: string | null } | null = null;
+
+function cancelHomePress(): void {
+  pressedChoice = null;
+  choicePressGuard.cancelPress();
+  rowPressGuard.cancelPress();
+}
+
+function checkChoicePosition(e: PointerEvent): void {
+  if (!pressedChoice || pressedChoice.pointer !== e.pointerId) return;
+  const { button, label } = pressedChoice;
+  const r = button.getBoundingClientRect();
+  if (!button.isConnected || button.disabled || label !== button.textContent ||
+    e.clientX < r.left || e.clientX >= r.right || e.clientY < r.top || e.clientY >= r.bottom) cancelHomePress();
+}
+
 function onWindowPointerDown(e: PointerEvent): void {
   if (e.pointerType !== "mouse") {
     if (!e.isPrimary) return;
@@ -175,7 +194,9 @@ function onWindowPointerDown(e: PointerEvent): void {
   const btn = el?.closest<HTMLButtonElement>("button") ?? null;
   choicePressGuard.onPointerDown(btn);
   const choiceBtn = el?.closest<HTMLButtonElement>('button[data-ask-choice="1"]') ?? null;
-  rowPressGuard.onPointerDown(choiceBtn ? null : (el?.closest<HTMLElement>(".req-row") ?? null));
+  pressedChoice = choiceBtn && roomsEnabled("decisions")
+    ? { pointer: e.pointerId, button: choiceBtn, label: choiceBtn.textContent } : null;
+  rowPressGuard.onPointerDown(choiceBtn ? null : (el?.closest<HTMLElement>(".req-row, .room-row") ?? null));
   if (isChoiceScroller(e.target)) {
     homeRedrawHold.hold();
   }
@@ -198,6 +219,8 @@ export function deferRequestCardRedraw(card: HTMLElement, redraw: () => void): b
 
 function onWindowPointerUp(e: PointerEvent): void {
   if (e.pointerType !== "mouse" && !e.isPrimary) return;
+  checkChoicePosition(e);
+  pressedChoice = null;
   choicePressGuard.onPointerUp();
   rowPressGuard.onPointerUp();
   const wasScrolled = homeTouchScrolled;
@@ -234,6 +257,7 @@ function onWindowTouchEnd(e: TouchEvent): void {
 }
 
 function onWindowTouchCancel(e: TouchEvent): void {
+  cancelHomePress();
   if (!homeTouchActive || e.touches.length > 0) return;
   homeTouchActive = false;
   homeTouchScrolled = false;
@@ -241,8 +265,7 @@ function onWindowTouchCancel(e: TouchEvent): void {
 }
 
 function onWindowPointerCancel(): void {
-  choicePressGuard.onPointerUp();
-  rowPressGuard.onPointerUp();
+  cancelHomePress();
   if (homeTouchActive) {
     // Browser took over touch for native scrolling: hold until finger lift and scroll rest (up to 10 s).
     homeTouchScrolled = true;
@@ -269,16 +292,14 @@ function onWindowScrollEnd(e: Event): void {
 }
 
 function onWindowContextMenu(): void {
-  choicePressGuard.onPointerUp();
-  rowPressGuard.onPointerUp();
+  cancelHomePress();
   homeTouchActive = false;
   homeTouchScrolled = false;
   homeRedrawHold.releaseNow();
 }
 
 function onWindowDragEnd(): void {
-  choicePressGuard.onPointerUp();
-  rowPressGuard.onPointerUp();
+  cancelHomePress();
   homeRedrawHold.releaseSoon();
 }
 
@@ -295,8 +316,7 @@ function onWindowKeyDown(): void {
 
 function onWindowBlur(e: Event): void {
   if (e.target === window) {
-    choicePressGuard.onPointerUp();
-    rowPressGuard.onPointerUp();
+    cancelHomePress();
     homeTouchActive = false;
     homeTouchScrolled = false;
     homeRedrawHold.releaseNow();
@@ -305,8 +325,7 @@ function onWindowBlur(e: Event): void {
 
 function onVisibilityChange(): void {
   if (document.visibilityState === "hidden") {
-    choicePressGuard.onPointerUp();
-    rowPressGuard.onPointerUp();
+    cancelHomePress();
     homeTouchActive = false;
     homeTouchScrolled = false;
     homeRedrawHold.releaseNow();
@@ -317,6 +336,7 @@ function ensureHomePointerListeners(): void {
   if (pointerListenersAttached || typeof window === "undefined") return;
   pointerListenersAttached = true;
   window.addEventListener("pointerdown", onWindowPointerDown, true);
+  window.addEventListener("pointermove", checkChoicePosition, { capture: true, passive: true });
   window.addEventListener("pointerup", onWindowPointerUp, true);
   window.addEventListener("touchstart", onWindowTouchStart, { capture: true, passive: true });
   window.addEventListener("touchend", onWindowTouchEnd, { capture: true, passive: true });
@@ -836,7 +856,8 @@ function makeCommandField(hasVault: boolean): HTMLButtonElement {
     h("span", { class: "kbd", "aria-hidden": "true" }, "⌘K")) as HTMLButtonElement;
 }
 
-function makeSettingsBtn(s: Pick<State, "duo"> = store.get()): HTMLButtonElement {
+function makeSettingsBtn(s: Pick<State, "duo"> = store.get()): HTMLElement {
+  if (roomsEnabled("shell") && isPhoneTabMode(store.get())) return roomTools("home");
   if (s.duo.mode === "none") {
     return h("button", {
       class: "icon-btn home-settings-btn",
@@ -1008,6 +1029,12 @@ export function renderOrdinaryHome(t: any, dateText: string, existingRoot?: HTML
   const forcedFocus = pendingFocusKey;
   pendingFocusKey = null;
 
+  if (roomsEnabled("decisions")) {
+    const root = roomsHome(t, dateText, buildMorningBrief(t.brief, s), Boolean(spec.splitHalves));
+    restoreHomeFocus(root, forcedFocus ?? focusKey, Boolean(forcedFocus));
+    return root;
+  }
+
   const sourceBots = s.bots.length ? s.bots : ((t.bots ?? []) as BotStatus[]);
   const active = sourceBots.filter((b) => !b.archived);
   const workingBots = active.filter((b) => b.state === "working");
@@ -1138,6 +1165,11 @@ export function renderBookHomeRight(existing?: HTMLElement | null): HTMLElement 
 
   const spec = currentHomeSpec(s);
   const focusKey = captureHomeFocusKey(".home-book-right");
+  if (roomsEnabled("decisions")) {
+    const root = applyTo("home-v2 home-book-right rooms-book", roomsBookHome(t));
+    restoreHomeFocus(root, focusKey);
+    return root;
+  }
   const asks = homeAsks(t);
   const cards = buildHomeCards(t, asks, spec);
   const layout = homeColumns({

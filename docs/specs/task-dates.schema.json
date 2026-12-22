@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kdpa-llc.github.io/peers/specs/task-dates.schema.json",
+  "title": "Org date edit",
+  "description": "POST /api/tasks/action for one open Org heading. Send only the fields the reader changed. A missing field is untouched and null removes that date. The sole expected hash must belong to path.",
+  "type": "object",
+  "required": ["action", "rooms", "path", "line", "title", "expect_hashes", "dates"],
+  "additionalProperties": false,
+  "properties": {
+    "action": { "const": "dates" },
+    "rooms": { "const": true },
+    "path": { "type": "string", "minLength": 1 },
+    "line": { "type": "integer", "minimum": 1 },
+    "title": { "type": "string" },
+    "expect_hashes": { "$ref": "task-versions.schema.json", "maxProperties": 1 },
+    "dates": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "scheduled": { "$ref": "#/$defs/date" },
+        "deadline": { "$ref": "#/$defs/date" }
+      }
+    }
+  },
+  "$defs": {
+    "date": { "type": ["string", "null"], "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }
+  }
+}

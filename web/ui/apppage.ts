@@ -10,11 +10,14 @@
 import { sameAnnotationPlace } from "../../src/vault/annotation-place.ts";
 import { CARD_ID, ownsComment, pinOpensDraft } from "../lib/comment-places.ts";
 import { levelFor } from "../lib/agents.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
+import { openReviewedTask } from "./rooms-tasks.ts";
+import { spaceLocation } from "../lib/space-location.ts";
 import { h, watchKeyboard, replace } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { api, newKey } from "../lib/api.ts";
 import {
-  botById, currentCommentTools, currentPlaceBot, fail, go, isCompanionOpen, isOrdinaryMode, isPhoneTabMode, selectBot, sendMessage, showChat, store, toast,
+  botById, currentCommentTools, currentPlaceBot, fail, go, isCompanionOpen, isOrdinaryMode, isPhoneTabMode, loadTasks, selectBot, sendMessage, showChat, store, toast,
 } from "../state.ts";
 import type { AppOpen, AppServerInfo, Note, PageData, Quote, SpaceCard, Target } from "../types.ts";
 import { closeComment, deleteComment, handleCommentShortcut, handleFrameSelection, matchingCommentDraft, openComment } from "./comments.ts";
@@ -24,6 +27,7 @@ import { pageComments } from "./comment-places.ts";
 import { confirmDialog, openModal, skeletonLines, withButtonLoading } from "./common.ts";
 import { readKeyboardViewport } from "../lib/viewport.ts";
 import { mountSpaceHead } from "./spacehead.ts";
+import { cancelPageJump, scrollToLine } from "./page.ts";
 
 const SANDBOX = "allow-scripts allow-forms allow-modals allow-downloads";
 
@@ -94,6 +98,12 @@ export function renderApp(page: PageData): Node {
   const frame = h("iframe", {
     class: "app-frame", title: page.path, sandbox: SANDBOX, referrerpolicy: "no-referrer", allow: "",
   }) as HTMLIFrameElement;
+  // A link inside the app opens its next page without the address that carried the theme.
+  let shownOnce = false;
+  frame.addEventListener("load", () => {
+    if (shownOnce) frame.contentWindow?.postMessage({ peers: 1, type: "theme", ...frameLook() }, "*");
+    shownOnce = true;
+  });
   const stage = h("div", { class: "app-stage" }, frame);
   const view = h("div", { class: "app-view", dataset: { app: page.path } }, ask, stage);
   const whole = isSpace ? h("button", {
@@ -258,7 +268,8 @@ export function renderApp(page: PageData): Node {
         }, 0);
       }
     }, { once: true });
-    frame.src = `${opened.url}#theme=${document.documentElement.dataset.theme === "night" ? "night" : "day"}`;
+    const { theme, look } = frameLook();
+    frame.src = `${opened.url}#theme=${theme}${look ? "&look=" + look : ""}`;
     register();
   };
   current = { path: page.path, root: "", view, frame, whole, reload: () => void load() };
@@ -352,10 +363,19 @@ function host(origin: string): string {
   return origin.replace(/^https:\/\//, "");
 }
 
-/** Post a message to the app frame currently on screen, if any (SPACES.md P5). */
+/** Post a message to the app frame currently on screen, if any (ADR 0011). */
 export function tellSpace(type: string, fields: Record<string, unknown> = {}): void {
   const frame = document.querySelector<HTMLIFrameElement>(".app-view .app-frame");
   frame?.contentWindow?.postMessage({ peers: 1, type, ...fields }, "*");
+}
+
+/** The theme, and the Rooms palette when that design is on, for the app inside the frame. */
+function frameLook(): { theme: "day" | "night"; look?: "rooms" } {
+  const root = document.documentElement;
+  return {
+    theme: root.dataset.theme === "night" ? "night" : "day",
+    ...(roomsEnabled("shell") && !root.hasAttribute("data-rooms-neutral") ? { look: "rooms" as const } : {}),
+  };
 }
 
 /** Room for the floating dock inside a space frame (LAYOUT.md C9.3, C15.2). */
@@ -371,7 +391,7 @@ function spaceDockInsetPx(frame: HTMLIFrameElement): number {
     const dr = dock.getBoundingClientRect();
     if (fr.height > 0 && dr.height > 0) {
       const overlap = Math.ceil(fr.bottom - dr.top);
-      if (overlap > 0) return overlap + 24;
+      return overlap > 0 ? overlap + 24 : 0;
     }
     return 88;
   }
@@ -382,7 +402,7 @@ function spaceDockInsetPx(frame: HTMLIFrameElement): number {
     const dr = dock.getBoundingClientRect();
     if (fr.height > 0 && dr.height > 0) {
       const overlap = Math.ceil(fr.bottom - dr.top);
-      if (overlap > 0) return overlap + 12;
+      return overlap > 0 ? overlap + 12 : 0;
     }
   }
   return 80;
@@ -394,7 +414,7 @@ function syncSpaceDockInset(): void {
   frame.contentWindow?.postMessage({ peers: 1, type: "dock-inset", px: spaceDockInsetPx(frame) }, "*");
 }
 
-/** Reload the app frame currently on screen (SPACES.md P10, T7.14). */
+/** Reload the app frame currently on screen (ADR 0011). */
 export function reloadApp(): void {
   current?.reload();
 }
@@ -406,8 +426,7 @@ function listen(): void {
   // The app follows Peers' theme while it is open.
   // (setTheme updates the store before it applies the theme, hence the wait.)
   store.on(["theme"], () => setTimeout(() => {
-    const theme = document.documentElement.dataset.theme === "night" ? "night" : "day";
-    tellSpace("theme", { theme });
+    tellSpace("theme", frameLook());
   }, 0));
   store.on(["route", "page"], (s) => {
     if (!current) return;
@@ -623,7 +642,30 @@ async function onMessage(e: MessageEvent): Promise<void> {
   const d = e.data as Record<string, unknown> | null;
   if (!d || typeof d !== "object" || d.peers !== 1) return;
   if (d.type === "open" && typeof d.path === "string" && d.path.trim() && d.path.length < 600) {
-    go({ view: "page", path: d.path.replace(/^\/+/, "") });
+    const path = d.path.replace(/^\/+/, "");
+    const location = spaceLocation(d.location);
+    cancelPageJump();
+    if (d.task === true && roomsEnabled("tasks") && location && /\.(?:org|md|markdown)$/i.test(path)) {
+      // An old or missing row must not move focus to another task. Check it
+      // here before leaving the dashboard and again after the route changes.
+      const stillHere = () => current?.frame === frame && frame.isConnected && frame.contentWindow === source
+        && !store.get().needsPairing && store.get().route === s.route && store.get().page?.path === ctx.path;
+      try {
+        await loadTasks();
+        if (!stillHere()) return;
+        const task = store.get().tasks?.tasks.find(t => t.path === path && t.line === location.line && t.source_hash === location.hash);
+        if (!task) {
+          toast("This task has changed or is no longer listed.", { action: {
+            label: "Open note", run: () => { if (stillHere()) go({ view: "page", path }); },
+          } });
+          return;
+        }
+        openReviewedTask(task);
+      } catch (error) { if (stillHere()) fail(error); }
+      return;
+    }
+    go({ view: "page", path });
+    if (location && /\.(?:org|md|markdown)$/i.test(path)) scrollToLine(path, location.line, location.hash);
     return;
   }
   if (d.type === "ask" && typeof d.text === "string" && d.text.length <= 2000 && d.text.trim()) {

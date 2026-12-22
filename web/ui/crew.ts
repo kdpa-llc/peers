@@ -17,6 +17,8 @@ const POSE_LABEL: Record<CrewPose, string> = {
   quiet: "quiet",
 };
 
+// Only the packaged client has content-addressed versions of the same drawings.
+declare const __ROOMS_ART__: Record<string, string> | undefined;
 const CREW_ASSETS = [
   "cube-needs", "cube-working", "cube-replied", "cube-quiet",
   "ball-needs", "ball-working", "ball-replied", "ball-quiet",
@@ -44,12 +46,15 @@ function loadLocalImage(image: HTMLImageElement, png: Blob): Promise<void> {
 }
 
 async function loadCrewPicture(name: string): Promise<void> {
-  const png = await api.getBlob(`/web/crew/${name}.png`, { timeoutMs: 8_000 });
+  const version = typeof __ROOMS_ART__ !== "undefined" && document.documentElement.dataset.roomsAssets === "built"
+    ? __ROOMS_ART__[name] : undefined;
+  const asset = version ? `/web/rooms/crew/${name}.webp?v=${version}` : `/web/crew/${name}.png`;
+  const png = await api.getBlob(asset, { timeoutMs: 8_000 });
   const image = new Image();
   const mask = name === "pencil" || name === "speech" ? undefined : new Image();
   if (mask) {
     // WebKit loads backgrounds and masks in different modes. Give each mode a stable
-    // local URL backed by the same PNG bytes.
+    // local URL backed by the same picture bytes.
     mask.crossOrigin = "anonymous";
   }
   try {
@@ -64,7 +69,7 @@ async function loadCrewPicture(name: string): Promise<void> {
   }
 }
 
-/** Start one load per PNG and keep the original CSS URLs as a fallback on failure. */
+/** Start one load per picture and keep the original CSS URLs as a fallback on failure. */
 export function preloadCrew(): Promise<void> {
   return crewReady ??= Promise.allSettled(CREW_ASSETS.map(loadCrewPicture)).then(() => {});
 }
@@ -80,7 +85,7 @@ function pictureLayers(picture: CrewPicture | undefined, size: number): CrewLaye
   if (cached) return cached;
   // WebKit can reuse the raster made for a 56px face when drawing the same PNG at
   // 52px, or keep a raster from the previous display. Use separate local URLs
-  // for each size and display over the same PNG bytes.
+  // for each size and display over the same picture bytes.
   const layers = picture.layers.size === 0
     ? { image: picture.image.src, mask: picture.mask?.src }
     : { image: URL.createObjectURL(picture.png), mask: picture.mask && URL.createObjectURL(picture.png) };

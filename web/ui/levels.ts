@@ -1,10 +1,11 @@
-/** Level switch (Space / Notes / Sources) and the Sources list (SPACES.md P2, P12). */
+/** Level switch (Space / Notes / Sources) and the Sources list (ADR 0011). */
 import { h } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { ago } from "../lib/time.ts";
 import { formatLevelCount, levelTabAriaLabel, ownerOfPath, type SpaceLevel } from "../lib/agents.ts";
-import { allFiles, go, store } from "../state.ts";
-import type { BotStatus, TreeNode } from "../types.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
+import { allFiles, go, replaceLevel, store } from "../state.ts";
+import type { BotStatus, Route, TreeNode } from "../types.ts";
 import { skeletonLines } from "./common.ts";
 
 const LEVELS: readonly { id: SpaceLevel; label: string }[] = [
@@ -44,23 +45,33 @@ export function levelCounts(bot: BotStatus): { notes?: number; sources?: number 
   };
 }
 
+/**
+ * Rooms reading (SPEC §6, Keeping your place): a level switch inside one project replaces the
+ * previous level entry, so Back leaves the project in one step instead of walking the levels.
+ * Opening an individual file still pushes. Off the trial, every switch pushes as before.
+ */
+function moveTo(route: Route): void {
+  if (roomsEnabled("reading")) replaceLevel(route);
+  else go(route);
+}
+
 function navigateLevel(bot: BotStatus, target: SpaceLevel): boolean {
   if (target === "space") {
     if (!bot.space?.entry) return false;
-    go({ view: "page", path: bot.space.entry });
+    moveTo({ view: "page", path: bot.space.entry });
     return true;
   }
   if (target === "notes") {
     const dest = bot.front || ownedNotes(bot)[0];
     if (!dest) return false;
-    go({ view: "page", path: dest });
+    moveTo({ view: "page", path: dest });
     return true;
   }
-  go({ view: "sources", bot: bot.id });
+  moveTo({ view: "sources", bot: bot.id });
   return true;
 }
 
-/** Three-part segmented control stepping between Space, Notes and Sources (LOOK L3.6, SPACES.md P2). */
+/** Three-part segmented control stepping between Space, Notes and Sources (LOOK L3.6, ADR 0011). */
 export function levelSwitch(
   bot: BotStatus,
   level: SpaceLevel,
@@ -129,7 +140,7 @@ function sourceIcon(kind: TreeNode["kind"]): string {
   return "file";
 }
 
-/** The Sources level view for an agent (SPACES.md P2, P3, P12). */
+/** The Sources level view for an agent (ADR 0011). */
 export function sourcesView(bot: BotStatus): Node {
   const s = store.get();
   const list = s.sourceList?.bot === bot.id ? s.sourceList : null;
@@ -168,10 +179,13 @@ export function sourcesView(bot: BotStatus): Node {
       title: src.path,
       onclick: () => go({ view: "page", path: src.path }),
     },
-      icon(sourceIcon(src.kind), 20),
+      roomsEnabled("reading")
+        ? h("span", { class: "room-source-icon" }, icon(sourceIcon(src.kind), 21))
+        : icon(sourceIcon(src.kind), 20),
       h("span", { class: "source-body" },
         h("span", { class: "source-title" }, src.title),
-        h("span", { class: "source-meta", title: src.updated_at }, meta)));
+        h("span", { class: "source-meta", title: src.updated_at }, meta)),
+      roomsEnabled("reading") ? icon("chevronRight", 16) : null);
   });
 
   return h("div", { class: "page-frame sources-view" }, ...head, h("div", { class: "sources-list" }, ...rows));

@@ -36,6 +36,8 @@
     "bin/",
     "dist/",
     "docs/specs/",
+    "docs/ASSISTANTS.md",
+    "docs/assistant-edge.conf",
     "web/",
     "examples/vault/",
     "container/",
@@ -54,22 +56,27 @@
   "scripts": {
     "prebuild": "node scripts/clean-dist.mjs",
     "build": "tsc -p tsconfig.build.json",
-    "postbuild": "node scripts/fix-declaration-imports.mjs",
+    "postbuild": "node scripts/fix-declaration-imports.mjs && node --experimental-strip-types --no-warnings scripts/build-rooms.mjs",
     "prepack": "npm run build",
     "peers": "node --experimental-strip-types --no-warnings src/cli/main.ts",
     "dev": "node --experimental-strip-types --no-warnings src/cli/main.ts serve",
     "test": "node --experimental-strip-types --no-warnings --test \"tests/**/*.test.ts\"",
-    "test:e2e": "node scripts/e2e.mjs",
+    "test:e2e": "node --experimental-strip-types --no-warnings scripts/e2e.mjs",
+    "pretest:rooms": "npm run build",
+    "test:rooms": "node scripts/rooms-check.mjs",
     "test:package": "node scripts/package-smoke.mjs",
+    "test:edge": "node scripts/assistant-edge-check.mjs",
     "shots": "node scripts/shots.mjs",
-    "check:tap": "node scripts/tap-targets.mjs",
+    "check:tap": "node --experimental-strip-types --no-warnings scripts/tap-targets.mjs",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.web.json"
   },
   "dependencies": {
     "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {
+    "@napi-rs/canvas": "1.1.0",
     "@types/node": "^22.20.3",
+    "esbuild": "0.28.2",
     "typescript": "^5.9.3"
   }
 }

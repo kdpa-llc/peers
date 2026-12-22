@@ -38,6 +38,7 @@ export function connect(h: LiveHandlers): () => void {
     source = undefined;
     document.removeEventListener("visibilitychange", onVisible);
     window.removeEventListener("online", onOnline);
+    window.removeEventListener("beforeunload", cancelOpening);
   };
 
   const checkAuth = (): Promise<boolean> => {
@@ -132,6 +133,18 @@ export function connect(h: LiveHandlers): () => void {
     h.onResync();
   };
 
+  // WebKit can reject a pending EventSource handshake as an access error
+  // during navigation. Detach it before its error starts an auth check on
+  // the departing document. If navigation is cancelled the same tab retries
+  // with its last event id. Leave established streams alone.
+  const cancelOpening = (): void => {
+    if (closed || source?.readyState !== EventSource.CONNECTING) return;
+    const pending = source;
+    source = undefined;
+    pending.close();
+    scheduleReconnect();
+  };
+
   const onVisible = (): void => {
     if (!closed && document.visibilityState === "visible") wakeAndResync();
   };
@@ -140,6 +153,7 @@ export function connect(h: LiveHandlers): () => void {
   };
   document.addEventListener("visibilitychange", onVisible);
   window.addEventListener("online", onOnline);
+  window.addEventListener("beforeunload", cancelOpening);
   open();
   return cleanup;
 }

@@ -697,6 +697,23 @@ test("RedrawHold holds a touch scroll past 1 s until finger lift and scroll rest
   assert.equal(fallbackFlushes, 1);
 });
 
+test("a cancelled answer cannot dispatch after returning to its button (contract #18)", () => {
+  const guard = new ChoicePressGuard<object>({ clock: new FakeHoldClock() });
+  const button = {};
+  const click = {};
+  guard.onPointerDown(button, 90);
+  guard.cancelPress();
+  guard.onPointerUp();
+  guard.onClickCapture(click);
+  assert.deepEqual(guard.checkClick(click, button), { allowed: false, startedAt: 90 });
+  guard.onPointerDown(button, 100);
+  guard.cancelPress();
+  guard.onKeyDown();
+  const keyboard = {};
+  guard.onClickCapture(keyboard);
+  assert.deepEqual(guard.checkClick(keyboard, button), { allowed: true, startedAt: null });
+});
+
 test("ChoicePressGuard sends only for the button pressed at pointerdown, never another or non-button (C8.9 rule 1)", () => {
   const clock = new FakeHoldClock();
   const guard = new ChoicePressGuard<{ id: string }>({ clearAfterLiftMs: 1500, clock });

@@ -4,8 +4,8 @@
  * Binds to loopback only. Phone access goes through an HTTPS proxy (Tailscale Serve) with
  * `origin` set to its address. Every API request needs a device session; every write needs
  * the `X-Peers: 1` header and a matching Origin; the Host header must be one we serve
- * (DNS rebinding). Client modules are TypeScript served as JavaScript after type stripping,
- * so there is no build step.
+ * (DNS rebinding). Serve stripped TypeScript directly during development. Packaged
+ * Rooms trials can use the prebuilt version of the same modules (ADR 0043).
  */
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
@@ -13,6 +13,7 @@ import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSy
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as nodeModule from "node:module";
+import { gzipSync } from "node:zlib";
 import { AnnotationTextConflict } from "./annotations.ts";
 import { BadRequest, Conflict, Forbidden, HttpError, NotFound, statusFor, type BusEvent, type VaultApp } from "./app.ts";
 import { appCsp, appData, appFile, canRead, type AppReply, type AppSession } from "./apps.ts";
@@ -21,6 +22,7 @@ import { validateDef } from "./bots.ts";
 import type { Provider } from "./engine.ts";
 import { checkRead } from "./paths.ts";
 import { PushUnavailableError } from "./push.ts";
+import { roomsEvidence, roomsFeatures } from "./rooms.ts";
 import { isValidTimeHHMM } from "./schedules.ts";
 import { SEARCH_MAX_QUERY_CHARS } from "./search.ts";
 import { DEFAULT_BRIEF_SETTINGS, getUser, primaryOwnerId, validateT3Origin, type UserRole, type VaultUser } from "./state.ts";
@@ -31,11 +33,26 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 /** Repository (or installed package) root: src/vault/ → ../../ */
 export const PACKAGE_ROOT = resolve(HERE, "..", "..");
 const WEB_ROOT = join(PACKAGE_ROOT, "web");
+const ROOMS_ROOT = join(PACKAGE_ROOT, "dist", "rooms");
+// All three installed shells share one JS module. Explicit opt-outs, missing
+// builds and a server rollback keep the independent modular route (ADR 0044).
+function roomsShell(search: URLSearchParams): string {
+  const trial = search.get("rooms");
+  const built = process.env.PEERS_ROOMS_ASSETS === "built"
+    || (import.meta.url.endsWith(".js") && process.env.PEERS_ROOMS_ASSETS !== "source");
+  const source = join(WEB_ROOT, "index.html");
+  if (!built || (trial !== null && trial !== "all" && trial !== "1") || !roomsFeatures().length) return source;
+  const preferRooms = trial === null && process.env.PEERS_ROOMS_DEFAULT === "1";
+  const page = join(ROOMS_ROOT, preferRooms ? "preferred.html" : trial === null ? "standard.html" : "index.html");
+  if (!existsSync(page) || !existsSync(join(ROOMS_ROOT, "client.js"))) return source;
+  if ((preferRooms || trial !== null) && !existsSync(join(ROOMS_ROOT, "style.css"))) return source;
+  return page;
+}
 /**
  * The pure modules the browser shares: the TypeScript source in a checkout,
  * compiled JS when installed. Compiled modules import each other as `.js`, so both names map.
  */
-const SHARED_MODULES = new Set(["annotation-place", "markdown", "openui", "org"]);
+const SHARED_MODULES = new Set(["agenda", "annotation-place", "markdown", "openui", "org"]);
 function sharedModule(pathname: string): string | undefined {
   const m = /^\/src\/vault\/([a-z-]+)\.(ts|js)$/.exec(pathname);
   if (!m || !SHARED_MODULES.has(m[1]!)) return undefined;
@@ -70,6 +87,15 @@ const APP_CSP = [
   "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'", "manifest-src 'self'",
 ].join("; ");
 
+type StaticEntry = { mtime: number; body: Buffer; etag: string; gzip?: { body: Buffer; etag: string } };
+
+function acceptsGzip(header: string | undefined): boolean {
+  return (header ?? "").split(",").some((value) => {
+    const [coding, q] = value.trim().toLowerCase().split(/\s*;\s*q\s*=\s*/);
+    return coding === "gzip" && (q === undefined || Number(q) > 0);
+  });
+}
+
 const STATIC_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".ts": "text/javascript; charset=utf-8",
@@ -81,6 +107,7 @@ const STATIC_TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".webp": "image/webp",
   ".webmanifest": "application/manifest+json",
   ".json": "application/json",
 };
@@ -113,6 +140,7 @@ const RAW_TYPES: Record<string, { type: string; magic?: (b: Buffer) => boolean }
 
 type Req = IncomingMessage & { url: string };
 type Ctx = { req: Req; res: ServerResponse; url: URL; device?: string; user?: VaultUser };
+type MessageResult = Awaited<ReturnType<VaultApp["send"]>>;
 type SseEntry = { deviceId?: string; userId?: string; close: () => void };
 
 export class VaultServer {
@@ -121,7 +149,8 @@ export class VaultServer {
   private readonly host: string;
   private readonly originOption?: URL;
   private server?: Server;
-  private readonly staticCache = new Map<string, { mtime: number; body: Buffer; etag: string }>();
+  private readonly sending = new Map<string, { digest: string; result: Promise<MessageResult> }>();
+  private readonly staticCache = new Map<string, StaticEntry>();
   private readonly sse = new Set<SseEntry>();
   private readonly unsubscribeUserDisabled: () => void;
   /** Per-device timestamps (ms) of recent `POST /api/t3/link` calls, for rate limiting (ADR 0010). */
@@ -134,6 +163,36 @@ export class VaultServer {
     this.originOption = opts.origin ? new URL(opts.origin) : undefined;
     app.push.setOrigin(() => this.origin?.origin);
     this.unsubscribeUserDisabled = app.onUserDisabled((userId) => this.closeUserStreams(userId));
+  }
+
+  /** Ordinary sends have client keys. Answers have a separate question-specific ledger.
+   * Store the request fingerprint alongside the result so a delayed retry can't resolve
+   * to a different recipient, and share the first request before the engine answers. */
+  private async sendOnce(key: string, input: Parameters<VaultApp["send"]>[0]): Promise<MessageResult> {
+    const { actor, ...message } = input;
+    this.app.requireReadableBot(message.botId, actor);
+    const digest = createHash("sha256").update(JSON.stringify(message)).digest("hex");
+    const mismatch = () => new Conflict("That message key was already used for a different message.");
+    const pending = this.sending.get(key);
+    if (pending) {
+      if (pending.digest !== digest) throw mismatch();
+      return pending.result;
+    }
+    const row = this.app.db.prepare("SELECT result FROM vault_idempotency WHERE key = ?").get(key) as { result: string } | undefined;
+    if (row) {
+      const { request_hash, ...prior } = JSON.parse(row.result) as MessageResult & { request_hash?: string };
+      // Older results have no fingerprint. Retain their replay behaviour within the original bot.
+      if (request_hash ? request_hash !== digest : this.app.requireThread(prior.thread_id, actor?.id).bot_id !== message.botId) throw mismatch();
+      return prior;
+    }
+    const result = this.app.send(input).then((sent) => {
+      this.app.db.prepare("INSERT INTO vault_idempotency (key, result, created_at) VALUES (?, ?, ?)")
+        .run(key, JSON.stringify({ ...sent, request_hash: digest }), this.app.clock.now().toISOString());
+      return sent;
+    });
+    this.sending.set(key, { digest, result });
+    try { return await result; }
+    finally { this.sending.delete(key); }
   }
 
   /** Effective public origin, reading `app.settings.origin` dynamically when needed. */
@@ -195,6 +254,20 @@ export class VaultServer {
 
   private requireOwner(ctx: Ctx): void {
     if (ctx.user?.role !== "owner") throw new Forbidden("only an owner can do that");
+  }
+
+  /** A device or its role can change while a request or handoff is in flight. */
+  private recheckOwner(ctx: Ctx): void {
+    const current = this.sessionAuth(ctx.req);
+    if (!current || current.user.id !== ctx.user!.id) throw new HttpError(401, "pair this device first");
+    if (current.user.role !== "owner") throw new Forbidden("only an owner can do that");
+  }
+
+  private async ownerBody(ctx: Ctx): Promise<Record<string, any>> {
+    this.requireOwner(ctx);
+    const body = await this.json(ctx.req);
+    this.recheckOwner(ctx);
+    return body;
   }
 
   // ------------------------------------------------------------------ pairing
@@ -351,11 +424,34 @@ export class VaultServer {
     const m = (re: RegExp): RegExpExecArray | null => re.exec(p);
     let match: RegExpExecArray | null;
 
+    if (method === "GET" && p === "/api/connections") {
+      this.requireOwner(ctx);
+      return this.send(res,200,app.assistants.list(user.id));
+    }
+    if (method === "POST" && (match = m(/^\/api\/connections\/([a-z_]+)$/))) {
+      const body = await this.ownerBody(ctx);
+      return this.send(res,200,app.assistants.admin(user.id,match[1],body,()=>this.recheckOwner(ctx)));
+    }
     if (method === "GET" && p === "/api/state") {
+      const providers = await app.engine.providers();
+      // Pairing and roles can change while the engine is answering. Form a
+      // single synchronous, actor-scoped snapshot after that boundary.
+      const current = this.sessionAuth(ctx.req);
+      if (!current || current.user.id !== ctx.user!.id) throw new HttpError(401, "pair this device first");
+      const user = current.user;
+      const rooms = roomsFeatures();
+      let home: Record<string, unknown> | undefined;
+      if (q("rooms") === "home" && rooms.includes("decisions")) {
+        // A failed optional Home read must not prevent navigation to other routes.
+        try { home = app.today(user.id, { rooms: true, evidence: roomsEvidence() }); } catch { /* Normal /api/today reports the error. */ }
+      }
+      const { bots, ...today } = home ?? {};
       const coming = app.triggers.coming(50);
       return this.send(res, 200, {
-        vault: { id: app.vaultId, name: app.settings.name, owner: app.settings.owner, tz: app.settings.tz },
+        vault: { id: app.vaultId, name: app.settings.name, owner: app.settings.owner, tz: app.settings.tz,
+          ...(user.role === "owner" ? { connections:true } : {}) },
         user,
+        rooms,
         users: app.listUsers(),
         layout: app.layout,
         settings: {
@@ -364,10 +460,12 @@ export class VaultServer {
           t3_origin: app.settings.t3_origin ?? null,
           ...(user.role === "owner" ? { brief: app.settings.brief ?? DEFAULT_BRIEF_SETTINGS, brief_status: app.morningBrief.status() } : {}),
         },
-        engine: { kind: app.engine.kind, providers: await app.engine.providers() },
+        engine: { kind: app.engine.kind, providers },
         t3: { available: app.engine.kind === "t3" && !!app.settings.t3_origin },
         demo: app.demoMode(),
-        bots: app.registry.list().map((b) => app.botStatus(b, user.id, coming)),
+        bots: bots ?? app.readableBots(user).map((b) => app.botStatus(b, user.id, coming)),
+        ...(home ? { today } : q("rooms") === "pins" && rooms.includes("decisions")
+          ? { home_pins: app.homePins.list(user.id) } : {}),
         epoch: app.bus.epoch, seq: app.bus.current,
         device: ctx.device,
       });
@@ -420,6 +518,15 @@ export class VaultServer {
       return this.send(res, 200, app.forgetDeletedFile(String(b.path ?? "")));
     }
     if ((method === "GET" || method === "HEAD") && p === "/api/raw") return this.serveRaw(ctx, q("path"));
+    if (method === "POST" && p === "/api/home/pins") {
+      const body = await this.json(ctx.req);
+      const current = this.sessionAuth(ctx.req);
+      if (!current || current.user.id !== user.id) throw new HttpError(401, "pair this device first");
+      if (!roomsFeatures().includes("decisions")) throw new Forbidden("Refresh before pinning.");
+      const home_pins = app.homePins.set(user.id, body);
+      app.bus.publish("today.changed", {}, { userId: user.id });
+      return this.send(res, 200, { home_pins });
+    }
     if (method === "POST" && p === "/api/seen") {
       const b = await this.json(ctx.req);
       return this.send(res, 200, { ok: app.markSeen(String(b.path ?? ""), typeof b.hash === "string" ? b.hash : undefined, user.id) });
@@ -445,15 +552,18 @@ export class VaultServer {
     if (method === "POST" && p === "/api/files/delete") return this.send(res, 200, app.deleteFile(String((await this.json(ctx.req)).path), user));
 
     if (method === "POST" && p === "/api/bots") {
-      this.requireOwner(ctx);
-      return this.send(res, 200, app.addAgent(String((await this.json(ctx.req)).path ?? ""), user.id));
+      const body = await this.ownerBody(ctx);
+      return this.send(res, 200, app.addAgent(String(body.path ?? ""), user.id));
     }
     if (method === "DELETE" && (match = m(/^\/api\/bots\/([\w-]+)$/))) {
       this.requireOwner(ctx);
       return this.send(res, 200, app.removeAgent(match[1]!));
     }
     if (method === "GET" && (match = m(/^\/api\/bots\/([\w-]+)$/))) return this.send(res, 200, app.botDetail(match[1]!, user.id));
-    if (method === "PATCH" && (match = m(/^\/api\/bots\/([\w-]+)$/))) return this.send(res, 200, app.updateBot(match[1]!, await this.json(ctx.req) as never, user.id));
+    if (method === "PATCH" && (match = m(/^\/api\/bots\/([\w-]+)$/))) {
+      const patch = await this.ownerBody(ctx);
+      return this.send(res, 200, app.updateBot(match[1]!, patch as never, user.id));
+    }
     if (method === "POST" && (match = m(/^\/api\/bots\/([\w-]+)\/run$/))) return this.send(res, 200, { thread_id: await app.runNow(match[1]!, user) });
     if (method === "POST" && (match = m(/^\/api\/bots\/([\w-]+)\/stop$/))) {
       app.requireBot(match[1]!);
@@ -481,10 +591,10 @@ export class VaultServer {
     }
     if (method === "POST" && (match = m(/^\/api\/bots\/([\w-]+)\/messages$/))) {
       const b = await this.json(ctx.req);
-      const key = `msg:${user.id}:${String(b.client_key ?? "")}`;
-      if (b.client_key) {
-        const prior = app.db.prepare("SELECT result FROM vault_idempotency WHERE key = ?").get(key) as { result?: string } | undefined;
-        if (prior?.result) return this.send(res, 200, JSON.parse(prior.result));
+      const ask = typeof b.ask_message_id === "string" && !!b.ask_message_id;
+      if (b.ask_message_id !== undefined && !ask) throw new BadRequest("Invalid question id.");
+      if (b.client_key !== undefined && (typeof b.client_key !== "string" || b.client_key.length > 128)) {
+        throw new BadRequest("Invalid client key.");
       }
       const context = b.context && typeof b.context === "object" ? {
         ...(typeof b.context.path === "string" ? { path: b.context.path } : {}),
@@ -502,26 +612,76 @@ export class VaultServer {
           throw new BadRequest(err instanceof Error ? err.message : "invalid model");
         }
       }
-      const result = await app.send({
+      const input = {
         botId: match[1]!, text: String(b.text ?? b.body ?? ""),
         ...(typeof b.thread_id === "string" && b.thread_id ? { threadId: b.thread_id } : {}),
-        ...(typeof b.ask_message_id === "string" && b.ask_message_id ? { askMessageId: b.ask_message_id } : {}),
+        ...(ask ? {
+          askMessageId: b.ask_message_id, clientKey: b.client_key,
+          beforeDispatch: () => {
+            const current = this.sessionAuth(ctx.req);
+            if (!current || current.user.id !== user.id) throw new HttpError(401, "pair this device first");
+            const thread = app.requireThread(b.thread_id, user.id);
+            app.requireReadableBot(thread.bot_id, current.user);
+            if (b.rooms === true && !roomsFeatures().includes("decisions")) throw new Forbidden("Refresh before answering.");
+          },
+        } : {}),
         ...(context ? { context } : {}),
         ...(model ? { model } : {}),
         actor: user,
-      });
-      if (b.client_key) {
-        app.db.prepare("INSERT OR IGNORE INTO vault_idempotency (key, result, created_at) VALUES (?, ?, ?)")
-          .run(key, JSON.stringify(result), app.clock.now().toISOString());
+      };
+      if (!ask && b.client_key) {
+        const result = await this.sendOnce(`msg:${user.id}:${b.client_key}`, input);
+        return this.send(res, 200, result);
       }
+      const result = await app.send(input).catch((error: unknown) => {
+        if (!ask || !(error instanceof Conflict) || typeof b.thread_id !== "string") throw error;
+        // Older clients interpret any 409 on a choice as proof of delivery. Recheck
+        // access, then reserve that status for a confirmed answer to this question.
+        const current = this.sessionAuth(ctx.req);
+        if (!current || current.user.id !== user.id) throw new HttpError(401, "pair this device first");
+        const thread = app.requireThread(b.thread_id, user.id);
+        app.requireReadableBot(thread.bot_id, current.user);
+        if (thread.bot_id !== match![1]) throw new BadRequest("That conversation belongs to another agent.");
+        const decisions = app.conversations.decisions;
+        if (decisions.replay(thread.id, b.ask_message_id, user.id, b.client_key, b.text ?? b.body)) {
+          return { thread_id: thread.id, mentioned: [] };
+        }
+        const status = app.conversations.decision(thread.id, b.ask_message_id, user.id, b.client_key)?.state;
+        if (status === "sent" || status === "already-answered") throw error;
+        if (status === "unknown") throw new HttpError(503, "Delivery unknown. Check the conversation.");
+        throw new HttpError(410, "This question is unavailable. Check the conversation.");
+      });
       return this.send(res, 200, result);
+    }
+    if (method === "GET" && (match = m(/^\/api\/threads\/([\w:.-]+)\/decision$/))) {
+      const id = match[1]!, question = q("message_id");
+      if (!question) throw new BadRequest("Missing question id.");
+      const check = () => {
+        const current = this.sessionAuth(ctx.req);
+        if (!current || current.user.id !== user.id) throw new HttpError(401, "pair this device first");
+        const t = app.requireThread(id, user.id);
+        const bot = app.requireReadableBot(t.bot_id, current.user);
+        if (t.archived || bot.archived) throw new NotFound("Question unavailable.");
+      };
+      check();
+      await app.conversations.decisions.reconcile(id, question);
+      check();
+      // A rollback still permits checking the outcome of an earlier send.
+      if (!roomsFeatures().includes("decisions") && !app.conversations.decisions.claimed(id, question)) {
+        throw new Forbidden("Refresh before reviewing this question.");
+      }
+      return this.send(res, 200, app.conversations.decision(id, question, user.id, q("client_key"), roomsEvidence()));
     }
     if (method === "GET" && (match = m(/^\/api\/threads\/([\w:.-]+)$/))) {
       const thread = app.requireThread(match[1]!, user.id);
       if (app.registry.get(thread.bot_id)) app.requireReadableBot(thread.bot_id, user);
       const live = app.liveWorkFor(thread.id, user);
+      // A deep link can reach chat without opening Home. Include the same public
+      // explanation here, but never excerpts or file references in the summary.
+      const ask = thread.ask && q("rooms") === "1" && roomsEvidence()
+        ? { ...thread.ask, ...app.conversations.questionSummary(thread.id, thread.ask.message_id) } : undefined;
       return this.send(res, 200, {
-        thread,
+        thread: ask ? { ...thread, ask } : thread,
         messages: await app.threadMessages(thread.id),
         notes: app.notes.forThread(thread.id),
         ...(live ? { live } : {}),
@@ -598,7 +758,7 @@ export class VaultServer {
     }
     if (method === "GET" && (match = m(/^\/api\/bots\/([\w-]+)\/memory$/))) return this.send(res, 200, app.memory(match[1]!));
     if (method === "PUT" && (match = m(/^\/api\/bots\/([\w-]+)\/memory$/))) {
-      const b = await this.json(ctx.req);
+      const b = await this.ownerBody(ctx);
       if (typeof b.text !== "string") throw new BadRequest("text is required");
       return this.send(res, 200, app.saveMemory(match[1]!, b.text));
     }
@@ -683,11 +843,30 @@ export class VaultServer {
       return void res.end(att.data);
     }
 
-    if (method === "GET" && p === "/api/today") return this.send(res, 200, app.today(user.id));
+    if (method === "GET" && p === "/api/today") {
+      return this.send(res, 200, app.today(user.id, {
+        rooms: q("rooms") === "1" && roomsFeatures().includes("decisions"), visit: q("visit") === "1", evidence: roomsEvidence(),
+      }));
+    }
     if (method === "POST" && p === "/api/brief/write") {
       this.requireOwner(ctx);
       const status = await app.morningBrief.start(true);
       return this.send(res, 200, { status });
+    }
+    if (p === "/api/capture" || p.startsWith("/api/capture/")) {
+      // Status remains readable after rollback. Never retry or undo from a stale client.
+      if (method === "GET" && p === "/api/capture/status") return this.send(res, 200, app.captures.status(q("id"), user));
+      if (!roomsFeatures().includes("capture")) throw new Forbidden("Direct capture is unavailable on this vault.");
+      if (method === "GET" && p === "/api/capture/targets") return this.send(res, 200, app.captures.targets());
+      if (method === "POST") {
+        const body = await this.json(ctx.req);
+        const current = this.sessionAuth(ctx.req);
+        if (!current || current.user.id !== user.id) throw new HttpError(401, "pair this device first");
+        if (p === "/api/capture/preview") return this.send(res, 200, app.captures.preview(body, current.user));
+        if (p === "/api/capture") return this.send(res, 200, app.captures.commit(body, current.user));
+        if (p === "/api/capture/undo") return this.send(res, 200, app.captures.undo(body, current.user));
+      }
+      throw new NotFound("Unknown capture operation.");
     }
     if (method === "GET" && p === "/api/tasks") return this.send(res, 200, app.tasks());
     if (method === "POST" && p === "/api/tasks/add") {
@@ -705,7 +884,14 @@ export class VaultServer {
     }
     if (method === "POST" && p === "/api/tasks/action") {
       const b = await this.json(ctx.req);
-      const action = parseTaskAction(b.action);
+      const action = b.action === "dates" ? "dates" : parseTaskAction(b.action);
+      const current = this.sessionAuth(ctx.req);
+      if (!current || current.user.id !== user.id) throw new HttpError(401, "pair this device first");
+      if (action === "dates" && (b.rooms !== true || !b.dates
+        || Object.keys(b).some(k => !["action", "path", "line", "title", "rooms", "expect_hashes", "dates"].includes(k)))) {
+        throw new BadRequest("Review the dates on one task.");
+      }
+      const versions = taskVersions(b, action);
       const line = typeof b.line === "number" && Number.isInteger(b.line) && b.line > 0 ? b.line : NaN;
       if (!Number.isFinite(line)) throw new BadRequest("line must be a positive integer");
       if (typeof b.title !== "string") throw new BadRequest("title is required");
@@ -714,10 +900,12 @@ export class VaultServer {
       const todo = b.todo === undefined ? undefined : (typeof b.todo === "string" ? b.todo : (() => { throw new BadRequest("todo must be a string"); })());
       try {
         return this.send(res, 200, app.actOnTask({
+          ...versions,
           path: b.path,
           line,
           title: b.title,
           action,
+          ...(action === "dates" ? { dates: b.dates } : {}),
           ...(date !== undefined ? { date } : {}),
           ...(todo !== undefined ? { todo } : {}),
           ...(b.force === true ? { force: true } : {}),
@@ -732,6 +920,9 @@ export class VaultServer {
     if (method === "POST" && p === "/api/tasks/batch") {
       const b = await this.json(ctx.req);
       const action = parseTaskAction(b.action);
+      const current = this.sessionAuth(ctx.req);
+      if (!current || current.user.id !== user.id) throw new HttpError(401, "pair this device first");
+      const versions = taskVersions(b, action);
       if (!Array.isArray(b.items)) throw new BadRequest("items must be an array");
       const items = b.items.map((raw: unknown) => {
         if (!raw || typeof raw !== "object") throw new BadRequest("each item must be an object");
@@ -744,6 +935,7 @@ export class VaultServer {
       const date = b.date === undefined ? undefined : (b.date === null ? null : (typeof b.date === "string" ? b.date : (() => { throw new BadRequest("date must be YYYY-MM-DD or null"); })()));
       const todo = b.todo === undefined ? undefined : (typeof b.todo === "string" ? b.todo : (() => { throw new BadRequest("todo must be a string"); })());
       return this.send(res, 200, app.actOnTasksBatch({
+        ...versions,
         action,
         ...(date !== undefined ? { date } : {}),
         ...(todo !== undefined ? { todo } : {}),
@@ -803,8 +995,7 @@ export class VaultServer {
       return this.send(res, 200, { ok: true });
     }
     if (method === "POST" && p === "/api/t3/link") {
-      this.requireOwner(ctx);
-      const b = await this.json(ctx.req);
+      const b = await this.ownerBody(ctx);
       if (b.thread_id !== undefined && b.thread_id !== null && typeof b.thread_id !== "string") {
         throw new BadRequest("thread_id must be a string");
       }
@@ -822,7 +1013,12 @@ export class VaultServer {
       }
       recent.push(now);
       this.t3LinkHits.set(device, recent);
-      return this.send(res, 200, await app.t3Links(threadId));
+      const origin = app.settings.t3_origin;
+      const links = await app.t3Links(threadId);
+      this.recheckOwner(ctx);
+      if (origin !== app.settings.t3_origin) throw new Conflict("The T3 connection changed. Check it again.");
+      if (threadId !== undefined) app.requireThread(threadId, user.id);
+      return this.send(res, 200, links);
     }
     if (method === "GET" && p === "/api/users") {
       return this.send(res, 200, { users: app.listUsers(), current: user });
@@ -1273,16 +1469,25 @@ export class VaultServer {
     } catch {
       return this.send(res, 400, { error: "bad path" });
     }
+    // Contract 34. Do not present a Peers sign-in page as connector discovery,
+    // OAuth consent or a token endpoint, even on the exchange's private UI.
+    if (/^\/(?:mcp|authorize|token|revoke|register|\.well-known\/(?:oauth-authorization-server|oauth-protected-resource|openid-configuration))(?:\/|$)/i.test(pathname)) {
+      return this.send(res, 404, { error: "not found" });
+    }
     // One-time local pairing link printed at start: exchange it, then drop it from the URL.
     const pair = url.searchParams.get("pair");
     if (pathname === "/" && pair) {
       const redeemed = this.redeem(pair, deviceName(String(req.headers["user-agent"] ?? "")));
       if (redeemed) this.setSession(ctx, redeemed.token);
-      res.writeHead(303, { Location: "/" });
+      const rooms = url.searchParams.get("rooms");
+      res.writeHead(303, { Location: rooms && ["all", "off", "1"].includes(rooms) ? "/?rooms=" + rooms : "/" });
       return void res.end();
     }
     let file: string | undefined;
-    if (pathname === "/" || pathname === "/index.html") file = join(WEB_ROOT, "index.html");
+    if (pathname === "/" || pathname === "/index.html") file = roomsShell(url.searchParams);
+    else if (/^\/web\/rooms\/(client\.js|style\.css|crew\/[a-z-]+\.webp)$/.test(pathname)) {
+      file = within(ROOMS_ROOT, pathname.slice("/web/rooms/".length));
+    }
     else if (pathname === "/sw.js") file = join(WEB_ROOT, "sw.js");
     else if (pathname === "/manifest.webmanifest") file = join(WEB_ROOT, "manifest.webmanifest");
     else if (sharedModule(pathname)) file = sharedModule(pathname);
@@ -1293,18 +1498,30 @@ export class VaultServer {
     }
     if (!file || !existsSync(file) || !statSync(file).isFile()) {
       // Unknown app routes load the shell; the client router takes it from there.
-      if (!extname(pathname)) file = join(WEB_ROOT, "index.html");
+      if (!extname(pathname)) file = roomsShell(url.searchParams);
       else return this.send(res, 404, { error: "not found" });
     }
     const ext = extname(file);
     const type = STATIC_TYPES[ext];
     if (!type) return this.send(res, 404, { error: "not found" });
-    const entry = this.staticEntry(file, ext);
+    const raw = this.staticEntry(file, ext);
+    const compressible = raw.body.length >= 1024 && type.startsWith("text/");
+    const encoded = compressible && acceptsGzip(req.headers["accept-encoding"]);
+    // Static text only. API data and private vault files never enter this cache.
+    if (encoded && !raw.gzip) {
+      const body = gzipSync(raw.body, { level: 5 });
+      raw.gzip = { body, etag: '"' + sha(body).slice(0, 16) + '"' };
+    }
+    const entry = encoded ? raw.gzip! : raw;
+    const versionedArt = pathname.startsWith("/web/rooms/crew/") && ext === ".webp"
+      && url.searchParams.get("v") === entry.etag.slice(1, -1);
     const headers: Record<string, string> = {
       "Content-Type": type,
       "Content-Security-Policy": APP_CSP,
-      "Cache-Control": "no-cache",
+      "Cache-Control": versionedArt ? "public, max-age=31536000, immutable" : "no-cache",
       ETag: entry.etag,
+      ...(compressible ? { Vary: "Accept-Encoding" } : {}),
+      ...(encoded ? { "Content-Encoding": "gzip" } : {}),
     };
     if (pathname === "/sw.js") headers["Service-Worker-Allowed"] = "/";
     const inm = req.headers["if-none-match"];
@@ -1320,7 +1537,7 @@ export class VaultServer {
     res.end(req.method === "HEAD" ? undefined : entry.body);
   }
 
-  private staticEntry(file: string, ext: string): { mtime: number; body: Buffer; etag: string } {
+  private staticEntry(file: string, ext: string): StaticEntry {
     const mtime = statSync(file).mtimeMs;
     const cached = this.staticCache.get(file);
     if (cached && cached.mtime === mtime) return cached;
@@ -1392,6 +1609,20 @@ export function mintPairingCode(db: import("node:sqlite").DatabaseSync, now: Dat
   const expires = new Date(now.getTime() + PAIR_MINUTES * 60_000);
   db.prepare("INSERT INTO vault_pairing (code_hash, user_id, expires_at) VALUES (?, ?, ?)").run(sha(code), targetUserId, expires.toISOString());
   return code;
+}
+
+/** Optional legacy-compatible version guard (contract 19). */
+function taskVersions(body: { rooms?: unknown; expect_hashes?: unknown }, action: TaskActionKind | "dates") {
+  if (body.rooms === true && !roomsFeatures().includes("tasks")) throw new Forbidden("Refresh before changing tasks.");
+  const raw = body.expect_hashes;
+  if (raw === undefined && action !== "dates" && (body.rooms !== true || action !== "delete")) return {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Object.keys(raw).length || Object.keys(raw).length > 200
+    || Object.entries(raw).some(([path, hash]) => !path || typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash))) {
+    throw new BadRequest(action === "delete"
+      ? "Review the current file versions before deleting."
+      : "Review the current file versions before changing tasks.");
+  }
+  return { expect_hashes: raw as Record<string, string> };
 }
 
 function parseTaskAction(raw: unknown): TaskActionKind {

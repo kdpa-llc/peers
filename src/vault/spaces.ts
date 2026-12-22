@@ -1,5 +1,5 @@
 /**
- * Spaces (SPACES.md P1): an app folder directly inside an agent's home whose
+ * Spaces (ADR 0011): an app folder directly inside an agent's home whose
  * `peers.app.json` has `"space": true`.
  */
 import { createHash, randomBytes } from "node:crypto";
@@ -9,10 +9,10 @@ import { KIT_ROOT, MANIFEST, readManifest, type AppManifest } from "./apps.ts";
 import { sha256 } from "./files.ts";
 import { frontPage, PAGE_EXT } from "./layout.ts";
 import { compileOpenUiSpaceHtml, isOpenUiPath } from "./openui.ts";
-import { assertNoSymlink, checkRead, normalize, visibleName } from "./paths.ts";
+import { assertNoSymlink, checkRead, normalize, readVaultFileNoFollow, visibleName } from "./paths.ts";
 import { writeJsonAtomic } from "./state.ts";
 
-/** Prompts for the two triggers a space comes with (SPACES.md P11). */
+/** Prompts for the two triggers a space comes with (ADR 0011). */
 export const SPACE_NOTES_PROMPT =
   "Your notes changed. Update the cards of your space that are built from them, one card at a time. Leave the other cards as they are. Keep the status sentence true.";
 export const SPACE_WEEKLY_PROMPT =
@@ -195,7 +195,7 @@ export function findSpace(root: string, bot: { kind: string; path: string }): { 
 
 /**
  * Deterministic SHA-256 over the sorted relative paths and file hashes of a space's folder,
- * excluding its `data` folder (SPACES.md P7, T7.11).
+ * excluding its `data` folder (ADR 0011).
  */
 export function spaceHash(vaultRoot: string, spaceRoot: string): string {
   const entries: { rel: string; hash: string }[] = [];
@@ -234,7 +234,7 @@ export function spaceHash(vaultRoot: string, spaceRoot: string): string {
   return h.digest("hex");
 }
 
-// ------------------------------------------------------------------ space check (SPACES.md P9, T7.13)
+// ------------------------------------------------------------------ space check (ADR 0011)
 
 export type SpaceProblemCode =
   | "no-entry"
@@ -273,9 +273,12 @@ export type CheckSpaceDeps = {
 };
 
 const MAX_ENTRY_BYTES = 1024 * 1024;
+// Hashing is optional and must stay bounded even for a generated library.
+const MAX_SOURCE_BYTES = 20 * 1024 * 1024;
+const MAX_CHECK_BYTES = 40 * 1024 * 1024;
 const CARD_ID_RE = /^[a-z0-9-]{1,60}$/;
 const OPEN_TAG_RE = /<([a-z][a-z0-9-]*)(\s+(?:[^>"']|"[^"]*"|'[^']*')*)?\s*\/?>/gi;
-const ATTR_RE = /([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+const ATTR_RE = /(?:^|\s)([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?/g;
 const H2_RE = /<h2(?:\s+(?:[^>"']|"[^"]*"|'[^']*')*)?>([\s\S]*?)<\/h2>/i;
 const ENTITIES: Record<string, string> = {
   "&amp;": "&",
@@ -323,8 +326,11 @@ function parseAttrs(raw: string): Map<string, string> {
   let m: RegExpExecArray | null;
   while ((m = ATTR_RE.exec(raw)) !== null) {
     const name = m[1]!.toLowerCase();
-    const val = m[2] !== undefined ? m[2] : (m[3] ?? "");
-    attrs.set(name, decodeEntities(val));
+    const value = m[2] ?? m[3] ?? m[4];
+    // An omitted digest value or a duplicate declaration is ambiguous.
+    // Never turn either into an implicit timestamp check.
+    if (name === "data-source-hashes" && (value === undefined || attrs.has(name))) attrs.set(name, "");
+    else if (value !== undefined && !attrs.has(name)) attrs.set(name, decodeEntities(value));
   }
   return attrs;
 }
@@ -354,7 +360,7 @@ export function watchableFromPath(entry: string): string | null {
 
 /**
  * Inspect a space's entry page as plain text (never running it), reporting problems
- * and which cards are older than their notes (SPACES.md P9, T7.13).
+ * and which cards are older than their notes (ADR 0011).
  */
 export function checkSpace(
   root: string,
@@ -387,7 +393,28 @@ export function checkSpace(
 
   const built_at = deps.updatedAt(safeEntry) ?? new Date(st.mtimeMs).toISOString();
   const builtMs = Date.parse(built_at);
-  const rawSource = readFileSync(abs, "utf8");
+  let rawSource: string | undefined;
+  try { rawSource = readVaultFileNoFollow(root, safeEntry, { maxBytes: MAX_ENTRY_BYTES })?.data.toString("utf8"); }
+  catch { /* Entry changed during the check. */ }
+  if (rawSource === undefined) return {
+    ok: false, problems: [{ code: "no-entry", text: "The space has no page to open." }], cards: [], built_at,
+  };
+  const digests = new Map<string, string | undefined>();
+  let remaining = MAX_CHECK_BYTES;
+  const digest = (path: string): string | undefined => {
+    if (!digests.has(path)) {
+      let value: string | undefined;
+      try {
+        const note = readVaultFileNoFollow(root, path, { maxBytes: Math.min(remaining, MAX_SOURCE_BYTES) });
+        if (note && note.data.length <= remaining) {
+          remaining -= note.data.length;
+          value = sha256(note.data);
+        }
+      } catch { /* A concurrent move or unreadable file cannot confirm a match. */ }
+      digests.set(path, value);
+    }
+    return digests.get(path);
+  };
   const rawHtml = isOpenUiPath(safeEntry) ? compileOpenUiSpaceHtml(rawSource) : rawSource;
   // Ignore HTML comments so commented-out tags never trigger or satisfy checks.
   const html = stripHtmlComments(rawHtml);
@@ -477,7 +504,10 @@ export function checkSpace(
       seenIds.add(id);
     }
 
-    let stale = false;
+    // A declared revision list must account for every citation. A missing or
+    // malformed value cannot silently fall back to a fresh-looking time.
+    const hashes = ct.attrs.get("data-source-hashes")?.split(";").map(s => s.trim());
+    let stale = hashes !== undefined && (!from.length || hashes.length !== from.length || hashes.some(h => !/^[a-f0-9]{64}$/.test(h)));
     if (from.length === 0) {
       problems.push({
         code: "no-from",
@@ -485,7 +515,7 @@ export function checkSpace(
         ...(id ? { card: id } : {}),
       });
     } else {
-      for (const entry of from) {
+      for (const [idx, entry] of from.entries()) {
         const rawPath = fromEntryPath(entry);
         let normPath: string | null = null;
         try {
@@ -513,6 +543,10 @@ export function checkSpace(
           });
           continue;
         }
+        if (hashes) {
+          if (!stale && digest(normPath) !== hashes[idx]) stale = true;
+          continue;
+        }
         const noteTime = deps.updatedAt(normPath) ?? new Date(noteSt.mtimeMs).toISOString();
         const noteMs = Date.parse(noteTime);
         if (Number.isFinite(noteMs) && Number.isFinite(builtMs) && noteMs > builtMs) {
@@ -533,7 +567,7 @@ export function checkSpace(
   };
 }
 
-// ------------------------------------------------------------------ space versions (SPACES.md P10, T7.14)
+// ------------------------------------------------------------------ space versions (ADR 0011)
 
 export type SpaceVersionMeta = {
   n: number;
@@ -598,7 +632,7 @@ function hasSymlinkInside(rootAbs: string): string | null {
   return walk(rootAbs, "");
 }
 
-/** Keeps the last twenty snapshots of each space inside Peers' state folder (SPACES.md P10, T7.14). */
+/** Keeps the last twenty snapshots of each space inside Peers' state folder (ADR 0011). */
 export class SpaceVersions {
   private readonly baseDir: string;
   private readonly now: () => Date;

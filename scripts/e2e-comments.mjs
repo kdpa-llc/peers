@@ -38,7 +38,7 @@ export async function runCommentJourney(root, pw) {
   const removalNote = "Projects/Website Relaunch/Removal check.md";
   const origin = `http://127.0.0.1:${port}`;
   const state = join(work, "state");
-  const cli = ["--no-warnings", join(root, "src", "cli", "main.ts")];
+  const cli = ["--experimental-strip-types", "--no-warnings", join(root, "src", "cli", "main.ts")];
   cpSync(join(root, "examples", "vault"), vault, { recursive: true });
   writeFileSync(join(vault, copyNote), "Content stays selected while you copy it.\n\nA second line stays outside it.\n");
   writeFileSync(join(vault, removalNote), "A quiet page for removal checks.\n");
@@ -204,6 +204,7 @@ export async function runCommentJourney(root, pw) {
       }
       await enterPoint();
       await second.click();
+      const sentSpace = await nextSpaceRevision(page, 2);
       const [reply] = await Promise.all([
         page.waitForResponse((r) => r.url().endsWith("/api/annotations/send") && r.ok()),
         sheet.getByRole("button", { name: /^Send 2/ }).click(),
@@ -219,6 +220,8 @@ export async function runCommentJourney(root, pw) {
       assert.equal(messages.length, 1);
       assert.deepEqual(messages[0].notes, { path: space, count: 2 });
 
+      await page.locator('.comment-btn[aria-pressed="false"]:visible').first().waitFor();
+      await sentSpace.waitFor({ state: "attached" });
       await checkDraftRecovery(page, { space, first, second, sheet, field, enterPoint });
       await checkCrossWindowDiscard(browser, context, page, { origin, space, first, firstCard: cards[0], field, enterPoint });
 
@@ -555,6 +558,16 @@ function commentSend(page, count) {
     .filter({ visible: true }).first();
 }
 
+// A successful POST precedes the scripted agent's edit and iframe replacement.
+// Wait for the actual revision before the next independent click. Otherwise
+// replacing the document can cancel Point's pending native-selection timer.
+async function nextSpaceRevision(page, added) {
+  const frame = page.frameLocator(".app-frame");
+  const previous = await frame.locator("body").evaluate((body) =>
+    [...body.childNodes].filter((node) => node.nodeType === Node.COMMENT_NODE && node.data.includes("demo: comment on ")).length);
+  return frame.locator(`xpath=//body[count(comment()[contains(., "demo: comment on ")]) >= ${previous + added}]`);
+}
+
 async function checkDraftRecovery(page, { space, first, second, sheet, field, enterPoint }) {
   const original = "Draft sent from another window";
   const newer = "Draft sent from another window, with a newer edit";
@@ -563,6 +576,7 @@ async function checkDraftRecovery(page, { space, first, second, sheet, field, en
   await field.fill(original);
   const notes = await waitForNotes(page, space, { count: 1, instruction: original });
   const originalDraft = notes.find((note) => note.status === "draft" && note.instruction === original);
+  const sentElsewhere = await nextSpaceRevision(page, 1);
   const result = await page.evaluate(async ({ path, key }) => {
     const response = await fetch("/api/annotations/send", {
       method: "POST", headers: { "Content-Type": "application/json", "X-Peers": "1" },
@@ -581,17 +595,20 @@ async function checkDraftRecovery(page, { space, first, second, sheet, field, en
   await sheet.getByText(/Your new text is a separate draft/).waitFor();
   await sheet.getByRole("button", { name: "Add to batch" }).click();
   await commentSend(page, 1).waitFor();
+  await sentElsewhere.waitFor({ state: "attached" });
   await enterPoint();
   await second.click();
   const otherText = "Another card can still be sent";
   await field.fill(otherText);
   await sheet.getByRole("button", { name: "Add to batch" }).click();
+  const sentBatch = await nextSpaceRevision(page, 2);
   const [sent] = await Promise.all([
     page.waitForResponse((r) => r.url().endsWith("/api/annotations/send") && r.ok()),
     commentSend(page, 2).click(),
   ]);
   assert.deepEqual(new Set((await sent.json()).sent.map((note) => note.instruction)), new Set([newer, otherText]));
   await page.locator('.comment-btn[aria-pressed="false"]:visible').first().waitFor();
+  await sentBatch.waitFor({ state: "attached" });
 
   const badText = "Edit temporarily refused by the server";
   const goodText = "A failed entry did not block this comment";

@@ -2,12 +2,15 @@
 import { ApiError, api } from "../lib/api.ts";
 import { h, isTyping, replace } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
+import { roomTools } from "./rooms-tools.ts";
 import { dueLabel, isOrgHeadingTask, matchesTaskQuery, postponePresets, taskKey, taskTag } from "../lib/tasks.ts";
 import { botById, fail, go, loadTasks, loadToday, selectBot, store, toast } from "../state.ts";
 import type { TaskView } from "../types.ts";
 import { confirmDialog, openMenu, openModal, skeletonLines, type MenuItem } from "./common.ts";
 import { crew } from "./crew.ts";
 import { scrollToLine } from "./page.ts";
+import { renderRoomsTasks } from "./rooms-tasks.ts";
 
 type FilterId = "next" | "week" | "waiting" | "all";
 type FilterDef = { id: FilterId; label: string; match: (task: TaskView, weekEnd: string) => boolean };
@@ -428,7 +431,8 @@ function bindGlobalKeys(): void {
   if (keyHandlerBound) return;
   keyHandlerBound = true;
   document.addEventListener("keydown", (e) => {
-    if (store.get().route.view !== "tasks" || !activeView || !activeView.root.isConnected) return;
+    if (roomsEnabled("tasks")) return;
+    if (store.get().route.view !== "tasks" || !activeView || !activeView.root.isConnected || activeView.root.closest("[inert]")) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     // Do not hijack keys while a visible modal, menu, or command palette is open.
     if (document.querySelector(".modal:not(.hidden), .menu:not(.hidden), .palette:not(.hidden)")) return;
@@ -587,7 +591,7 @@ function openAddTaskModal(): void {
   openModal((close) => {
     const titleInput = h("input", {
       type: "text",
-      placeholder: "Follow up on interview feedback",
+      placeholder: "Order paint samples",
       maxlength: 300,
       "aria-label": "Task title",
     }) as HTMLInputElement;
@@ -681,6 +685,7 @@ function createTasksShell(): TasksShell {
   const headRow = h("div", { class: "tasks-head" },
     phoneBackBtn,
     h("h1", null, "Tasks"),
+    roomsEnabled("shell") ? roomTools("tasks") : null,
     h("div", { class: "tasks-head-actions" }, addTaskBtn, selectToggleBtn));
 
   const agentSelect = h("select", {
@@ -1193,6 +1198,10 @@ function createTasksShell(): TasksShell {
 }
 
 export function renderTasks(prev?: HTMLElement | null): HTMLElement {
+  if (roomsEnabled("tasks")) {
+    activeView = null;
+    return renderRoomsTasks(prev);
+  }
   const s = store.get();
   const data = s.tasks;
   if (!data) {

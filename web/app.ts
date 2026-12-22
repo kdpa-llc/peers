@@ -1,15 +1,20 @@
 /** Peers web client: shell, boot, live updates, global keys. */
 import { isCommenting } from "./lib/comments.ts";
-import { frag, h, isTyping, mod, replace, replaceAround } from "./lib/dom.ts";
+import { frag, h, isTyping, mod, readingAnchor, replace, replaceAround } from "./lib/dom.ts";
 import { icon } from "./lib/icons.ts";
 import { setUnauthorizedHandler } from "./lib/api.ts";
 import { companionFormFor, coverCapsuleCount, coverNeedsLabel, crewPose, needsCount, type CoverCapsuleMetrics } from "./lib/agents.ts";
+import { roomsEnabled, roomsRequested, roomsWithdrawn } from "./lib/rooms.ts";
+import { hasCaptureDrafts } from "./ui/rooms-capture.ts";
+import { clearReadingDrafts, hasReadingDrafts } from "./lib/rooms-reading.ts";
+import { roomCount } from "./ui/rooms-home.ts";
+import { vaultTodayIso } from "./lib/tasks.ts";
 import { newTabButtonLabel } from "./lib/newsheet.ts";
 import { applyDuoToDom, watchCoverKeyboard, watchDuo } from "./lib/duo-browser.ts";
 import { connect } from "./lib/events.ts";
 import {
-  applyRoute, applyTheme, botById, closeCompanion, currentPlaceBot, encodeRoutePath, fail, go, goBack, isChatVisible, isCompanionOpen, isDuoOpenRail, isMobile, isOrdinaryMode, isPhoneTabMode, isTreeFloating, sidebarForm, loadBotsSoon, loadConversation, loadNotes, loadState, loadTasks, loadThreads, loadToday, loadTree,
-  markVisibleThreadRead, openCompanion, openThread, persist, refreshPage, routeFromHash, selectBot, setToast, showChat, showTab, store, syncDuo, updateBotActivity, updateThreadStream, type State,
+  applyRoute, applyTheme, forgetDecisions, finishLevelSwitch, botById, closeCompanion, currentPlaceBot, fail, go, goBack, isChatVisible, isCompanionOpen, isDuoOpenRail, isMobile, isOrdinaryMode, isPhoneTabMode, isTreeFloating, sidebarForm, loadBotsSoon, loadConversation, loadNotes, loadState, loadTasks, loadThreads, loadToday, loadTree,
+  markVisibleThreadRead, tasksFromPage, openCompanion, openThread, persist, refreshPage, restoreFilesVisit, routeFromHash, routeHash, selectBot, setToast, showChat, showTab, store, syncDuo, updateBotActivity, updateThreadStream, type State,
 } from "./state.ts";
 import { appFilesChanged } from "./ui/apppage.ts";
 import { dismissBotChat, invalidateModelsCache, mountBot, startNewBotConversation, toggleBotPane } from "./ui/bot.ts";
@@ -18,7 +23,7 @@ import { crew, preloadCrew } from "./ui/crew.ts";
 import { focusCompanionDock } from "./ui/dock.ts";
 import { resetHomeLead } from "./ui/home.ts";
 import { openCurrentPageMenu, revealInFiles } from "./ui/menus.ts";
-import { closeNewSheet, onNewSheetUnsentChange, openNewSheet, unsentNewSheetCount } from "./ui/newsheet.ts";
+import { clearNewSheetSession, closeNewSheet, onNewSheetUnsentChange, openNewSheet, unsentNewSheetCount } from "./ui/newsheet.ts";
 import { handlePageKeys } from "./ui/notes.ts";
 import { commentButton, commentTray } from "./ui/comments.ts";
 import { onCommentDraftsChanged, reconcileCommentRemovals, resumeCommentDrafts } from "./ui/comment-drafts.ts";
@@ -79,6 +84,10 @@ function shell(): HTMLElement {
     const s = store.get();
     const prevScreen = root.dataset.screen;
     const sc = page.querySelector<HTMLElement>(".page-scroll");
+    // Pin a real passage, not the old pixel coordinate, when closing a companion
+    // reflows the page. WebKit lacks the equivalent of Chromium's scroll anchoring.
+    const anchor = roomsEnabled("reading") && s.route.view === "page" && changed?.has("botCollapsed")
+      && sc?.scrollTop && sc.clientHeight ? readingAnchor(sc) : null;
     if (prevScreen === "page" && s.screen === "chat" && sc) {
       savedPageScroll = sc.scrollTop;
       savedPageRoute = routeKey(s.route);
@@ -133,6 +142,8 @@ function shell(): HTMLElement {
     page.inert = panelPeek || (companionDrawer && companionOpen) || page.getAttribute("aria-hidden") === "true";
     bot.inert = panelPeek || (ordinary && !companionOpen) || bot.getAttribute("aria-hidden") === "true";
     root.dataset.tab = s.tab;
+    root.classList.toggle("room-task-root", roomsEnabled("shell") && isPhoneTabMode(s) && s.route.view === "tasks" && s.screen !== "chat");
+    root.classList.toggle("room-task-scoped", roomsEnabled("tasks") && s.route.view === "tasks" && (!!s.route.bot || tasksFromPage()));
     root.dataset.screen = s.screen;
     root.dataset.chatFrom = s.chatFrom;
     applyDuoToDom(s.duo, root);
@@ -140,6 +151,7 @@ function shell(): HTMLElement {
     if (prevScreen === "chat" && s.screen === "page" && sc && savedPageRoute === routeKey(s.route)) {
       sc.scrollTop = savedPageScroll;
     }
+    if (anchor) requestAnimationFrame(anchor);
     const cover = s.duo.coverRail !== "none";
     const recoveryHost = s.screen === "chat" && (cover || isPhoneTabMode(s)) ? bot
       : cover && s.screen === "root" && (s.tab === "files" || s.tab === "agents") ? tree
@@ -153,14 +165,49 @@ function shell(): HTMLElement {
         ? h("div", { class: "conn-banner", role: "status" },
             h("span", { class: "spinner", "aria-hidden": "true" }),
             h("span", { class: "shimmer-text" }, "Offline. Reconnecting…"))
-        : null);
-    const needs = needsCount(s.today);
+        : roomsWithdrawn()
+          ? h("div", { class: "conn-banner room-withdrawn", role: "status" },
+              "Some Rooms features are paused. Copy your drafts before reloading.")
+          : null);
+    const needs = roomsEnabled("decisions") ? roomCount(s.today) : needsCount(s.today);
     if (ordinary || duoSidebar) {
       replace(tabbar);
     } else if (s.duo.coverRail !== "none") {
       renderCoverRail(tabbar, s, needs, tab);
     } else {
       const hasSendAgent = s.bots.some((b) => !b.archived);
+      if (roomsEnabled("shell")) {
+        const active = s.route.view === "tasks";
+        const overdue = s.today?.tasks_overdue;
+        const tasks = h("button", {
+          type: "button", class: ["tab-item", active && "active"], dataset: { tab: "tasks" },
+          "aria-label": overdue ? "Tasks, " + (overdue > 99 ? "99+ overdue (" + overdue + " total)" : overdue + " overdue") : "Tasks",
+          "aria-current": active ? "page" : undefined,
+          onclick: () => { closePalette(); go({ view: "tasks" }); },
+        }, icon("roomsTasks", 24), h("span", null, "Tasks"), " ",
+        overdue ? h("span", { class: "room-overdue", "aria-hidden": "true" }, overdue > 99 ? "99+" : String(overdue)) : null);
+        const remaining = unsentNewSheetCount();
+        const label = newTabButtonLabel(remaining);
+        const newButton = roomsEnabled("capture") || hasSendAgent ? h("button", {
+          class: "tab-new", type: "button", "aria-label": label, "aria-haspopup": "dialog", title: label,
+          onclick: (event: MouseEvent) => { closePalette({ restoreFocus: false }); openNewSheet({ opener: event.currentTarget as HTMLElement }); },
+        }, icon("plus", 26), remaining ? h("span", { class: "tab-dot", "aria-hidden": "true" }) : null) : null;
+        const focus = tabbar.querySelector<HTMLButtonElement>("button:focus");
+        const menu = frag(tab("home", icon("roomsHome", 24), "Home", 0), tab("agents", icon("roomsTeam", 24), "Team", 0), tasks,
+          tab("files", icon("roomsFiles", 24), "Files", 0), newButton);
+        // Reuse a focused tab when an event refreshes the counts.
+        const next = focus && menu.querySelector<HTMLButtonElement>(focus.dataset.tab ? '[data-tab="' + focus.dataset.tab + '"]' : ".tab-new");
+        if (focus && next) {
+          focus.className = next.className;
+          for (const key of ["aria-current", "aria-label", "title"]) {
+            if (next.hasAttribute(key)) focus.setAttribute(key, next.getAttribute(key)!);
+            else focus.removeAttribute(key);
+          }
+          replace(focus, ...next.childNodes);
+          replaceAround(tabbar, menu, focus, next);
+        } else replace(tabbar, menu);
+        return;
+      }
       const unsent = unsentNewSheetCount();
       const newLabel = newTabButtonLabel(unsent);
       const team = tab("agents", icon("agents", 24), "Team", 0);
@@ -175,7 +222,7 @@ function shell(): HTMLElement {
               "aria-label": newLabel,
               "aria-haspopup": "dialog",
               title: newLabel,
-              onclick: () => { closePalette({ restoreFocus: false }); openNewSheet(); },
+              onclick: (event: MouseEvent) => { closePalette({ restoreFocus: false }); openNewSheet({ opener: event.currentTarget as HTMLElement }); },
             },
               icon("plus", 24),
               unsent > 0 ? h("span", { class: "tab-dot", "aria-hidden": "true" }) : null)
@@ -237,6 +284,10 @@ function shell(): HTMLElement {
       }, icon("search", 20), h("span", null, "Search"));
 
     const makeNewBtn = (): HTMLElement => {
+      if (roomsEnabled("capture")) return h("button", {
+        class: "duo-rail-btn", type: "button", title: "New", "aria-label": newTabButtonLabel(unsentNewSheetCount()),
+        "aria-haspopup": "dialog", onclick: (event: MouseEvent) => { closePalette({ restoreFocus: false }); openNewSheet({ opener: event.currentTarget as HTMLElement }); },
+      }, icon("plus", 19));
       const capOpen = isPaletteOpen() && paletteMode() === "capture";
       return h("button", {
         class: ["duo-rail-btn", capOpen && "primary"],
@@ -288,7 +339,7 @@ function shell(): HTMLElement {
           onclick: () => { closePalette(); dismissBotChat(); },
         }, icon("chevronLeft", 18)));
       } else {
-        if (hasVault) actions.push(makeNewBtn());
+        if ((hasVault || roomsEnabled("capture")) && !(roomsEnabled("decisions") && roomsEnabled("shell") && s.tab === "home")) actions.push(makeNewBtn());
       }
     } else if (isPage) {
       if (marking) {
@@ -367,7 +418,7 @@ function shell(): HTMLElement {
         }, icon("plus", 18)),
       );
     } else {
-      if (hasVault) actions.push(makeNewBtn());
+      if (hasVault || roomsEnabled("capture")) actions.push(makeNewBtn());
       if (needs > 0 && s.today) {
         const firstAsk = homeAsks(s.today)[0];
         if (firstAsk) {
@@ -390,7 +441,7 @@ function shell(): HTMLElement {
                 const sc = page.querySelector<HTMLElement>(".page-scroll");
                 if (sc) sc.scrollTop = 0;
                 const btn = page.querySelector<HTMLButtonElement>(
-                  ".today .home-needs .req-row.lead .req-actions button, .today .home-needs .req-row button:not(.req-copy)",
+                  ".today .room-choice, .today .home-needs .req-row.lead .req-actions button, .today .home-needs .req-row button:not(.req-copy)",
                 );
                 if (btn) btn.focus();
                 else page.querySelector<HTMLElement>(".today h1.home-title")?.focus();
@@ -442,6 +493,14 @@ function shell(): HTMLElement {
       ];
     }
 
+    if (roomsEnabled("shell")) {
+      // In the short sideways strip retain all four destinations. Search stays in the
+      // header there. On a taller strip it remains available as an extra shortcut.
+      navItems.splice(2, 0, h("button", {
+        type: "button", "aria-label": "Tasks", "aria-current": s.route.view === "tasks" ? "page" : undefined,
+        title: "Tasks", onclick: () => { closePalette(); go({ view: "tasks" }); },
+      }, icon("tasks", 20), h("span", null, "Tasks")));
+    }
     const clearTop = h("div", { class: "duo-rail-clear-top", "aria-hidden": "true" });
     const actionsWrap = actions.length ? h("div", { class: "duo-rail-actions" }, ...actions) : null;
     const spacer = h("div", { class: "duo-rail-spacer", "aria-hidden": "true" });
@@ -692,6 +751,7 @@ function toggleCompanionFromKey(): void {
 }
 
 function onKey(e: KeyboardEvent): void {
+  if (mountedShell?.inert) return;
   if (mod(e) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
   if (mod(e) && e.key.toLowerCase() === "b") {
     if (isPaletteOpen()) { e.preventDefault(); return; }
@@ -838,10 +898,29 @@ async function boot(): Promise<void> {
     });
   }
   let disconnectEvents: (() => void) | undefined;
+  // In-page navigation preserves these drafts. Reloading or closing the tab
+  // would discard them. A revoked session clears them before its forced reload.
+  addEventListener("beforeunload", (event) => {
+    if ((roomsEnabled("reading") && hasReadingDrafts()) || (roomsEnabled("capture") && hasCaptureDrafts())) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+  });
   setUnauthorizedHandler(() => {
     disconnectEvents?.();
     disconnectEvents = undefined;
-    store.set({ needsPairing: true });
+    forgetDecisions();
+    clearNewSheetSession();
+    clearReadingDrafts();
+    if (hasMountedShell() && document.documentElement.hasAttribute("data-rooms")) {
+      // Drop in-memory excerpts, selections, pending callbacks and dialogs before a new person pairs.
+      try { sessionStorage.setItem("peers.rooms.signedOut", "1"); } catch { /* private mode */ }
+      document.body.replaceChildren();
+      history.replaceState(null, "", location.pathname);
+      location.reload();
+      return;
+    }
+    store.set({ needsPairing: true, homePins: null });
     removeBootLoaders();
     markBooted();
     showPairing(() => void start());
@@ -850,7 +929,8 @@ async function boot(): Promise<void> {
     try {
       setBootStage("state");
       // Give the state request a connection before loading pictures, which can stall.
-      const stateReady = loadState({ timeoutMs: 10_000 });
+      const includeHome = roomsRequested("decisions") && routeFromHash().view === "today" && !store.get().today;
+      const stateReady = loadState({ timeoutMs: 10_000, includeHome });
       void preloadCrew();
       if (!(await stateReady)) {
         removeBootLoaders();
@@ -871,7 +951,7 @@ async function boot(): Promise<void> {
       const route = routeFromHash();
       await Promise.all([
         loadTree().catch(fail),
-        applyRoute(route).catch(fail),
+        applyRoute(route, undefined, includeHome).catch(fail),
         ...(route.view !== "today" && sidebarUsesToday() ? [loadToday().catch(() => {})] : []),
       ]);
       resumeCommentDrafts();
@@ -891,6 +971,8 @@ async function boot(): Promise<void> {
       else fail(err);
     }
   };
+  addEventListener("popstate", finishLevelSwitch);
+  addEventListener("popstate", restoreFilesVisit);
   addEventListener("hashchange", () => {
     if (!openPushChatFromHash()) void applyRoute(routeFromHash());
   });
@@ -905,9 +987,49 @@ async function boot(): Promise<void> {
   document.addEventListener("keydown", onKey);
   document.addEventListener("visibilitychange", markVisibleThreadRead);
   setupNotifications();
+  // Chromium sometimes applies the phone media query and blurs a now-hidden field
+  // *before* firing resize. Remember only a blur during a width change. Moving focus
+  // to a different control, closing a drawer, or dismissing the keyboard never opts in.
+  let layoutWidth = innerWidth;
+  let blurredComposer: { input: HTMLTextAreaElement; id: string | null; bot: string | null } | null = null;
+  document.addEventListener("focusout", (e) => {
+    const input = e.target;
+    if (!roomsEnabled("shell") || layoutWidth === innerWidth || e.relatedTarget ||
+      !(input instanceof HTMLTextAreaElement) || !input.matches(".bot-pane .composer textarea")) return;
+    const s = store.get();
+    blurredComposer = { input, id: s.threadId, bot: s.botId };
+  }, true);
+  document.addEventListener("focusin", () => { blurredComposer = null; }, true);
+
   // A visual-only resize can be the keyboard. Redetect posture without rebuilding the shell
   // when the geometry has stayed the same.
-  watchDuo((event) => syncDuo(event.currentTarget !== window.visualViewport));
+  watchDuo((event) => {
+    // A media-query change can hide or replace the composer before the next paint.
+    // Carry the current selection over only when this same conversation had focus.
+    const recent = blurredComposer;
+    blurredComposer = null;
+    layoutWidth = innerWidth;
+    const input = document.activeElement === document.body && recent && recent.id === store.get().threadId
+      && recent.bot === store.get().botId ? recent.input : document.activeElement;
+    const caret = roomsEnabled("shell") && input instanceof HTMLTextAreaElement && input.matches(".composer textarea")
+      ? { start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection, id: store.get().threadId,
+          bot: store.get().botId }
+      : null;
+    syncDuo(event.currentTarget !== window.visualViewport);
+    if (!caret) return;
+    const s = store.get();
+    if (!isChatVisible(s) || (isOrdinaryMode(s) && !isCompanionOpen(s))) showChat();
+    queueMicrotask(() => {
+      const next = document.querySelector<HTMLTextAreaElement>(".bot-pane .composer textarea");
+      if (!next || !next.getClientRects().length || next.closest("[inert]") || store.get().botId !== caret.bot
+        || store.get().threadId !== caret.id || (document.activeElement !== input && document.activeElement !== document.body
+          && document.activeElement !== next)) return;
+      if (next !== input || document.activeElement !== next) {
+        next.focus({ preventScroll: true });
+        next.setSelectionRange(caret.start, caret.end, caret.direction);
+      }
+    });
+  });
   store.on(["duo"], (s) => {
     if (s.ready && s.route.view !== "today" && sidebarUsesToday(s)) void loadToday().catch(() => {});
   });
@@ -929,15 +1051,6 @@ function parsePushChatHash(rawHash: string): { botId: string; threadId: string }
   }
 }
 
-function pushRouteHash(route: State["route"]): string {
-  return route.view === "page" ? `#/p/${encodeRoutePath(route.path)}`
-    : route.view === "sources" ? `#/sources/${encodeURIComponent(route.bot)}`
-    : route.view === "bot" ? `#/bot/${encodeURIComponent(route.id)}`
-    : route.view === "settings" ? "#/settings"
-    : route.view === "needs" ? "#/needs"
-    : route.view === "tasks" ? "#/tasks" : "#/today";
-}
-
 function openPushChat(target: { botId: string; threadId: string }): void {
   const s = store.get();
   if (s.trail || s.paneTab !== "chat") {
@@ -946,7 +1059,7 @@ function openPushChat(target: { botId: string; threadId: string }): void {
   openThread(target.botId, target.threadId);
   showChat();
   if (parsePushChatHash(location.hash)) {
-    history.replaceState(null, "", pushRouteHash(store.get().route));
+    history.replaceState(null, "", routeHash(store.get().route));
   }
 }
 
@@ -1049,8 +1162,24 @@ function setupNotifications(): void {
   store.on(["conversation", "screen", "route", "botCollapsed", "homeChat", "paneTab", "trail", "showThreads"], () => {
     void closeSeenNotifications();
   });
+  // Home can stay open overnight. Refresh a passed vault day once, including
+  // on wake from a suspended phone tab. A skewed device must not poll Today.
+  let checkedDay = "";
+  function refreshAgendaDay(): void {
+    if (document.visibilityState !== "visible" || !roomsEnabled("tasks")) return;
+    const { route, today, vault, needsPairing } = store.get();
+    if (needsPairing || route.view !== "today" || !today?.agenda?.today) return;
+    const local = vaultTodayIso(new Date(), vault?.tz);
+    if (local === today.agenda.today || local === checkedDay) return;
+    checkedDay = local;
+    void loadToday(true).catch(() => { checkedDay = ""; });
+  }
+  window.setInterval(refreshAgendaDay, 30_000);
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") void closeSeenNotifications();
+    if (document.visibilityState === "visible") {
+      void closeSeenNotifications();
+      refreshAgendaDay();
+    }
   });
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", (event: MessageEvent) => {

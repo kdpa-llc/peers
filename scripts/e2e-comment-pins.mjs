@@ -218,7 +218,7 @@ export async function runCommentPinsJourney(root, pw) {
   cpSync(join(root, "examples", "vault"), vault, { recursive: true });
   const filler = Array.from({ length: (TARGET - 3) / 2 }, (_, i) => `Filler paragraph ${i} has enough words to wrap in a narrow pane.`);
   writeFileSync(join(vault, NOTE), [MARK_TEXT, ...filler, "Marked block 1\nThe same block continues here.", ...[2, 3, 4].map((i) => `Marked block ${i}`), ...filler].join("\n\n") + "\n");
-  const cli = ["--no-warnings", join(root, "src", "cli", "main.ts")];
+  const cli = ["--experimental-strip-types", "--no-warnings", join(root, "src", "cli", "main.ts")];
   const server = spawn(process.execPath, [...cli, "serve", vault, "--scripted", "--port", String(port), "--state-dir", state], {
     cwd: root, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, USER: "sam", PEERS_APP_SANDBOX: "off" },
   });

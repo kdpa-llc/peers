@@ -128,7 +128,8 @@ async function checkOwnerChanges(context, baseUrl, vault, body, watchPage, obser
       assert.equal(after.botId, scenario === "former owner" ? newOwner : botId, label + ": chat selected the wrong agent");
       assert.equal(after.hash, hash, label + ": the page text changed");
       assert.equal(after.pinned, scenario === "pinned former owner", label + ": chat pin changed");
-      assert(after.scroll === 120 && after.formerDraft === draft, label + ": lost scroll position or saved draft");
+      assert.equal(after.scroll, 120, label + ": lost scroll position");
+      assert.equal(after.formerDraft, draft, label + ": lost the former agent's saved draft");
       if (scenario === "former owner") {
         assert.equal(after.draft, "", label + ": former owner's draft appeared in the new chat");
       } else {

@@ -1,7 +1,8 @@
-/** The trail pane under Activity on a space: card -> notes -> sources (SPACES.md P6, P12, T7.10). */
+/** The trail pane under Activity on a space: card -> notes -> sources (ADR 0011). */
 import { h } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { ago, stamp } from "../lib/time.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
 import { botById, go, isMobile, store } from "../state.ts";
 import type { SourceRow } from "../types.ts";
 import { tellSpace } from "./apppage.ts";
@@ -66,6 +67,9 @@ export function trailView(onCloseSheet?: () => void, opts?: { phoneForm?: boolea
 
   const card = t.card;
   const phoneForm = Boolean(opts?.phoneForm);
+  // Rooms reading: name what each step is (claim, working note, original material) and never
+  // let a missing link read as a quotation (SPEC §6).
+  const rooms = roomsEnabled("reading");
   const ownerId = s.page?.path === t.path ? s.page.owner : s.botId;
   const bot = botById(ownerId);
   const loaded = s.trailData && s.trailData.path === t.path && s.trailData.cardId === card.id ? s.trailData : null;
@@ -97,9 +101,9 @@ export function trailView(onCloseSheet?: () => void, opts?: { phoneForm?: boolea
   } else {
     for (const note of loaded.notes) {
       if (!note.found) {
-        notesBody.push(h("div", { class: "lvl-item" },
+        notesBody.push(h("div", { class: ["lvl-item", rooms && "is-missing"] },
           h("b", null, note.title),
-          h("small", null, `${note.path} is missing`)));
+          h("small", null, rooms ? "Not found. The card's link is kept; nothing is quoted from it." : `${note.path} is missing`)));
       } else {
         const sub = [
           note.heading ? `"${note.heading}"` : "",
@@ -120,7 +124,7 @@ export function trailView(onCloseSheet?: () => void, opts?: { phoneForm?: boolea
   }
   const notesStep = h("div", { class: "lvl" },
     h("span", { class: "lvl-n", "aria-hidden": "true" }, "2"),
-    h("div", { class: "lvl-h" }, h("span", null, "Notes"), h("span", { class: "lvl-s" }, "What the agent keeps")),
+    h("div", { class: "lvl-h" }, h("span", null, "Notes"), h("span", { class: "lvl-s" }, rooms ? "Working note, written by the agent" : "What the agent keeps")),
     ...notesBody);
 
   const uniqueSources: SourceRow[] = [];
@@ -152,7 +156,7 @@ export function trailView(onCloseSheet?: () => void, opts?: { phoneForm?: boolea
   }
   const sourcesStep = h("div", { class: "lvl" },
     h("span", { class: "lvl-n", "aria-hidden": "true" }, "3"),
-    h("div", { class: "lvl-h" }, h("span", null, "Sources"), h("span", { class: "lvl-s" }, "What came in, kept as it was")),
+    h("div", { class: "lvl-h" }, h("span", null, "Sources"), h("span", { class: "lvl-s" }, rooms ? "Original material, as it came in" : "What came in, kept as it was")),
     ...sourcesBody);
 
   const backBtn = h("button", {

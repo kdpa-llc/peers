@@ -7,6 +7,8 @@ import { plainText, type MdBlock, type MdInline } from "../../src/vault/markdown
 import { h } from "./dom.ts";
 import { icon } from "./icons.ts";
 import { renderOpenUiBlock } from "./openui-dom.ts";
+import { roomsEnabled } from "./rooms.ts";
+import { orgDateLabel } from "./tasks.ts";
 
 export type RenderHooks = {
   /** Resolve a wikilink target to a vault path, or undefined when it does not exist. */
@@ -120,7 +122,8 @@ function renderBlock(b: MdBlock, hooks: RenderCtx): HTMLElement {
     case "planning":
       return h("div", { class: "md-block planning", dataset: data }, b.items.map((p) => h("span", { class: ["plan", `plan-${p.kind.toLowerCase()}`] },
         h("span", { class: "plan-k" }, p.kind === "SCHEDULED" ? "Scheduled" : p.kind === "DEADLINE" ? "Deadline" : "Closed"),
-        h("span", { class: "plan-v" }, p.date))));
+        roomsEnabled("reading") ? h("span", { class: "plan-v", title: p.date }, orgDateLabel(p.date, new Date()))
+          : h("span", { class: "plan-v" }, p.date))));
     case "para":
       return h("p", { class: "md-block", dataset: data }, inline(b.c, hooks));
     case "code":

@@ -381,7 +381,7 @@ textarea.field {
 .instructions-view { border: 0; border-radius: var(--r-control); padding: 10px 12px; background: var(--surface-2); }
 .instructions-view .md { font-size: var(--fs-ui); font-family: var(--font-ui); }
 
-/* Work pane tabs and trail pane (SPACES.md P6, T7.10) */
+/* Work pane tabs and trail pane (ADR 0011) */
 .pane-bar { display: contents; }
 .pane-bar-back { display: none; }
 .pane-tabs { flex: none; display: flex; align-items: flex-end; gap: var(--sp-5);

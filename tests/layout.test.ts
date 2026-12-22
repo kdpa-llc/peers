@@ -27,9 +27,9 @@ test("a PARA vault is recognised; an Org repo's generated, source and tool folde
 
   const org = mkdtempSync(join(tmpdir(), "peers-layout-"));
   writeFiles(org, {
-    "projects/projects.org": "#+TITLE: Projects\n", "projects/job-search.org": "#+TITLE: Job search\n",
+    "projects/projects.org": "#+TITLE: Projects\n", "projects/kitchen-remodel.org": "#+TITLE: Kitchen remodel\n",
     "areas/finance.org": "#+TITLE: Finance\n", "archive/old.org": "* DONE old\n", "inbox.org": "* capture\n",
-    "views/README.md": "# Views — generated projections. DO NOT HAND-EDIT.\n", "views/gtd.org": "* GTD\n",
+    "views/README.md": "# Views\n\nGenerated. DO NOT HAND-EDIT.\n", "views/gtd.org": "* GTD\n",
     "raw/chat/a.md": "x", "scripts/build.py": "print()", "resources/para.org": "* PARA\n",
   });
   const o = suggestLayout(org);
@@ -68,9 +68,9 @@ test("front pages: index, README, main, Overview or the folder note; they never 
 });
 
 const ORG_REPO = {
-  "projects/projects.org": "#+TITLE: Projects\n- [[file:job-search-2026.org][Job search]]\n",
-  "projects/job-search-2026.org": "#+TITLE: Job Search / Career Evidence (figure-out-next-steps)\n* NEXT Update the résumé\n",
-  "projects/job-search-2026/cv.md": "# CV\n",
+  "projects/projects.org": "#+TITLE: Projects\n- [[file:kitchen-remodel-2026.org][Kitchen remodel]]\n",
+  "projects/kitchen-remodel-2026.org": "#+TITLE: Kitchen Remodel / Contractor Shortlist (compare-three-quotes)\n* NEXT Compare the three quotes\n",
+  "projects/kitchen-remodel-2026/quotes.md": "# Quotes\n",
   "projects/kitchen.org": "#+TITLE: Kitchen\n",
   "areas/areas.org": "#+TITLE: Areas\n",
   "areas/finance.org": "#+TITLE: Finance\n",
@@ -89,18 +89,18 @@ test("an Org repo where each project is one file: page agents, ownership, names,
     const r = fx.app.registry;
     const paths = r.list().map((b) => [b.kind, b.path]).sort();
     assert.deepEqual(paths, [
-      ["page", "archive/old-trip.org"], ["page", "areas/finance.org"], ["page", "projects/job-search-2026.org"],
+      ["page", "archive/old-trip.org"], ["page", "areas/finance.org"], ["page", "projects/kitchen-remodel-2026.org"],
       ["page", "projects/kitchen.org"], ["vault", ""],
     ], "registries (projects.org, areas.org) are front pages, not agents");
-    const job = r.byPath("projects/job-search-2026.org")!;
-    assert.equal(job.def.name, "Job search 2026", "a long title gives way to the file name");
+    const job = r.byPath("projects/kitchen-remodel-2026.org")!;
+    assert.equal(job.def.name, "Kitchen remodel 2026", "a long title gives way to the file name");
     assert.equal(r.byPath("projects/kitchen.org")!.def.name, "Kitchen");
-    assert.equal(r.ownerOf("projects/job-search-2026.org").def.id, job.def.id);
-    assert.equal(r.ownerOf("projects/job-search-2026/cv.md").def.id, job.def.id, "the page's folder of attachments is its too");
+    assert.equal(r.ownerOf("projects/kitchen-remodel-2026.org").def.id, job.def.id);
+    assert.equal(r.ownerOf("projects/kitchen-remodel-2026/quotes.md").def.id, job.def.id, "the page's folder of attachments is its too");
     assert.equal(r.ownerOf("resources/para-method.org").kind, "vault");
     assert.equal(r.ownerOf("archive/old-trip.org").kind, "vault", "a paused agent does not answer");
     assert.equal(r.byPath("archive/old-trip.org")!.archived, true);
-    assert.ok(r.mayWrite(job, "projects/job-search-2026/cv.md") && !r.mayWrite(job, "areas/finance.org"));
+    assert.ok(r.mayWrite(job, "projects/kitchen-remodel-2026/quotes.md") && !r.mayWrite(job, "areas/finance.org"));
     const view = fx.app.treeView() as { tree: { children: { path: string }[] }; readonly: string[]; fronts: Record<string, string>; inbox: string };
     assert.ok(!view.tree.children.some((c) => c.path === "raw" || c.path === "scripts"), "hidden from the tree");
     assert.deepEqual(view.readonly, ["views"]);
@@ -108,7 +108,7 @@ test("an Org repo where each project is one file: page agents, ownership, names,
     assert.equal(view.inbox, "inbox.org");
     assert.equal((fx.app.readFile("views/gtd.org") as { readonly?: boolean }).readonly, true);
     const brief = fx.app.conversations.briefFor(job);
-    assert.match(brief, /You look after the page projects\/job-search-2026\.org/);
+    assert.match(brief, /You look after the page projects\/kitchen-remodel-2026\.org/);
     assert.match(brief, /Never edit generated content \(views\/\*\*\)/);
   } finally {
     await fx.close();
@@ -147,12 +147,12 @@ test("any folder or page can be given an agent, and lose it; archive and restore
 test("a page agent's page and attachments move together; a folder moved outside Peers is found again", async () => {
   const fx = await makeVault({ files: ORG_REPO });
   try {
-    const job = fx.app.registry.byPath("projects/job-search-2026.org")!;
-    fx.app.archive("projects/job-search-2026.org");
-    assert.ok(existsSync(join(fx.root, "archive/job-search-2026.org")) && existsSync(join(fx.root, "archive/job-search-2026/cv.md")));
-    assert.equal(fx.app.registry.byPath("archive/job-search-2026.org")!.def.id, job.def.id);
-    fx.app.restore("archive/job-search-2026.org");
-    assert.equal(fx.app.registry.byPath("projects/job-search-2026.org")!.def.id, job.def.id);
+    const job = fx.app.registry.byPath("projects/kitchen-remodel-2026.org")!;
+    fx.app.archive("projects/kitchen-remodel-2026.org");
+    assert.ok(existsSync(join(fx.root, "archive/kitchen-remodel-2026.org")) && existsSync(join(fx.root, "archive/kitchen-remodel-2026/quotes.md")));
+    assert.equal(fx.app.registry.byPath("archive/kitchen-remodel-2026.org")!.def.id, job.def.id);
+    fx.app.restore("archive/kitchen-remodel-2026.org");
+    assert.equal(fx.app.registry.byPath("projects/kitchen-remodel-2026.org")!.def.id, job.def.id);
   } finally {
     await fx.close();
   }

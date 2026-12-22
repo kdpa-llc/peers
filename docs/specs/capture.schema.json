@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kdpa-llc.github.io/peers/specs/capture.schema.json",
+  "title": "Capture",
+  "description": "One deliberate Rooms write to one vault path. The preview accepts just the draft. The commit repeats it with the opaque checked revision and a fresh id per deliberate attempt.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "version", "draft"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{16,96}$" },
+    "version": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "draft": { "$ref": "#/$defs/draft" }
+  },
+  "$defs": {
+    "draft": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "path"],
+      "properties": {
+        "kind": { "enum": ["create", "append", "tasks"] },
+        "path": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 65536 },
+        "items": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "string", "minLength": 1, "maxLength": 500 } }
+      },
+      "oneOf": [
+        { "properties": { "kind": { "const": "create" }, "title": false, "items": false }, "required": ["text"] },
+        { "properties": { "kind": { "const": "append" }, "items": false }, "required": ["title", "text"] },
+        { "properties": { "kind": { "const": "tasks" }, "text": false, "title": false }, "required": ["items"] }
+      ]
+    }
+  }
+}

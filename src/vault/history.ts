@@ -648,10 +648,10 @@ export class PageHistory {
     return removed;
   }
 
-  list(path: string): PageVersionRow[] {
+  list(path: string, limit = -1): PageVersionRow[] {
     return this.db.prepare(
-      "SELECT path, n, hash, size, author, at, after_delete_at FROM vault_page_versions WHERE path = ? ORDER BY n DESC",
-    ).all(path) as PageVersionRow[];
+      "SELECT path, n, hash, size, author, at, after_delete_at FROM vault_page_versions WHERE path = ? ORDER BY n DESC LIMIT ?",
+    ).all(path, limit) as PageVersionRow[];
   }
 
   latest(path: string): PageVersionRow | undefined {

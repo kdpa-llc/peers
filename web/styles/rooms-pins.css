@@ -1,0 +1,59 @@
+/* Personal Home links and sibling controls in All spaces. */
+:root[data-rooms~="decisions"] .room-pinnable,
+:root[data-rooms~="decisions"] .room-pinned-link {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+}
+:root[data-rooms~="decisions"] .room-pinnable .rsp-row { min-width: 0; }
+:root[data-rooms~="decisions"] .room-pinned-link + .room-pinned-link,
+:root[data-rooms~="decisions"] .room-pins-extra { border-top: 1px solid var(--rooms-line); }
+:root[data-rooms~="decisions"] .room-pins-extra[hidden] { display: none; }
+:root[data-rooms~="decisions"] .room-pinned-link .room-row {
+  min-width: 0;
+  min-height: 62px;
+  padding-inline: 0;
+}
+:root[data-rooms~="decisions"] .room-pinned-link .room-description small {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+:root[data-rooms~="decisions"] .room-pin-art {
+  display: grid;
+  flex: 0 0 40px;
+  height: 40px;
+  border-radius: 12px;
+  place-items: center;
+  background: var(--rooms-wash);
+  color: var(--rooms-link);
+}
+:root[data-rooms~="decisions"] .room-pin-art.is-board { color: var(--rooms-replied); background: var(--rooms-soft); }
+:root[data-rooms~="decisions"] .room-pin {
+  display: grid;
+  place-items: center;
+  border-radius: 15px;
+  color: var(--rooms-sub);
+  width: max(44px, var(--tap));
+  min-height: max(44px, var(--tap));
+  touch-action: manipulation;
+}
+:root[data-rooms~="decisions"] .room-pin.is-pinned {
+  color: var(--rooms-link);
+}
+/* The heading already says these are pinned, so the way to remove one stays quiet. */
+:root[data-rooms~="decisions"] .room-pinned-link .room-pin { margin-inline-end: -10px; color: var(--rooms-control); }
+:root[data-rooms~="decisions"] .room-pin.is-pinned svg {
+  transform: rotate(32deg);
+  fill: currentColor;
+}
+@media (hover: hover) {
+  :root[data-rooms~="decisions"] .room-pin:hover { color: var(--rooms-link); background: var(--rooms-tint); }
+}
+@media (forced-colors: active) {
+  :root[data-rooms~="decisions"] .room-pin.is-pinned { border: 2px solid Highlight; }
+}

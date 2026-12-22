@@ -1,4 +1,4 @@
-/* Peers space kit script (SPACES.md P4, P5). Served to app frames at _peers/kit.js. */
+/* Peers space kit script (ADR 0011). Served to app frames at _peers/kit.js. */
 (function () {
   "use strict";
 
@@ -673,7 +673,18 @@
       var pagePath = openEl.getAttribute("data-open-page");
       if (pagePath && window.peers && typeof window.peers.open === "function") {
         e.preventDefault();
-        window.peers.open(pagePath);
+        var line = openEl.getAttribute("data-open-line");
+        var hash = openEl.getAttribute("data-open-hash");
+        if (line && /^[1-9][0-9]*$/.test(line) && hash) {
+          var locationHint = { line: Number(line), hash: hash };
+          if (openEl.hasAttribute("data-open-task") && typeof window.peers.openTask === "function") {
+            window.peers.openTask(pagePath, locationHint);
+          } else {
+            window.peers.open(pagePath, locationHint);
+          }
+        } else {
+          window.peers.open(pagePath);
+        }
         return;
       }
     }

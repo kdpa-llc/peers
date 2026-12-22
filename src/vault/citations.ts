@@ -1,5 +1,5 @@
 /**
- * Source citations (SPACES.md P2, P3, P6): which vault files a Markdown or Org page links to,
+ * Source citations (ADR 0011): which vault files a Markdown or Org page links to,
  * and under which headings.
  */
 import { readFileSync } from "node:fs";

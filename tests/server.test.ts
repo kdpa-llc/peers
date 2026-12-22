@@ -262,8 +262,10 @@ test("C16.4: conditional comment saves compare the starting text at the write", 
       const previous = JSON.parse(kept.body);
       const legacy = await write(key, "Old shell edit");
       assert.equal(legacy.status, 200);
-      assert.equal(legacy.body, JSON.stringify({ ...previous, instruction: "Old shell edit" }));
-      assert.equal("base_instruction" in JSON.parse(legacy.body), false);
+      const edited = JSON.parse(legacy.body);
+      assert.ok(edited.updated_at > previous.updated_at, "even two edits in the same millisecond have distinct versions");
+      assert.deepEqual(edited, { ...previous, instruction: "Old shell edit", updated_at: edited.updated_at });
+      assert.equal("base_instruction" in edited, false);
     }
 
     const other = fx.app.notes.upsert({ path, client_key: "test-other-user", instruction: "Private draft" }, { id: "other-writer", name: "Other writer" });
@@ -329,6 +331,53 @@ test("events resync a client from another epoch", async () => {
       req.end();
     });
     assert.match(body, /event: resync/);
+  });
+});
+
+test("contract #18: an ordinary retry shares its pending send, never another actor or message", async () => {
+  await withServer(async (port, server, _root, fx) => {
+    const owner = await pair(port, server);
+    const member = await pair(port, server, fx.app.createUser("Second writer", "member").id);
+    const alpha = fx.app.registry.byPath("Projects/Alpha")!.def.id;
+    const other = fx.app.registry.byPath("Areas/Finances")!.def.id;
+    const send = (text: string, bot = alpha, cookie = owner) => call(port, `/api/bots/${bot}/messages`, {
+      method: "POST", headers: { cookie, "content-type": "application/json", "x-peers": "1" },
+      body: JSON.stringify({ text, client_key: "same-on-one-device" }),
+    });
+    let accept!: () => void;
+    let started!: () => void;
+    const pending = new Promise<void>((ok) => { accept = ok; });
+    const dispatched = new Promise<void>((ok) => { started = ok; });
+    const deadline = setTimeout(() => { accept(); started(); }, 5000);
+    const original = fx.app.send.bind(fx.app);
+    let sends = 0;
+    fx.app.send = async (args) => {
+      sends++;
+      started();
+      await pending;
+      return original(args);
+    };
+    const first = send("Look for bookshops");
+    try {
+      await dispatched;
+      const again = send("Look for bookshops");
+      assert.equal((await send("Look for groceries")).status, 409);
+      assert.equal((await send("Look for bookshops", other)).status, 409);
+      assert.equal(sends, 1);
+      accept();
+      const sent = await first;
+      assert.equal(sent.status, 200);
+      assert.equal((await again).body, sent.body);
+      assert.equal((await send("Look for bookshops")).body, sent.body);
+      assert.equal((await send("Changed request")).status, 409);
+      assert.equal((await send("Look for bookshops", other)).status, 409);
+      assert.ok(!("request_hash" in JSON.parse(sent.body)));
+      assert.equal(sends, 1);
+      const separate = await send("Look for bookshops", alpha, member);
+      assert.equal(separate.status, 200);
+      assert.notEqual(JSON.parse(separate.body).thread_id, JSON.parse(sent.body).thread_id);
+      assert.equal(sends, 2);
+    } finally { accept(); clearTimeout(deadline); }
   });
 });
 
@@ -604,6 +653,21 @@ test("POST /api/t3/link requires t3_origin, checks thread_id, and rate-limits at
     clock.advance(60_000);
     const afterWait = await call(port, "/api/t3/link", { method: "POST", headers: h1, body: "{}" });
     assert.equal(afterWait.status, 200);
+
+    // Contract #11. A link minted while the user was losing their role is never released.
+    const secondOwner = app.createUser("Another owner", "owner");
+    const pendingCookie = await pair(port, server, secondOwner.id);
+    const issue = fakeT3Engine.openLinks.bind(fakeT3Engine);
+    fakeT3Engine.openLinks = async (...args) => {
+      const links = await issue(...args);
+      app.updateUser(secondOwner.id, { role: "member" });
+      return links;
+    };
+    const refused = await call(port, "/api/t3/link", {
+      method: "POST", headers: { ...h2, cookie: pendingCookie }, body: "{}",
+    });
+    assert.equal(refused.status, 403);
+    assert.doesNotMatch(refused.body, /pair_url|thread_url|#token/);
   } finally {
     await server.close();
     await app.stop();
@@ -745,11 +809,21 @@ test("POST /api/bots/:id/messages enforces ask_message_id 409 and POST /api/thre
     const threadId = await fx.app.conversations.hold(alpha, "asks");
     const askId = fx.app.conversations.view(threadId)!.ask!.message_id;
 
+    // #18 An older client interprets a 409 as proof that somebody answered.
+    const stale = await call(port, `/api/bots/${alphaId}/messages`, {
+      method: "POST", headers, body: JSON.stringify({ thread_id: threadId, text: "Wait for me", ask_message_id: askId, client_key: "ans-1" }),
+    });
+    assert.equal(stale.status, 410);
     // First answer succeeds; second answer with the same ask_message_id returns 409.
     const ok = await call(port, `/api/bots/${alphaId}/messages`, {
       method: "POST", headers, body: JSON.stringify({ thread_id: threadId, text: "Move QA to Tue 9 Mar", ask_message_id: askId, client_key: "ans-1" }),
     });
     assert.equal(ok.status, 200, ok.body);
+    const replay = await call(port, `/api/bots/${alphaId}/messages`, {
+      method: "POST", headers, body: JSON.stringify({ thread_id: threadId, text: "Move QA to Tue 9 Mar", ask_message_id: askId, client_key: "ans-1" }),
+    });
+    assert.equal(replay.status, 200);
+    assert.deepEqual(JSON.parse(replay.body), JSON.parse(ok.body));
     const dup = await call(port, `/api/bots/${alphaId}/messages`, {
       method: "POST", headers, body: JSON.stringify({ thread_id: threadId, text: "Keep Thu 11 Mar", ask_message_id: askId, client_key: "ans-2" }),
     });
@@ -789,6 +863,25 @@ test("t3SameHostnameWarning warns on shared hostnames and stays quiet on distinc
   );
   assert.equal(t3SameHostnameWarning("http://localhost:3773"), undefined);
   assert.equal(t3SameHostnameWarning("https://t3.home.example", "https://peers.home.example"), undefined);
+});
+
+test("#34 a private Peers address never presents the app shell as OAuth or MCP", async () => {
+  await withServer(async port => {
+    for (const path of ["/mcp", "/mcp/", "/%6dcp", "/authorize?state=demo", "/token", "/revoke",
+      "/register", "/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-protected-resource/mcp", "/.well-known/openid-configuration"]) {
+      for (const method of ["GET", "POST"]) {
+        const res = await call(port, path, { method });
+        assert.equal(res.status, 404, path);
+        assert.equal(res.headers["cache-control"], "no-store");
+        assert.equal(res.headers["set-cookie"], undefined);
+        assert.deepEqual(JSON.parse(res.body), { error: "not found" });
+      }
+    }
+    const shell = await call(port, "/ordinary-navigation");
+    assert.equal(shell.status, 200);
+    assert.match(shell.body, /data-peers-root="1"/);
+  });
 });
 
 test("static assets include ETag + Content-Length, revalidate with 304, serve boot-guard.js, and sw.js skips .ts/.js modules", async () => {
@@ -831,11 +924,57 @@ test("static assets include ETag + Content-Length, revalidate with 304, serve bo
 
     const sw = await call(port, "/sw.js");
     assert.equal(sw.headers["service-worker-allowed"], "/");
-    assert.match(sw.body, /peers-shell-v54/);
+    assert.match(sw.body, /peers-shell-v61/);
     assert.match(sw.body, /endsWith\("\.ts"\)/);
     assert.match(sw.body, /endsWith\("\.js"\)/);
     assert.doesNotMatch(sw.body, /"\/web\/boot-guard\.js"/);
     assert.match(sw.body, /event\.request\.mode === "navigate" \? "no-store" : "no-cache"/);
+  });
+});
+
+test("static gzip variants have separate validators and never cache API data", async () => {
+  await withServer(async (port, server) => {
+    const path = "/web/app.ts";
+    const identity = await call(port, path, { headers: { "accept-encoding": "br, gzip;q=0" } });
+    const encoded = await fetch("http://127.0.0.1:" + port + path, { headers: { "accept-encoding": "gzip" } });
+    assert.equal(identity.headers["content-encoding"], undefined);
+    assert.equal(identity.headers.vary, "Accept-Encoding");
+    assert.equal(encoded.headers.get("content-encoding"), "gzip");
+    assert.equal(encoded.headers.get("vary"), "Accept-Encoding");
+    assert.equal(await encoded.text(), identity.body);
+    assert.ok(Number(encoded.headers.get("content-length")) < Number(identity.headers["content-length"]));
+    const etag = encoded.headers.get("etag")!;
+    assert.notEqual(etag, identity.headers.etag);
+    const headers = { "accept-encoding": "gzip", "if-none-match": etag };
+    const revalidated = await call(port, path, { headers });
+    assert.equal(revalidated.status, 304);
+    assert.equal(revalidated.headers.vary, "Accept-Encoding");
+    assert.equal((await call(port, path, { headers: { "if-none-match": etag } })).status, 200);
+    const cookie = await pair(port, server);
+    const state = await call(port, "/api/state", { headers: { ...headers, cookie } });
+    assert.equal(state.headers["content-encoding"], undefined);
+    assert.equal(state.headers["cache-control"], "no-store");
+    assert.equal(state.headers.etag, undefined);
+  });
+});
+
+test("Rooms bootstrap is optional, paired, and contains one home snapshot scoped to the current user", async () => {
+  await withServer(async (port, server, _root, fx) => {
+    const path = "/api/state?rooms=home";
+    assert.equal((await call(port, path)).status, 401);
+    const id = fx.app.createUser("Jo", "member").id;
+    const paired = await call(port, "/?pair=" + server.createPairingCode(id) + "&rooms=all&drop=1");
+    assert.equal(paired.status, 303);
+    assert.equal(paired.headers.location, "/?rooms=all");
+    const headers = { cookie: String(paired.headers["set-cookie"]).split(";")[0]! };
+    const snapshot = JSON.parse((await call(port, path, { headers })).body);
+    assert.equal(snapshot.user.id, id);
+    assert.equal("brief" in snapshot.settings, false);
+    assert.equal("bots" in snapshot.today, false);
+    const today = JSON.parse((await call(port, "/api/today?rooms=1", { headers })).body);
+    assert.deepEqual({ ...snapshot.today, bots: snapshot.bots }, today);
+    assert.equal("today" in JSON.parse((await call(port, "/api/state", { headers })).body), false);
+    assert.equal((await call(port, "/?pair=no&rooms=madeup")).headers.location, "/");
   });
 });
 
@@ -1676,5 +1815,46 @@ test("uploadFile, inline PUT /api/file with conflict check, GET /api/file/versio
     assert.equal(ownerMsg?.attachments?.[0]?.id, att.id);
     assert.equal(ownerMsg?.attachments?.[0]?.name, "screen.png");
     assert.equal(ownerMsg?.text.includes("[[peers:attachments]]"), false, "display text strips attachment envelope");
+  });
+});
+
+test("#11 #17: capture HTTP routes recheck access, reconcile the same id and survive a trial rollback", async (t) => {
+  const previous = process.env.PEERS_ROOMS_DISABLE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PEERS_ROOMS_DISABLE;
+    else process.env.PEERS_ROOMS_DISABLE = previous;
+  });
+  process.env.PEERS_ROOMS_DISABLE = "";
+  await withServer(async (port, server, root, fx) => {
+    const member = fx.app.createUser("Jo", "member");
+    const cookie = await pair(port, server, member.id);
+    const owner = await pair(port, server);
+    const post = (path: string, body: unknown, as = cookie) => call(port, path, {
+      method: "POST", headers: { cookie: as, "content-type": "application/json", "x-peers": "1" }, body: JSON.stringify(body),
+    });
+    const draft = { kind: "append", path: "Welcome.md", title: "New entry", text: "Only once." };
+    assert.equal((await call(port, "/api/capture/targets")).status, 401);
+    assert.equal((await call(port, "/api/capture", { method: "POST", headers: { cookie } })).status, 403);
+    const preview = await post("/api/capture/preview", draft);
+    assert.equal(preview.status, 200);
+    const req = { id: "capture-0123456789", draft, version: JSON.parse(preview.body).version };
+    const saved = await post("/api/capture", req);
+    assert.equal(saved.status, 200);
+    assert.deepEqual(JSON.parse((await post("/api/capture", req)).body), JSON.parse(saved.body));
+    assert.equal(readFileSync(join(root, draft.path), "utf8").split(draft.text).length, 2);
+    const result = (as: string) => call(port, "/api/capture/status?id=" + req.id, { headers: { cookie: as } });
+    assert.equal(JSON.parse((await result(owner)).body).state, "missing");
+    assert.equal((await post("/api/capture/undo", { id: req.id }, owner)).status, 404);
+    process.env.PEERS_ROOMS_DISABLE = "capture";
+    const state = JSON.parse((await call(port, "/api/state", { headers: { cookie } })).body);
+    assert.ok(!state.rooms.includes("capture"));
+    assert.ok(state.rooms.includes("decisions"));
+    assert.equal(JSON.parse((await result(cookie)).body).state, "saved");
+    assert.equal((await post("/api/capture/undo", { id: req.id })).status, 403);
+    process.env.PEERS_ROOMS_DISABLE = "";
+    assert.equal((await post("/api/capture/undo", { id: req.id })).status, 200);
+    assert.equal(readFileSync(join(root, draft.path), "utf8"), BASE_FILES[draft.path]);
+    fx.app.updateUser(member.id, { disabled: true });
+    assert.equal((await result(cookie)).status, 401);
   });
 });

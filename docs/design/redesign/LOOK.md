@@ -1,6 +1,6 @@
 # The look: Soft crew
 
-The owner picked this look on 26 November 2026. Every agent is a small soft toy character, and
+This look was chosen on 26 November 2026. Every agent is a small soft toy character, and
 its face shows its state. The app round the characters is calm: a light grey-blue ground, white
 cards with large corners, navy text and navy pill buttons.
 
@@ -36,7 +36,7 @@ Rules for reading them:
 
 All tokens live in `web/styles/tokens.css`. Day is `:root`. Night is
 `:root[data-theme="night"]`. No hex colour and no `px` font size appears anywhere else in the
-styles (the exceptions are listed in TASKS.md, "Rules for every task").
+styles (with a few listed exceptions).
 
 ### 1.1 Colour
 

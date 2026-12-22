@@ -116,3 +116,11 @@ export function needsKey(event: KeyPress, typing: boolean): NeedsKey | null {
     default: return null;
   }
 }
+
+/** Keep decisions, acknowledgements and deferred work distinct in the review receipt. */
+export function reviewSummary<T>(queue: NeedsQueue<T>): string {
+  const answered = queue.entries.filter((entry) => entry.result?.kind === "answered").length;
+  const read = queue.entries.filter((entry) => entry.result?.kind === "read").length;
+  const pending = queue.entries.filter(({ result, unavailable }) => !result && !unavailable).length;
+  return [answered + " answered", read + " read", pending + " still pending"].join(" · ");
+}

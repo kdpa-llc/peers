@@ -2,7 +2,9 @@
 import { commentPlace, finalComment, groupCommentPins, pinOpensDraft } from "../lib/comment-places.ts";
 import { isCommenting } from "../lib/comments.ts";
 import { dockLine, levelFor } from "../lib/agents.ts";
-import { h, watchKeyboard, isTyping, replace, s as svgEl } from "../lib/dom.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
+import { roomsDockContent } from "../lib/rooms-team.ts";
+import { h, watchKeyboard, isTyping, readingAnchor, replace, s as svgEl } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { api, newKey } from "../lib/api.ts";
 import { blockQuote, commentLine, POINT_BLOCK, pointedBlock, pointedLabel, selectionQuote } from "../lib/point.ts";
@@ -78,10 +80,24 @@ store.on(["notes", "users"], () => renderMarks());
 onCommentDraftsChanged(renderMarks);
 store.on(["tool"], (s) => applyTool(s.tool));
 
+/** Freehand paths use coordinates in the original frame. Keep its full text
+ * width from the time the pen is selected until the last mark disappears. */
+function syncInkLayout(view: Ctx): void {
+  const { frame, svg } = view;
+  if (!roomsEnabled("reading") || !frame.classList.contains("note-frame")) return;
+  const full = frame.matches(".drawing, .erasing") || !!svg.querySelector("g.mark");
+  if (frame.classList.contains("has-text-ink") === full) return;
+  const scroll = frame.closest<HTMLElement>(".page-scroll");
+  const restore = scroll?.scrollTop ? readingAnchor(scroll) : null;
+  frame.classList.toggle("has-text-ink", full);
+  restore?.();
+}
+
 function applyTool(tool: Tool): void {
   if (!ctx) return;
   ctx.frame.classList.toggle("drawing", tool === "pen" || tool === "arrow");
   ctx.frame.classList.toggle("erasing", tool === "eraser");
+  syncInkLayout(ctx);
   if (tool !== "point") {
     hoverPoint(ctx);
     ctx.press = undefined;
@@ -719,6 +735,7 @@ function renderMarks(): void {
     svg.append(g);
     try { drawingTops.set(n.client_key, g.getBBox().y * scale); } catch { /* The SVG is still attaching. */ }
   }
+  syncInkLayout(active);
   const buttons = places.map((pin) => {
     const note = pin.notes[0]!;
     const block = blocks.get(note);
@@ -927,27 +944,29 @@ export function mountDock(): HTMLElement {
     el.classList.toggle("hidden", !dockVisible);
     if (!dockVisible || !s.page) return;
     const owner = botById(s.page.owner) ?? botById(s.botId);
+    const roomNote = phoneDock && roomsEnabled("reading") && s.duo.mode === "none" && s.page.kind === "page";
+    el.classList.toggle("room-note-dock", roomNote);
     const content = phoneDock && owner
-      ? dockLine(owner, unreadReplyText(s, owner.id))
+      ? roomsEnabled("team") ? roomsDockContent(owner, s.today, unreadReplyText(s, owner.id), s.page.path)
+        : dockLine(owner, unreadReplyText(s, owner.id))
       : { text: `Ask ${owner?.name ?? "agent"}…`, dot: "" as const };
     const nextOwnerKey = owner
-      ? `${phoneDock ? 1 : 0}:${owner.id}:${owner.name}:${owner.color}:${owner.state}:${owner.unread}:${owner.needs_review}:${owner.last_error ?? ""}:${owner.paused}:${s.layout?.agents.join(",") ?? ""}:${content.dot}:${content.text}`
+      ? `${roomNote ? 2 : phoneDock ? 1 : 0}:${owner.id}:${owner.name}:${owner.color}:${owner.state}:${owner.unread}:${owner.needs_review}:${owner.last_error ?? ""}:${owner.paused}:${s.layout?.agents.join(",") ?? ""}:${content.dot}:${content.text}`
       : `${phoneDock ? 1 : 0}::${content.text}`;
     if (nextOwnerKey !== askOwnerKey) {
       askOwnerKey = nextOwnerKey;
       if (phoneDock) {
         askBtn.classList.toggle("has-status", content.dot !== "");
-        const aria = owner
-          ? (content.text.toLowerCase().includes(owner.name.toLowerCase())
-            ? `${content.text}. Open chat`
-            : `${owner.name}: ${content.text}. Open chat`)
-          : `${content.text}. Open chat`;
-        askBtn.setAttribute("aria-label", aria);
+        const text = owner && !content.text.toLowerCase().includes(owner.name.toLowerCase())
+          ? `${owner.name}: ${content.text}` : content.text;
+        askBtn.setAttribute("aria-label", text + (roomNote ? ". Chat" : ". Open chat"));
         replace(
           askBtn,
           owner ? crew(owner, 28) : null,
           content.dot ? h("span", { class: ["dock-dot", content.dot], "aria-hidden": "true" }) : null,
           h("span", { class: "dock-text" }, content.text),
+          roomNote ? " " : null,
+          roomNote ? h("span", { class: "room-chat-link", "aria-hidden": "true" }, icon("comment", 17), "Chat") : null,
         );
       } else {
         askBtn.classList.remove("has-status");
@@ -968,7 +987,7 @@ export function mountDock(): HTMLElement {
     tools.classList.toggle("hidden", !on);
     drawTools.classList.toggle("hidden", !canDraw);
     pointing.classList.toggle("hidden", !canPoint || canDraw);
-    toggle.button.classList.toggle("hidden", !eligible || (canPoint && !phoneDock && !on));
+    toggle.button.classList.toggle("hidden", !eligible || (canPoint && !phoneDock && !on) || (roomNote && !on));
     toggle.update(s);
     const openLabel = `${count} open`;
     if (openCommentsBtn.textContent !== openLabel) openCommentsBtn.textContent = openLabel;
@@ -983,7 +1002,7 @@ export function mountDock(): HTMLElement {
   };
   store.on([
     "route", "page", "botId", "bots", "layout", "tool", "notes", "showSource", "editingPage",
-    "layoutTick", "conversation", "space", "duo", "owners",
+    "layoutTick", "conversation", "space", "duo", "owners", "today",
   ], render);
   onCommentDraftsChanged(render);
   watchKeyboard(render);

@@ -5,7 +5,7 @@ Proposed. Parked on 1 December 2026 until an Apple developer account is ready. N
 is in the repository yet, and nothing is signed or distributed.
 
 ## Context
-The owner uses Peers mostly from an iPhone, as an installed web app. That works, and it has
+Peers is often used from an iPhone, as an installed web app. That works, and it has
 limits that come from the platform, not from Peers:
 
 - A web app cannot appear in the share sheet, so a link or a note from another app cannot be

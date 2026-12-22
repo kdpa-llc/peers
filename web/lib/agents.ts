@@ -383,7 +383,7 @@ export function crewShape(
 
 export type SpaceLevel = "space" | "notes" | "sources";
 
-/** Which of the three levels (Space, Notes, Sources) applies to the current route/page (SPACES.md P2). */
+/** Which of the three levels (Space, Notes, Sources) applies to the current route/page (ADR 0011). */
 export function levelFor(
   route: Route,
   page: Pick<PageData, "path" | "owner"> | null | undefined,

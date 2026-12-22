@@ -69,6 +69,7 @@ test("agent edit records a version with the agent as author and keeps the prior 
     assert.equal(initial.length, 1);
     assert.equal(initial[0]!.n, 1);
     assert.equal(initial[0]!.current, true);
+    assert.equal(fx.app.readFile(PLAN).compare, undefined);
 
     const alpha = botFor(fx.app, "Projects/Alpha");
     await fx.app.send({ botId: alpha, text: "Update the plan" });
@@ -86,6 +87,7 @@ test("agent edit records a version with the agent as author and keeps the prior 
     assert.equal(versions[1]!.n, 1);
     assert.equal(versions[1]!.current, false);
 
+    assert.deepEqual(fx.app.readFile(PLAN).compare, { base_n: 1, single: true });
     // Stored blobs hold both the prior and new text, outside the vault folder.
     const rows = fx.app.history.list(PLAN);
     assert.equal(fx.app.history.readContent(rows[0]!.hash)?.toString("utf8"), afterText);

@@ -208,6 +208,23 @@ export class T3Error extends Error {
   }
 }
 
+/** A typed failure from the RPC peer, distinct from a timeout, defect or dropped socket. */
+export class T3Refusal extends T3Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "T3Refusal";
+  }
+}
+
+export function rpcFailure(exit: unknown): T3Error {
+  const value = exit as { _tag?: unknown; cause?: { _tag?: unknown; reasons?: unknown[] } } | null;
+  const reasons = value?.cause?.reasons;
+  const refused = value?._tag === "Failure" && (value.cause?._tag === "Fail"
+    || (Array.isArray(reasons) && reasons.length > 0 && reasons.every((r) =>
+      !!r && typeof r === "object" && "_tag" in r && r._tag === "Fail")));
+  return refused ? new T3Refusal(failureMessage(exit)) : new T3Error(failureMessage(exit));
+}
+
 const PROTOCOL = "2";
 
 /** The human-readable reason inside an Effect RPC failure. */
@@ -350,7 +367,7 @@ export class T3Client {
           if (!p) continue;
           this.pending.delete(msg.requestId);
           if (msg.exit?._tag === "Success") p.resolve(msg.exit.value);
-          else p.reject(new T3Error(failureMessage(msg.exit)));
+          else p.reject(rpcFailure(msg.exit));
           continue;
         }
         if (msg._tag === "Defect" || msg._tag === "ClientProtocolError") {

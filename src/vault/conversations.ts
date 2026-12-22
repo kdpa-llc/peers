@@ -6,6 +6,9 @@
  * `@Name` in any message also sends it to that bot, as a new conversation that links back.
  * When a run ends, the conversation is saved as text so other bots can read it.
  */
+import { randomUUID } from "node:crypto";
+import { Decisions } from "./decisions.ts";
+import { Conflict } from "./http-errors.ts";
 import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -15,6 +18,7 @@ import {
   type Thinking, type ThreadState,
 } from "./engine.ts";
 import { brief, forDisplay, mentions, parseAssistantReply, withContext, type Ask, type ChatAttachmentRef, type Speaker } from "./messages.ts";
+import { T3Refusal } from "./t3/client.ts";
 import type { RunMessageSummary } from "./runs.ts";
 import { findSpace } from "./spaces.ts";
 import type { Layout } from "./layout.ts";
@@ -149,7 +153,7 @@ export class Conversations {
   readonly transcriptsDir: string;
   /** Where app servers log (ADR 0007), for the brief. */
   readonly appLogsDir: string;
-  /** Where the space kit guide is copied for agents (SPACES.md P8). */
+  /** Where the space kit guide is copied for agents (ADR 0011). */
   readonly spaceGuidePath: string;
   private readonly settings: () => VaultSettings;
   private readonly layout: () => Layout;
@@ -158,6 +162,7 @@ export class Conversations {
   private readonly defaultUserId: () => string;
   private readonly usersFn: () => VaultUser[];
   private readonly exported = new Map<string, string>();
+  readonly decisions: Decisions;
   private asks = new Map<string, Ask & { message_id: string; at: string }>();
   private readonly askGen = new Map<string, number>();
   private readonly answering = new Set<string>();
@@ -170,6 +175,7 @@ export class Conversations {
     users?: () => VaultUser[];
   }) {
     this.db = args.db;
+    this.decisions = new Decisions(args);
     this.engine = args.engine;
     this.registry = args.registry;
     this.root = args.root;
@@ -283,8 +289,10 @@ export class Conversations {
   async setModel(threadId: string, model: BotModel): Promise<void> {
     const row = this.row(threadId);
     if (!row) throw new Error(`no conversation ${threadId}`);
-    const current = this.engine.thread(threadId)?.model;
-    await this.engine.setModel(threadId, mergeModel(current ?? {}, model));
+    const thread = this.engine.thread(threadId);
+    // Both the dedicated model endpoint and a message carrying a model go here.
+    if (thread?.state === "working") throw new Conflict("Wait for this run to finish before changing its model.");
+    await this.engine.setModel(threadId, mergeModel(thread?.model ?? {}, model));
     const view = this.view(threadId);
     if (view) this.changed(row.bot_id, view);
   }
@@ -294,7 +302,20 @@ export class Conversations {
     const engine = this.engine;
     if (!(engine instanceof DemoEngine)) throw new Error("demo states need the demo engine");
     const projectId = await this.project();
-    const { title, messages } = DEMO_HOLDS[state];
+    const { title, messages: original } = DEMO_HOLDS[state];
+    // Deliberately staged context for the optional, disposable Rooms comparison.
+    const messages = state === "asks" && process.env.PEERS_ROOMS_DEMO === "1"
+      ? [original[0]!, { role: "assistant" as const, text: [
+        "We can ask Maya about testing sooner.", "", "```peers-ask", "question: Move mobile QA two days earlier?",
+        "context: " + JSON.stringify({
+          why: "We’d gain two days for review.", caution: "Maya hasn’t confirmed Tuesday.",
+          watch: "Projects/Website Relaunch/Launch plan.md",
+          sources: [
+            { path: "Sources/Email - Maya mobile QA update.md", quote: "I am still on track to finish mobile QA by March 11 once content locks." },
+            { path: "Sources/Kickoff notes - Website Relaunch.md", quote: "**March 13** — Final review (Sam)" },
+          ],
+        }), "- Propose Tue 9 Mar", "- Keep Thu 11 Mar", "```",
+      ].join("\n") }] : original;
     const id = engine.hold({
       key: `${bot.path}=${state}`, projectId, title,
       state: state === "replied" || state === "asks" ? "idle" : state, messages,
@@ -322,15 +343,18 @@ export class Conversations {
   }
 
   /** Add a message to a conversation; it runs after anything already running there. */
-  async post(threadId: string, text: string, opts: { askMessageId?: string; speaker?: Speaker; markRead?: boolean;
+  async post(threadId: string, text: string, opts: { askMessageId?: string; choice?: string; clientKey?: string; speaker?: Speaker; markRead?: boolean;
     messageId?: string; beforeDispatch?: () => void } = {}): Promise<void> {
     if (!this.row(threadId)) throw new Error(`no conversation ${threadId}`);
     const askMessageId = opts.askMessageId;
     const answerKey = askMessageId ? `${threadId}:${askMessageId}` : undefined;
     if (askMessageId) {
       const curAsk = this.asks.get(threadId);
-      if (!curAsk || curAsk.message_id !== askMessageId || this.answering.has(answerKey!)) {
-        throw new AskConflictError("This question was already answered");
+      const view = this.view(threadId, opts.speaker?.id);
+      if (!curAsk || curAsk.message_id !== askMessageId || this.answering.has(answerKey!)
+        || !curAsk.answers.includes(opts.choice ?? text) || this.decisions.claimed(threadId, askMessageId)
+        || !view || view.archived || view.state === "working" || view.state === "waiting") {
+        throw new AskConflictError("This question is unavailable. Check the conversation.");
       }
       this.answering.add(answerKey!);
     }
@@ -338,8 +362,31 @@ export class Conversations {
     const gen = (this.askGen.get(threadId) ?? 0) + 1;
     this.askGen.set(threadId, gen);
     this.asks.delete(threadId);
+    let claimed = false;
+    const message = askMessageId ? randomUUID() : "";
     try {
-      if (opts.beforeDispatch || opts.messageId) {
+      if (askMessageId) {
+        const user = opts.speaker?.id ?? this.defaultUserId();
+        const reserve = () => {
+          claimed = this.decisions.claim({
+            thread: threadId, question: askMessageId, user, choice: opts.choice ?? text,
+            message, key: opts.clientKey ?? "", watch: prevAsk?.context?.watch,
+          });
+          if (!claimed) throw new AskConflictError("This question is unavailable. Check the conversation.");
+        };
+        await this.engine.send(threadId, text, { messageId: message, beforeDispatch: () => {
+          opts.beforeDispatch?.();
+          const cur = this.view(threadId, user);
+          if (this.askGen.get(threadId) !== gen || !cur || cur.archived || cur.state === "working"
+            || cur.state === "waiting" || this.registry.get(cur.bot_id)?.archived !== false) {
+            throw new AskConflictError("This question changed. Check the conversation.");
+          }
+          reserve();
+        } });
+        // Some test and legacy engines accept synchronously without a dispatch hook.
+        if (!claimed) reserve();
+        this.decisions.confirm(threadId, askMessageId, message);
+      } else if (opts.beforeDispatch || opts.messageId) {
         await this.engine.send(threadId, text, opts);
       } else {
         await this.engine.send(threadId, text);
@@ -348,7 +395,10 @@ export class Conversations {
         this.markRead(threadId, undefined, opts.speaker?.id ?? this.defaultUserId());
       }
     } catch (err) {
-      if (prevAsk && this.askGen.get(threadId) === gen) {
+      if (claimed && askMessageId && err instanceof T3Refusal) {
+        claimed = !this.decisions.release(threadId, askMessageId, message);
+      }
+      if (!claimed && prevAsk && this.askGen.get(threadId) === gen) {
         this.asks.set(threadId, prevAsk);
       }
       throw err;
@@ -363,13 +413,14 @@ export class Conversations {
    */
   async fromOwner(args: {
     botId: string; threadId?: string; text: string; context?: Context; model?: BotModel; askMessageId?: string; speaker?: Speaker;
+    clientKey?: string; beforeDispatch?: () => void;
   }): Promise<{
     thread_id: string; mentioned: { bot_id: string; name: string; thread_id: string }[];
   }> {
     const bot = this.registry.get(args.botId);
     if (!bot) throw new Error(`no bot ${args.botId}`);
     const names = this.registry.list().filter((b) => !b.archived).map((b) => b.def.name);
-    const others = mentions(args.text, names).map((n) => this.registry.byName(n))
+    const others = (args.askMessageId ? [] : mentions(args.text, names)).map((n) => this.registry.byName(n))
       .filter((b): b is Bot => !!b && b.def.id !== bot.def.id);
     const body = withContext(args.text, { ...args.context, ...(others.length ? { alsoTo: others.map((b) => b.def.name) } : {}) }, args.speaker);
     let threadId = args.threadId;
@@ -377,7 +428,8 @@ export class Conversations {
       if (this.botOf(threadId) !== bot.def.id) throw new Error("that conversation belongs to another bot");
       if (args.model) await this.setModel(threadId, args.model);
       await this.post(threadId, body, {
-        ...(args.askMessageId ? { askMessageId: args.askMessageId } : {}),
+        ...(args.askMessageId ? { askMessageId: args.askMessageId, choice: args.text, clientKey: args.clientKey,
+          beforeDispatch: args.beforeDispatch } : {}),
         ...(args.speaker ? { speaker: args.speaker } : {}),
       });
     } else {
@@ -429,7 +481,7 @@ export class Conversations {
     const state = t?.state ?? "idle";
     const archived = t?.archived ?? false;
     const activity = !archived && state === "working" ? this.engine.activity?.(threadId) : undefined;
-    const ask = !archived && state !== "working" ? this.asks.get(threadId) : undefined;
+    const ask = !archived && state !== "working" && state !== "waiting" ? this.asks.get(threadId) : undefined;
     const seen = this.seenAt(threadId, userId);
     return {
       id: threadId,
@@ -570,7 +622,10 @@ export class Conversations {
       const last = msgs[msgs.length - 1];
       if (!last || last.role !== "assistant" || last.streaming) return;
       const parsed = parseAssistantReply(last.text);
-      if (parsed.ask) this.asks.set(threadId, { ...parsed.ask, message_id: last.id, at: last.createdAt });
+      if (parsed.ask && cur.state !== "waiting" && !this.decisions.claimed(threadId, last.id)) {
+        this.decisions.remember(threadId, last.id, parsed.ask.context);
+        this.asks.set(threadId, { ...parsed.ask, message_id: last.id, at: last.createdAt });
+      }
     } catch {
       /* ignore: leave no entry */
     }
@@ -657,13 +712,32 @@ export class Conversations {
     for (const t of threads) await this.refreshAsk(t.id);
   }
 
+  questionSummary(thread: string, message: string) {
+    const open = this.asks.get(thread);
+    if (!open?.context || open.message_id !== message) return {};
+    const { why, caution, sources } = open.context;
+    return { ...(why ? { why } : {}), ...(caution ? { caution } : {}), ...(sources ? { source_count: sources.length } : {}) };
+  }
+
+  decision(thread: string, message: string, user: string, key: string, evidence = true) {
+    const recorded = this.decisions.outcome(thread, message, user, key);
+    if (recorded) return recorded;
+    if (this.answering.has(`${thread}:${message}`)) return { state: "unknown" };
+    const open = this.asks.get(thread);
+    const view = this.view(thread, user);
+    if (open?.message_id !== message || view?.ask?.message_id !== message || view.state === "waiting") {
+      return { state: "unavailable" };
+    }
+    return { state: "open", sources: evidence ? this.decisions.sources(thread, message, open.context) : [] };
+  }
+
   /** A4: the open questions, for Home. Pass `threads` to reuse already-built views. */
   openAsks(threads?: readonly ThreadView[]): OpenAsk[] {
     const byId = threads ? new Map(threads.map((t) => [t.id, t])) : undefined;
     const out: OpenAsk[] = [];
     for (const [threadId, entry] of this.asks) {
       const v = byId ? byId.get(threadId) : this.view(threadId);
-      if (!v || v.archived || v.state === "working") continue;
+      if (!v || v.archived || v.state === "working" || v.state === "waiting") continue;
       out.push({
         bot_id: v.bot_id,
         thread_id: threadId,

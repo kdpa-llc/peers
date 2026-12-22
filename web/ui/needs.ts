@@ -1,6 +1,9 @@
+import { classifyWork } from "../lib/decisions.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
+import { evidence, outcomeNotice } from "./rooms-decision.ts";
 import { api } from "../lib/api.ts";
 import { h, isTyping, replace } from "../lib/dom.ts";
-import { finishNeeds, needsIndex, needsKey, needsSummary, recordNeedsRead, settleNeed, startNeeds, stepNeeds, syncNeeds, type Need, type NeedsQueue } from "../lib/needs.ts";
+import { finishNeeds, needsIndex, needsKey, needsSummary, reviewSummary, recordNeedsRead, settleNeed, startNeeds, stepNeeds, syncNeeds, type Need, type NeedsQueue } from "../lib/needs.ts";
 import { CHOICE_REST_MS, didChoiceButtonsMove, type ChoiceButtonBox } from "../lib/redraw-hold.ts";
 import { ago } from "../lib/time.ts";
 import { answerAsk, fail, go, goBack, loadToday, markThreadRead, onNeedsChatRead, store } from "../state.ts";
@@ -38,7 +41,7 @@ export function handleNeedsKeys(event: KeyboardEvent): boolean {
 function byline(item: Ask): string {
   if (item.stageName) return item.stageName;
   if (item.needsKind === "reply") return `${item.name} replied`;
-  if (item.needsKind === "waiting") return `${item.name} waits for your approval`;
+  if (item.needsKind === "waiting") return roomsEnabled("decisions") ? `${item.name} · Waiting in T3` : `${item.name} waits for your approval`;
   if (item.needsKind === "failure") return `${item.name} failed`;
   return item.name;
 }
@@ -71,10 +74,11 @@ export function mountNeeds(): HTMLElement {
   const actions = h("div", { class: "needs-actions" }, receipt);
   const previous = h("button", { class: "btn quiet needs-prev", type: "button", onclick: () => move(-1) }) as HTMLButtonElement;
   const next = h("button", { class: "btn needs-next", type: "button", onclick: () => move(1) }) as HTMLButtonElement;
+  const heading = h("h1", null, "Needs you");
   const screen = h("div", { class: "needs-screen" },
     h("header", { class: "needs-head" },
       h("button", { class: "btn quiet needs-done", type: "button", onclick: done }, "Done"),
-      h("h1", null, "Needs you"), place, announcement),
+      heading, place, announcement),
     body,
     h("footer", { class: "needs-foot" }, actions, h("div", { class: "needs-nav" }, previous, next)));
 
@@ -184,6 +188,10 @@ export function mountNeeds(): HTMLElement {
     const upTo = reply?.at ?? (cached?.status === "ready" ? cached.conversation.thread.last_run_at : undefined);
     const signature = JSON.stringify([key, result, Boolean(upTo)]);
     next.classList.toggle("primary", result?.kind === "answered" || result?.kind === "read");
+    if (roomsEnabled("decisions") && item && next.textContent !== "Finish") {
+      const label = result ? "Next" : "Leave pending";
+      if (next.textContent !== label) next.textContent = label;
+    }
     if (signature === renderedAction) return;
     renderedAction = signature;
     const hadFocus = actions.contains(document.activeElement);
@@ -196,7 +204,9 @@ export function mountNeeds(): HTMLElement {
         : item.kind === "question" ? "Already answered"
         : reply ? "Already read" : "No longer needs you";
       receipt.classList.remove("sr-only");
-      receipt.textContent = status;
+      if (roomsEnabled("decisions") && result.kind === "settled" && item.answers?.messageId) {
+        replace(receipt, outcomeNotice(item.answers.threadId, item.answers.messageId));
+      } else receipt.textContent = status;
       if (focusNextFor === key) {
         focusNextFor = null;
         focusNeedsElement(next);
@@ -217,7 +227,7 @@ export function mountNeeds(): HTMLElement {
       const answers = item.answers;
       const openedVisit = visit;
       actions.append(...askAnswerButtons(answers, actions,
-        (i) => `btn needs-choice${i === 0 ? " primary" : ""}`,
+        (i) => `btn needs-choice${!roomsEnabled("decisions") && i === 0 ? " primary" : ""}`,
         (i) => `needs:${key}:${i}`,
         undefined,
         {
@@ -290,7 +300,8 @@ export function mountNeeds(): HTMLElement {
           class: "btn primary", type: "button", dataset: { focus: `needs:${key}:open` },
           onclick: (event: Event) => {
             if (!canAct(event, button, key)) return;
-            if (item.conversation) openConversation(item);
+            if (roomsEnabled("decisions") && item.needsKind === "waiting") open();
+            else if (item.conversation) openConversation(item);
             else leaveForItem(open);
           },
         }, item.button) as HTMLButtonElement;
@@ -319,11 +330,17 @@ export function mountNeeds(): HTMLElement {
         const time = ago(item.conversation?.at);
         when.textContent = time ? ` · ${time}` : "";
         const request = h("h2", { class: "needs-request", tabindex: -1 }, item.text);
-        replace(body,
+        const rooms = roomsEnabled("decisions");
+        const lead = [
           h("div", { class: "needs-agent" }, crew(item.bot, 56, { pose: item.pose }),
             h("div", null,
               h("p", { class: "needs-byline" }, byline(item), when),
               request)),
+          item.why || item.caution ? h("p", { class: "room-explanation" }, [item.why, item.caution].filter(Boolean).join(" ")) : null,
+          rooms ? evidence(item, "visit") : null,
+        ];
+        replace(body,
+          rooms ? h("section", { class: "room-review" }, lead) : lead,
           item.conversation ? context : null,
           item.conversation ? h("button", {
             class: "btn quiet needs-open", type: "button", onclick: () => openConversation(item),
@@ -344,9 +361,11 @@ export function mountNeeds(): HTMLElement {
     } else if (queue) {
       announcement.textContent = "";
       if (displayedKey !== null || !body.querySelector("[data-needs-end]")) {
-        const title = h("h2", { tabindex: -1 }, queue.finished ? "That was all." : "Nothing needs you.");
+        const title = h("h2", { tabindex: -1 }, roomsEnabled("decisions")
+          ? queue.finished ? "Review finished" : "No items waiting for review"
+          : queue.finished ? "That was all." : "Nothing needs you.");
         replace(body, h("div", { class: "needs-end", dataset: { needsEnd: "1" } }, title,
-          queue.finished ? h("p", null, needsSummary(queue)) : null,
+          queue.finished ? h("p", null, roomsEnabled("decisions") ? reviewSummary(queue) : needsSummary(queue)) : null,
           h("button", { class: "btn", type: "button", onclick: () => go({ view: "today" }) }, "Back to Home")));
         const finishedNow = displayedKey !== null && queue.finished;
         if (finishedNow) focusNeedsElement(title);
@@ -363,9 +382,15 @@ export function mountNeeds(): HTMLElement {
   }
 
   function refreshQueue(): void {
-    const { today } = store.get();
+    const { today, route } = store.get();
     if (!today) return;
-    const items = homeAsks(today).map((item): QueueItem => {
+    const rooms = roomsEnabled("decisions");
+    const onlyUpdates = route.view === "needs" && route.updates;
+    heading.textContent = rooms ? onlyUpdates ? "Updates" : "Review" : "Needs you";
+    if (rooms && !onlyUpdates && today.needs_you?.outside_remaining > 0) return;
+    const all = homeAsks(today);
+    const { action, updates } = classifyWork(all, store.get().user?.role === "owner", store.get().t3Available);
+    const items = (rooms ? (onlyUpdates ? updates : action) : all).map((item): QueueItem => {
       const reply = item.needsKind === "reply" ? item.conversation : undefined;
       return reply ? { ...item, reply, key: reply.at ? `${item.key}:${reply.at}` : item.key } : item;
     });
@@ -378,7 +403,7 @@ export function mountNeeds(): HTMLElement {
       wasOpen = false;
       return;
     }
-    if (!wasOpen) {
+    if (!wasOpen || (roomsEnabled("decisions") && (heading.textContent === "Updates") !== !!route.updates)) {
       wasOpen = true;
       if (!visit || history.state?.peersNeedsVisit !== visit) {
         visit++;

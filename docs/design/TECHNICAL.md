@@ -7,13 +7,13 @@ code, agents are still called bots.
 
 | Question | Decision | Record |
 | --- | --- | --- |
-| Where do agents run? | On a headless T3 Code server that Peers starts and owns. The vault is one T3 project; each conversation is a T3 thread, run by Claude Code or Codex. | ADR 0003, 0005 |
-| Whose sign-in? | The bots' own Claude Code and Codex config folders, signed in once. Nothing appears in the owner's own T3, Claude Code or Codex history. | ADR 0003 |
+| Where do agents run? | On a headless T3 Code server that Peers starts and owns. The vault is one T3 project; each conversation is a T3 thread, run by Claude Code, Codex or Antigravity. | ADR 0003, 0005 |
+| Whose sign-in? | The bots' own Claude Code, Codex and Antigravity config folders, signed in once. Nothing appears in the owner's own T3 or agent history. | ADR 0003, 0015 |
 | Where do files live? | A normal folder. App state outside it, in the user data directory. | ADR 0001 |
 | Which folders have agents? | Any folder or single page the vault's layout names; PARA, one per top-level folder and wiki are presets. | ADR 0005 |
 | How are agents defined? | `.peers/agents/<id>.json` with the path it looks after; memory next to it. | §4, §9 |
-| How do bots edit files? | Directly, with Claude Code's or Codex's own tools. Peers records who changed what, marks it until looked at, and keeps the last 20 versions of each page in its state folder (surviving deletes for 30 days) so changes and deleted pages can be undone or brought back. | ADR 0003, 0021, 0024 |
-| Web stack | Plain TypeScript ES modules, no framework, no bundler; the server strips types with `node:module`. Own markdown parser that never produces HTML. | ADR 0002 |
+| How do bots edit files? | Directly, with the agent tool's own file tools. Peers records who changed what, marks it until looked at, and keeps the last 20 versions of each page in its state folder (surviving deletes for 30 days) so changes and deleted pages can be undone or brought back. | ADR 0003, 0021, 0024 |
+| Web stack | Plain TypeScript ES modules, no framework; the server strips types with `node:module`. The installed package also serves one prebuilt browser module. Own markdown parser that never produces HTML. | ADR 0002, 0043 |
 | Desktop app | Installable PWA. | §12 |
 | Where does the backend run? | In one Linux container (`peers up`: Apple `container`, Podman or Docker) that sees only the vault and its state. `peers serve` runs it in-process, inside the container and for development. | ADR 0004, 0008 |
 | Phone | Loopback server behind Tailscale Serve (HTTPS), paired devices. | §13 |
@@ -47,13 +47,19 @@ src/vault/
   markdown.ts org.ts     shared parsers (server tests and browser)
   tasks.ts               open tasks index across visible pages (cached by mtime and size)
   scripted.ts            the demo bot's recognisable edits
-  signin.ts              the bots' Claude and Codex sign-ins, relayed to Settings
+  signin.ts              the bots' Claude, Codex and Antigravity sign-ins, relayed to Settings
+  agenda.ts              seven-day view of deadlines and schedules, shared with the browser (ADR 0051)
+  capture.ts             direct notes and tasks: preview, one commit, status, checked Undo (ADR 0042)
+  decisions.ts           question evidence and delivery receipts (ADR 0042)
+  home-pins.ts           each reader's shortcuts on Home (ADR 0052)
+  rooms.ts               which optional Rooms parts this server offers (ADR 0042, 0044)
+  assistants.ts          the owner's Connections settings; assistant-*.ts is the optional exchange and relay (ADR 0057)
   push.ts                standard Web Push (RFC 8030/8291/8292), per-user prefs, burst and quiet hours (ADR 0020)
   box.ts                 `peers`: build and run the container
   app.ts                 composition root
   server.ts cli.ts       HTTP, SSE, auth, static client; `peers serve`, `pair`, `login`
 src/cli/main.ts          the `peers` command
-container/Containerfile  the image: vault server, T3, Claude Code, Codex
+container/Containerfile  the image: vault server, T3, Claude Code, Codex, Antigravity
 web/                     the client (§12)
   lib/                   dom, icons, store, api, events, md-dom, time, agents, tasks, runs, command-bar, newsheet, chat, viewport, redraw-hold, duo, duo-browser
   ui/                    tree, agents, crew, page, notes, bot, botsettings, home, today, newsheet, rail, dock, tasks, settings, palette, pair, apppage, levels, trail, spacecomment, spacehead, runs, deleted, menus, common
@@ -168,7 +174,7 @@ agent of its own.
 | Page agent | its page and its attachment folder | everything |
 | Vault agent | everything no other agent looks after | everything |
 
-Claude Code and Codex enforce their own permission modes, not Peers' scopes. Peers states the
+Claude Code, Codex and Antigravity enforce their own permission modes, not Peers' scopes. Peers states the
 scope in every brief, and every change an agent makes elsewhere is flagged on Today and on the
 page ("outside its folder"). See §13.
 
@@ -219,11 +225,11 @@ queues behind it, as in T3.
 
 ## 5a. The box: everything in one container (`box.ts`, `container/Containerfile`, ADR 0004, ADR 0008)
 
-`peers up [dir]` runs the vault server, T3, Claude Code and Codex in one Linux
+`peers up [dir]` runs the vault server, T3, Claude Code, Codex and Antigravity in one Linux
 container using Apple's `container` tool (macOS 26+), Podman, or Docker (`--runtime` or
 `PEERS_CONTAINER_RUNTIME`). The image is Debian trixie with
-Node 24, T3's `linux-arm64` / `linux-amd64` release (checked against `SHA256SUMS`), and Claude Code and Codex
-from npm; the server runs as `node` under `tini`. Mounts: the vault at `/vault`, and
+Node 24, T3's `linux-arm64` / `linux-amd64` release (checked against `SHA256SUMS`), Claude Code and Codex
+from npm, and Antigravity's release (checked against its published SHA-512); the server runs as `node` under `tini`. Mounts: the vault at `/vault`, and
 `~/Library/Application Support/Peers/box` (`$XDG_DATA_HOME/peers/box` on Linux) at `/state`
 (`PEERS_STATE_DIR=/state/vaults`, `PEERS_AGENT_HOMES=/state/agents`). On Linux, non-root Podman
 maps the host user via `--userns=keep-id:uid=1000,gid=1000` and Docker runs with `--user <uid>:<gid>`
@@ -420,7 +426,7 @@ All `/api` routes need a session (§13). Writes need `X-Peers: 1` and a matching
 | Route | Purpose |
 | --- | --- |
 | `GET /api/state` | Vault, settings, engine and provider status, bots (each agent's status carries `last_active`, `last_line`, and `space` summary when it has a space), server epoch and event seq |
-| `GET /api/tree` | The tree without hidden paths; agents by path; front pages; read-only and source paths; inbox and archive; paths changed since you looked; `deleted_count` |
+| `GET /api/tree` | The tree without hidden paths; agents by path; front pages; app folders (`apps`) and their declared Space subset (`space_apps`); read-only and source paths; inbox and archive; paths changed since you looked; `deleted_count` |
 | `GET /api/file?path=` | Content, hash, author, `version`, `readonly`/`source` flags, and the change since you looked (with `base_n` when in history) |
 | `GET /api/file/deleted` | Recently deleted pages with kept history, newest first, up to 200 (`{ pages, more? }`; ADR 0024) |
 | `GET /api/file/versions?path=` | Kept versions of a living or deleted page or text file, newest first (`{ versions, deleted?, deleted_at?, can_restore? }`; ADR 0021, 0024) |
@@ -447,13 +453,19 @@ All `/api` routes need a session (§13). Writes need `X-Peers: 1` and a matching
 | `POST /api/threads/:id/read`, `/stop`, `/archive` | |
 | `GET`, `PUT /api/bots/:id/memory` | The memory file |
 | `GET /api/models` | Models and effort levels the bots' T3 offers |
-| `GET /api/providers`, `POST /api/providers/:provider/login`, `/code`, `/cancel` | The agents' Claude and Codex sign-ins |
+| `GET /api/providers`, `POST /api/providers/:provider/login`, `/code`, `/cancel` | The agents' Claude, Codex and Antigravity sign-ins |
 | `GET`, `PUT /api/layout` | The vault's layout |
 | `POST /api/bots { path }`, `DELETE /api/bots/:id` | Give a folder or page an agent; remove it |
 | `GET/POST/DELETE /api/annotations`, `POST /api/annotations/send` | Notes (including space card comments with `anchor.card` and `anchor.label`) |
 | `POST /api/attachments` | Sketch upload (PNG, 2 MB) |
 | `GET /api/today`, `GET /api/search?q=` | Home (including `spaces`, `needs_you.asks`: open questions from agents, with their answers (ADR 0013), `needs_you.spaces`, `next_actions` and `tasks_open`); FTS5 ranked search (`{ results: [{ path, kind, match, line?, excerpt?, hits?, total_hits? }] }`; ADR 0022) |
-| `GET /api/tasks` | Open tasks across visible, writable, non-archived pages (up to 500, cached by file mtime and size) |
+| `GET /api/today?rooms=1` | Rooms Home takes the newest 30 unread files and 30 unread notes independently. When these differ and notes exist, [recent_notes](../specs/recent-changes.schema.json) accompanies the original changes list (ADR 0049). |
+| `GET /api/tasks` | Open tasks from up to 2,000 recently changed eligible pages, cached by mtime and size. Returns up to 500 rows. A [partial file scan](../adr/0045-task-coverage.md) reports its limit separately from the row count. [Rows](../specs/task-list.schema.json) carry the source hash, plus duplicate-title, closed-heading and custom state information when applicable. |
+| `POST /api/tasks/action`, `POST /api/tasks/batch` | Rooms sends `expect_hashes` for reviewed files. Recheck each page before applying its items from the bottom up. A conflict leaves that page intact and can coexist with success on another page (ADR 0050). |
+| `GET /api/capture/targets`, `GET /api/capture/status`, `POST /api/capture/preview`, `POST /api/capture`, `POST /api/capture/undo` | Rooms: save a note or tasks to one page, with a preview and a stable operation id ([schema](../specs/capture.schema.json), ADR 0042) |
+| `POST /api/home/pins` | Rooms: add or remove one of the reader's shortcuts ([schema](../specs/home-pins.schema.json), ADR 0052) |
+| `GET /api/threads/:id/decision` | Rooms: check what happened to an answer (ADR 0042) |
+| `GET /api/connections`, `POST /api/connections/:action` | Owner: the private preview, and connections on a separate exchange (ADR 0057) |
 | `GET /api/trail?bot=&from=` | Notes behind a card (`;` separated `path` or `path#heading`, up to 20) and the sources each section cites (`{ notes }`) |
 | `PATCH /api/settings` | Owner, default model and morning brief preferences (`brief: { enabled, at }`) |
 | `POST /api/brief/write` | Owner, request today's single morning brief run (`{ status }`) |
@@ -740,7 +752,7 @@ loaded views without refetching bot or Home data.
   copies `web/kit/GUIDE.md` into `<state>/guides/space-kit.md` at startup. `kit.css` mirrors the
   Soft crew day and night tokens from `web/styles/tokens.css` (without crew hues) and styles the
   `pk-*` components.
-- **Space bridge messages (SPACES.md P5)**: every message is an object with `peers: 1` and a
+- **Space bridge messages (ADR 0011)**: every message is an object with `peers: 1` and a
   `type`, accepted only from the active app frame with opaque origin `null`.
 
   | Direction | Type | Fields | Meaning |
@@ -805,7 +817,8 @@ loaded views without refetching bot or Home data.
 
 - **Bind** `127.0.0.1` only. Phone: `tailscale serve --bg 4777` and
   `peers up <vault> --origin https://<mac>.<tailnet>.ts.net`.
-- **Sessions**: the first local open uses a one-time URL token printed at start. Other devices
+- **Sessions**: the first local open uses a one-time URL token printed at start, until a device has
+  paired (ADR 0058). Other devices
   pair with a 6-character code (single use, 10 minutes). Sessions are random ids stored hashed,
   in `HttpOnly; SameSite=Strict` cookies, `Secure` on https; listed and revocable.
 - **Request checks**: Host must be the bound address or the configured origin (DNS
@@ -817,7 +830,7 @@ loaded views without refetching bot or Home data.
   `nosniff` and `sandbox`.
 - **The embedded T3** listens on loopback with its own data and a bearer token Peers mints and
   never prints; its environment carries nothing from the session that started Peers.
-- **Bot authority**: bots are Claude Code or Codex sessions in T3's `auto` mode, with their own
+- **Bot authority**: bots are Claude Code, Codex or Antigravity sessions in T3's `auto` mode, with their own
   sign-ins. They can read the vault and the saved conversations, and edit files; what they may
   do beyond that is decided by those tools' permission settings in the bots' homes, not by
   Peers. Peers' controls are the brief (scope, untrusted text), flags on changes outside a
@@ -864,7 +877,7 @@ test rejects async predicates passed to `waitForFunction` in the scripts. To run
 node --experimental-strip-types --no-warnings --test --test-name-pattern='browser scripts use waitForAsync' tests/browser-waits.test.ts
 ```
 
-These are the 23 conditions converted in J2. The two Finances waits now use the
+These are the 23 converted conditions. The two Finances waits now use the
 shared fixture that confirms each file is indexed before preparing the next one.
 
 | Script and line | Condition |

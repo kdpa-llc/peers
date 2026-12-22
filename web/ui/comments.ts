@@ -6,7 +6,9 @@ import { commentSaveMessage, commentTextStamp, recoveredCommentMessage, recovere
 import { commentChips, commentTrayCounts, commentsForBatch, COMMENT_SEND_LIMIT, discardCommentLabel, isCommenting, sendCommentLabel } from "../lib/comments.ts";
 import { h, replace, watchKeyboard } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
-import { pointedBlock, pointedLabel } from "../lib/point.ts";
+import { blockQuote, POINT_BLOCK, pointedBlock, pointedLabel } from "../lib/point.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
+import { commentAudience } from "../lib/rooms-reading.ts";
 import { readKeyboardViewport } from "../lib/viewport.ts";
 import { botById, currentCommentTools, fail, isMobile, loadNotes, openThread, selectBot, showChat, store, toast, toggleCommenting, type State } from "../state.ts";
 import type { Note, PageData } from "../types.ts";
@@ -207,9 +209,13 @@ export function openComment(args: CommentSheet): void {
   });
   let versionChoices = "";
   const selectionStatus = args.fromSelection ? h("span", { class: "sr-only", role: "status" }) : null;
+  // Rooms reading: say who can read the comment (drafts stay private; sent ones follow file access).
+  const audience = roomsEnabled("reading")
+    ? h("p", { class: "comment-audience" }, commentAudience(store.get().users.length, name))
+    : null;
   const body = h("div", { class: "comment-pop-body" },
     h("div", { class: "target" }, icon("pin", 13), h("strong", null, blockLabel ?? args.label), h("span", null, `→ ${name}`)),
-    versions, field, selectionStatus, saveStatus, recoveryStatus, h("div", { class: "chips" }, chips));
+    versions, field, audience, selectionStatus, saveStatus, recoveryStatus, h("div", { class: "chips" }, chips));
   const dialog = h("div", {
     class: ["popover comment-pop", phone && "is-phone-sheet", fixed && "is-positioned"],
     role: "dialog", "aria-label": "Comment",
@@ -248,7 +254,7 @@ export function openComment(args: CommentSheet): void {
 
   function actions(): void {
     const waiting = waitingComments(page.path);
-    const queue = new Set(waiting.map((note) => note.client_key));
+    const queue = new Set(waiting.filter(canQueueComment).map((note) => note.client_key));
     for (const item of pendingCommentDrafts(page.path)) {
       if (commentSaveError(item)) queue.delete(item.client_key);
       else if (item.instruction?.trim() || item.ink) queue.add(item.client_key);
@@ -494,6 +500,43 @@ store.on(["route", "tool", "showSource", "editingPage"], (s, changed) => {
   if (redo && (redo.note.path !== activeCommentPath() || s.showSource || s.editingPage || !isCommenting(s))) endRedo();
 });
 
+/**
+ * Open an anchored comment on the narrowest pointable block covering `lines` of the open note
+ * (Rooms reading: "Comment on this change"). Reuses a draft already on that block. Returns false
+ * when the note is not open or no block covers the lines.
+ */
+export function commentOnLines(path: string, lines: [number, number]): boolean {
+  const page = store.get().page;
+  if (!page || page.path !== path || activeCommentPath() !== path || page.content === undefined) return false;
+  const body = document.querySelector<HTMLElement>(".page-frame .page-body");
+  const frame = body?.closest<HTMLElement>(".page-frame");
+  if (!body || !frame) return false;
+  let block: HTMLElement | undefined;
+  let span = Infinity;
+  for (const el of body.querySelectorAll<HTMLElement>(POINT_BLOCK)) {
+    const [a, b] = (el.dataset.line ?? "").split("-").map(Number);
+    if (a === undefined || b === undefined || Number.isNaN(a) || Number.isNaN(b)) continue;
+    if (a > lines[0] || b < lines[1]) continue;
+    if (b - a < span) { block = el; span = b - a; }
+  }
+  if (!block) return false;
+  const own = block.dataset.line!.split("-").map(Number) as [number, number];
+  const quote = blockQuote(page.content, page.path, own);
+  const words = block.innerText.replace(/\s+/g, " ").trim() || quote.exact || "Block";
+  const label = words.length > 60 ? `${words.slice(0, 57).trimEnd()}…` : words;
+  const target = block;
+  const draft = matchingCommentDraft(path, (item) => pointedBlock(body, page, item) === target);
+  block.scrollIntoView({ block: "center" });
+  const r = block.getBoundingClientRect();
+  const f = frame.getBoundingClientRect();
+  openComment({
+    page, frame, label, block,
+    rect: { x: r.left - f.left, y: r.top - f.top, w: r.width, h: r.height },
+    draft: draft ?? { path, doc_blob: page.hash, client_key: newKey("note"), tool: "select", anchor: { lines: own, quote, label } },
+  });
+  return true;
+}
+
 /** Run the page shortcut from either keyboard event source. */
 export function handleCommentShortcut(command: string): boolean {
   const s = store.get();
@@ -578,6 +621,12 @@ export async function sendCommentAgain(note: Note): Promise<void> {
   }
 }
 
+// A lost anchor stays private until Redo saves a new mark. Use the same
+// eligibility in the editor, in every tray and immediately before dispatch.
+function canQueueComment(note: Note): boolean {
+  return !roomsEnabled("reading") || note.status !== "unresolved";
+}
+
 function sendIdentity(path: string, batch: Note[]): { slot: string; key: string } {
   const slot = `peers.comment-send.${draftScope()}${path}`;
   const signature = JSON.stringify(batch.map((note) => [note.client_key, note.updated_at]));
@@ -611,7 +660,7 @@ export async function sendDrafts(path = activeCommentPath(), include?: string): 
     const unsaved = new Set(pendingCommentDrafts(path).map((item) => item.client_key));
     const focused = include ? currentCommentKey(scope, include) : undefined;
     if (focused) waiting.add(focused);
-    const batch = commentsForBatch(visibleCommentNotes(notes).filter((item) => waiting.has(item.client_key) && !unsaved.has(item.client_key)), path, cards, focused);
+    const batch = commentsForBatch(visibleCommentNotes(notes).filter((item) => canQueueComment(item) && waiting.has(item.client_key) && !unsaved.has(item.client_key)), path, cards, focused);
     if (!batch.length) return;
     const keys = batch.map((note) => note.client_key);
     sending.set(path, new Set(keys));
@@ -706,7 +755,7 @@ export function commentTray(position: TrayPosition, beforeSend?: () => void) {
     send, discard,
     update(s: State, eligible = true): void {
       const path = s.page?.path ?? "";
-      const queue = commentNotesAt(path, s.notes).filter((note) => !commentSaveError(note));
+      const queue = commentNotesAt(path, s.notes).filter((note) => canQueueComment(note) && !commentSaveError(note));
       const { send: count, total, discard: drops } = commentTrayCounts(queue, path);
       const name = botById(s.page?.owner)?.name ?? "the agent";
       const short = `Send ${count}`;

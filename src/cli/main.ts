@@ -44,6 +44,8 @@ Usage:
 
   peers serve [dir]            Run the server in this process (inside the container, development)
       --scripted --demo --new-vault --host --port --origin --t3-port --t3-origin --state-dir --no-watch
+  peers serve <empty-folder> --assistant-exchange --scripted
+      --state-dir <folder> --exchange-socket <path>   Separate copy-only instance (see docs/ASSISTANTS.md)
   peers pair [dir] --local     A pairing code for a server you run with peers serve
   peers users [dir] --local    List or manage users for a server you run with peers serve
 

@@ -14,7 +14,8 @@ import { waitForAsync } from "./wait-for-async.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const pages = process.argv.includes("--pages");
-const [baseRef = pages ? "28b493c" : "0a86928", targetRef] = process.argv.slice(2).filter((arg) => arg !== "--pages");
+const [baseRef, targetRef] = process.argv.slice(2).filter((arg) => arg !== "--pages");
+if (!baseRef) throw new Error("Usage: node scripts/chat-layout-check.mjs [--pages] <base commit> [target commit]");
 const { webkit } = createRequire(join(process.env.PEERS_PLAYWRIGHT ?? root, "package.json"))("playwright-core");
 const work = mkdtempSync(join(tmpdir(), "peers-chat-layout-"));
 const fixed = new Date("2026-12-02T22:00:00Z");

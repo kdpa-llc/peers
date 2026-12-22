@@ -4,7 +4,7 @@ import {
   type CoverRailSide, type DuoEnv, type DuoGeometry, type DuoPreference, type SafeAreaInsets, type SegmentRect,
 } from "./duo.ts";
 import { watchKeyboard } from "./dom.ts";
-import { readKeyboardViewport } from "./viewport.ts";
+import { layoutViewportHeight, readKeyboardViewport } from "./viewport.ts";
 
 let ignoreUrlDuoOverride = false;
 let safeAreaProbe: HTMLElement | null = null;
@@ -104,7 +104,7 @@ export function readBrowserDuoEnv(preference: DuoPreference): DuoEnv {
 
   return {
     width: window.innerWidth || document.documentElement.clientWidth || 0,
-    height: window.innerHeight || document.documentElement.clientHeight || 0,
+    height: layoutViewportHeight(),
     coarsePointer: safeMatch("(pointer: coarse)"),
     posture: folded ? "folded" : "continuous",
     horizontalSegments: safeMatch("(horizontal-viewport-segments: 2)") ? 2 : 1,
@@ -184,7 +184,8 @@ export function watchCoverKeyboard(root: HTMLElement): () => void {
   if (!vv) return () => {};
   const update = (): void => {
     const { room } = readKeyboardViewport();
-    const open = window.innerHeight > 0 && room < window.innerHeight * 0.72;
+    const height = layoutViewportHeight();
+    const open = height > 0 && room < height * 0.72;
     root.classList.toggle("kb-open", open);
     const style = document.documentElement.style;
     if (open) {

@@ -6,9 +6,13 @@
  * times/repeaters/warnings, checkboxes flip `[ ]` -> `[x]`/`[X]`, and deletes guard against
  * accidentally removing Org headings that hold subheadings or substantial notes.
  */
+import type { OrgDateEdit } from "./agenda.ts";
 import { pageTasks, type Task } from "./apps.ts";
 import { parseMarkdown } from "./markdown.ts";
-import { DEFAULT_DONE, DEFAULT_TODO, isOrgPath, parseOrg } from "./org.ts";
+import {
+  isOrgPath, orgCompletionKeyword, orgHeadingContext, orgHeadingMetadata, orgKeywords,
+  orgListBoundary, orgSubtreeInfo, parseOrg,
+} from "./org.ts";
 import { partsIn, validTimeZone } from "./schedules.ts";
 
 export type TaskActionKind = "done" | "delete" | "postpone" | "state";
@@ -24,7 +28,9 @@ export class TaskConfirmNeededError extends Error {
 }
 
 export type TaskActionInput = {
-  action: TaskActionKind;
+  action: TaskActionKind | "dates";
+  /** A single reviewed heading. Omitted fields retain their complete timestamps. */
+  dates?: OrgDateEdit;
   /** 1-based line number of the task when listed. */
   line: number;
   /** Exact parsed task title used to verify identity if lines shifted. */
@@ -54,13 +60,9 @@ export type TaskActionResult =
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const PLANNING_LINE = /^\s*(?:(?:SCHEDULED|DEADLINE|CLOSED):\s*[<[][^>\]]*[>\]]\s*)+$/;
 const PLANNING_TOKEN = /(SCHEDULED|DEADLINE|CLOSED):\s*([<[])([^>\]]*)([>\]])/g;
 const ORG_HEADING = /^(\*+)(\s+)(.*)$/;
-const ORG_DRAWER_START = /^\s*:([A-Za-z][\w-]*):\s*$/;
-const ORG_DRAWER_END = /^\s*:end:\s*$/i;
 const CHECKBOX_LINE = /^(\s*(?:[-+*]|\d+[.)])\s+\[)([ xX-])(\].*)$/;
-const ALLOWED_STATES = new Set(["TODO", "NEXT", "WAITING", "HOLD", "STARTED", "SOMEDAY"]);
 
 /** Parse a strict YYYY-MM-DD calendar date into UTC parts, returning undefined if invalid. */
 export function parseIsoDate(raw: string): { y: number; m: number; d: number } | undefined {
@@ -130,9 +132,24 @@ export function advanceOrgRepeater(stampIso: string, repeater: string, todayIso:
 
 /** Replace the YYYY-MM-DD (and optional weekday) inside an Org timestamp body, keeping time/repeater/warning. */
 function replaceOrgStampDate(body: string, newIso: string): string {
-  const formatted = formatOrgDate(newIso);
-  const replaced = body.replace(/^\d{4}-\d{2}-\d{2}(?:\s+[A-Za-z]{2,4})?/, formatted);
-  return replaced === body ? formatted : replaced;
+  // A replacement with the same date must also keep the time, warning and repeater.
+  return body.replace(/^\d{4}-\d{2}-\d{2}(?:\s+[A-Za-z]{2,4}\b)?/, formatOrgDate(newIso));
+}
+
+type PlanToken = { row: number; kind: string; body: string; start: number; end: number };
+
+/** Resolve the exact timestamp positions in the rows seen by pageTasks.
+ * Substituting just the body preserves delimiters, indentation and alignment. */
+function planningTokens(lines: string[], rows: number[]): PlanToken[] {
+  return rows.flatMap(row => Array.from(lines[row]!.matchAll(PLANNING_TOKEN), m => ({
+    row, kind: m[1]!, body: m[3]!, start: m.index!, end: m.index! + m[0].length,
+  })));
+}
+
+function replacePlanDate(lines: string[], token: PlanToken, iso: string): void {
+  const { row, body, end } = token;
+  const line = lines[row]!;
+  lines[row] = line.slice(0, end - 1 - body.length) + replaceOrgStampDate(body, iso) + line.slice(end - 1);
 }
 
 /** Format `CLOSED: [YYYY-MM-DD Day HH:MM]` in the vault's timezone. */
@@ -149,82 +166,21 @@ function todayIsoIn(now: Date, tz?: string): string {
   return `${String(p.y).padStart(4, "0")}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`;
 }
 
-/** Read custom `#+TODO:` / `#+SEQ_TODO:` keywords at the top of an Org file. */
-function orgKeywords(lines: string[]): { open: string[]; done: string[] } {
-  const open = [...DEFAULT_TODO];
-  const done = [...DEFAULT_DONE];
-  let customDone: string[] | undefined;
-  for (const line of lines) {
-    if (ORG_HEADING.test(line)) break;
-    const m = /^#\+(?:TODO|SEQ_TODO|TYP_TODO):\s*(.*)$/i.exec(line);
-    if (!m) continue;
-    const parts = m[1]!.split("|").map((part) =>
-      part.trim().split(/\s+/).map((w) => w.replace(/\(.*\)$/, "")).filter(Boolean),
-    );
-    for (const w of parts[0] ?? []) if (!open.includes(w)) open.push(w);
-    if (parts[1]?.length) {
-      customDone ??= [];
-      for (const w of parts[1]) {
-        if (!customDone.includes(w)) customDone.push(w);
-        if (!done.includes(w)) done.push(w);
-      }
-    }
-  }
-  return { open, done: customDone ? [...customDone, ...done.filter((w) => !customDone!.includes(w))] : done };
-}
-
 /** Find the target open task in `tasks`, tolerating line shifts only when the title match is unique. */
-function locateTask(tasks: Task[], line: number, title: string): { task?: Task; reason?: "not_found" | "ambiguous" } {
-  const open = tasks.filter((t) => !t.done);
-  const exact = open.find((t) => t.line === line && t.title === title);
-  if (exact) return { task: exact };
-  const byTitle = open.filter((t) => t.title === title);
-  if (byTitle.length === 1) return { task: byTitle[0]! };
+function locateTask(tasks: Task[], line: number, title: string, exactOnly = false): { task?: Task; reason?: "not_found" | "ambiguous" } {
+  // A completed namesake is still a candidate for the original reference.
+  // Removing it first can redirect a repeated click to a different task.
+  const byTitle = tasks.filter((t) => t.title === title);
+  const exact = byTitle.find((t) => t.line === line);
+  if (exact) return exact.done ? { reason: "not_found" } : { task: exact };
+  if (exactOnly) return { reason: "not_found" };
+  if (byTitle.length === 1 && !byTitle[0]!.done) return { task: byTitle[0]! };
   if (byTitle.length > 1) return { reason: "ambiguous" };
   return { reason: "not_found" };
 }
 
-/** Locate the inclusive 0-based line range `[start, end]` of an Org heading subtree, plus child/body counts. */
-function orgSubtreeInfo(lines: string[], startIdx: number, level: number): {
-  endIdx: number;
-  childHeadings: number;
-  bodyLines: number;
-} {
-  let endIdx = lines.length - 1;
-  let childHeadings = 0;
-  for (let i = startIdx + 1; i < lines.length; i++) {
-    const hm = ORG_HEADING.exec(lines[i]!);
-    if (hm) {
-      if (hm[1]!.length <= level) {
-        endIdx = i - 1;
-        break;
-      }
-      childHeadings++;
-    }
-  }
-  // Count non-blank content lines excluding planning lines and drawers directly under this heading.
-  let bodyLines = 0;
-  let i = startIdx + 1;
-  while (i <= endIdx) {
-    const l = lines[i]!;
-    if (PLANNING_LINE.test(l)) { i++; continue; }
-    if (ORG_DRAWER_START.test(l)) {
-      i++;
-      while (i <= endIdx && !ORG_DRAWER_END.test(lines[i]!)) i++;
-      if (i <= endIdx) i++;
-      continue;
-    }
-    break;
-  }
-  for (; i <= endIdx; i++) {
-    const l = lines[i]!;
-    if (l.trim() && !ORG_HEADING.test(l)) bodyLines++;
-  }
-  return { endIdx, childHeadings, bodyLines };
-}
-
 /** Locate the inclusive 0-based line range of a checkbox list item and count any nested sub-items. */
-function listItemInfo(lines: string[], startIdx: number): { endIdx: number; nestedLines: number } {
+function listItemInfo(lines: string[], startIdx: number, isOrg: boolean): { endIdx: number; nestedLines: number } {
   const first = lines[startIdx] ?? "";
   const baseIndent = first.length - first.trimStart().length;
   let endIdx = startIdx;
@@ -232,7 +188,7 @@ function listItemInfo(lines: string[], startIdx: number): { endIdx: number; nest
   for (let i = startIdx + 1; i < lines.length; i++) {
     const l = lines[i]!;
     if (l.trim() === "") break;
-    if (ORG_HEADING.test(l) || /^#+\s/.test(l)) break;
+    if (ORG_HEADING.test(l) || /^#+\s/.test(l) || (isOrg && orgListBoundary(l))) break;
     const ind = l.length - l.trimStart().length;
     if (ind > baseIndent) {
       endIdx = i;
@@ -255,12 +211,78 @@ function replaceOrgHeadingKeyword(line: string, currentTodo: string, nextTodo: s
   return `${stars}${space}${nextTodo}${after}`;
 }
 
+/** #30. Only the explicitly edited fields may change. Keep the other
+ * tokens, their spacing, and separate planning rows in the original file. */
+function editDates(
+  source: string, lines: string[], idx: number, rows: number[], tokens: PlanToken[],
+  dates: OrgDateEdit | undefined, rebuild: (rows: string[]) => string,
+): TaskActionResult {
+  const invalid = (message: string): TaskActionResult => ({ ok: false, reason: "invalid", message });
+  if (!dates || typeof dates !== "object" || Array.isArray(dates) || !Object.keys(dates).length
+    || Object.entries(dates).some(([k, v]) => (k !== "scheduled" && k !== "deadline")
+      || (v !== null && (typeof v !== "string" || !parseIsoDate(v))))) {
+    return invalid("Choose a valid scheduled date or deadline.");
+  }
+  if (/\r(?!\n)/.test(source) || (source.includes("\r\n") && /(^|[^\r])\n/.test(source))) {
+    return invalid("The note mixes line endings. Edit its dates in the source.");
+  }
+  const pending = new Map(Object.entries(dates).map(([key, value]) => [key.toUpperCase(), value]));
+  const next = [...lines];
+  for (const row of rows) {
+    const original = lines[row]!;
+    const here = tokens.filter(t => t.row === row);
+    const first = here[0]!;
+    let kept = "";
+    let previous = first.start;
+    for (const t of here) {
+      const stamp = original.slice(t.start, t.end);
+      const value = pending.get(t.kind);
+      pending.delete(t.kind);
+      if (t.kind !== "CLOSED" && (!parseIsoDate(t.body.slice(0, 10))
+        || !/^\d{4}-\d\d-\d\d(?:\s|$)/.test(t.body)
+        || !/:\s*(?:<[^<>[\]]+>|\[[^<>[\]]+\])$/.test(stamp))) {
+        return invalid("Review the planning timestamps in the source.");
+      }
+      if (value !== null) {
+        const gap = kept ? original.slice(previous, t.start) : original.slice(0, first.start);
+        if (value && value !== t.body.slice(0, 10)) {
+          const offset = stamp.length - 1 - t.body.length;
+          kept += gap + stamp.slice(0, offset) + replaceOrgStampDate(t.body, value) + stamp.slice(-1);
+        } else {
+          kept += gap + stamp;
+        }
+      }
+      previous = t.end;
+    }
+    next[row] = kept ? kept + original.slice(previous) : "";
+  }
+  const additions: string[] = [];
+  for (const field of ["SCHEDULED", "DEADLINE"]) {
+    const iso = pending.get(field);
+    if (iso) additions.push(field + ": <" + formatOrgDate(iso) + ">");
+  }
+  if (additions.length) {
+    // A field can be removed while the other is added. Keep its former
+    // position when it was the only stamp on the line.
+    const first = rows[0];
+    if (first === undefined) next.splice(idx + 1, 0, additions.join(" "));
+    else {
+      const row = lines[first]!;
+      if (!next[first]) next[first] = row.slice(0, row.length - row.trimStart().length) + additions.join(" ");
+      else next[first] = next[first]!.replace(/[ \t]*$/, tail => " " + additions.join(" ") + tail);
+    }
+  }
+  for (const row of [...rows].reverse()) if (!next[row]) next.splice(row, 1);
+  const text = rebuild(next);
+  return { ok: true, text, changed: text !== source };
+}
+
 /** Apply one quick action to a Markdown or Org page's text, returning the updated text or a structured refusal. */
 export function applyTaskAction(
   source: string,
   path: string,
   input: TaskActionInput,
-  opts: { now?: Date; tz?: string } = {},
+  opts: { now?: Date; tz?: string; exactOnly?: boolean } = {},
 ): TaskActionResult {
   const now = opts.now ?? new Date();
   const isOrg = isOrgPath(path);
@@ -271,7 +293,7 @@ export function applyTaskAction(
 
   const doc = isOrg ? parseOrg(normalized) : parseMarkdown(normalized);
   const tasks = pageTasks(path, doc.blocks);
-  const found = locateTask(tasks, input.line, input.title);
+  const found = locateTask(tasks, input.line, input.title, opts.exactOnly || input.action === "dates");
   if (!found.task) {
     return {
       ok: false,
@@ -295,32 +317,59 @@ export function applyTaskAction(
     return trailingNewline ? `${joined}${eol}` : joined;
   };
 
+  let planning: number[] = [];
+  let tokens: PlanToken[] = [];
+  if (isOrgHeading && (input.action === "done" || input.action === "postpone" || input.action === "dates")) {
+    const ctx = orgHeadingContext(doc.blocks, task.line, lines.length);
+    if (!ctx) return { ok: false, reason: "unsupported", message: "Review this heading in the source." };
+    const metadata = Array.from(orgHeadingMetadata(ctx.blocks, ctx.index));
+    if (input.action === "dates") {
+      // A range or malformed stamp may have become prose. Never insert a
+      // second schedule in front of it or consume its trailing explanation.
+      const after = ctx.blocks[ctx.index + metadata.length + 1];
+      if (after && /^\s*(?:SCHEDULED|DEADLINE|CLOSED):/i.test(lines[after.line[0] - 1]!)) {
+        return { ok: false, reason: "invalid", message: "Review the planning lines in the source." };
+      }
+    }
+    planning = metadata.filter(b => b.t === "planning").map(b => b.line[0] - 1);
+    tokens = planningTokens(lines, planning);
+    if (new Set(tokens.map(t => t.kind)).size !== tokens.length) {
+      return { ok: false, reason: "invalid", message: "More than one date of the same kind. Review the planning lines in the source." };
+    }
+  }
+
+  if (input.action === "dates") {
+    if (!isOrgHeading) return { ok: false, reason: "unsupported", message: "Choose an open Org heading." };
+    return editDates(source, lines, idx, planning, tokens, input.dates, rebuild);
+  }
+
   if (input.action === "done") {
     if (isOrgHeading) {
-      const todayIso = todayIsoIn(now, opts.tz);
-      const nextLine = idx + 1 < lines.length ? lines[idx + 1]! : "";
-      const hasPlanning = idx + 1 < lines.length && PLANNING_LINE.test(nextLine);
-      // Respect Org repeaters: advance repeating timestamps instead of closing the task.
-      if (task.repeater && hasPlanning) {
+      // Iterate backwards so an earlier replacement on the same line cannot
+      // shift a later timestamp. Never close a repeater we could not advance.
+      if (task.repeater) {
+        const todayIso = todayIsoIn(now, opts.tz);
+        const nextLines = [...lines];
         let nextDate: string | undefined;
-        const updatedPlanning = nextLine.replace(PLANNING_TOKEN, (full, kind: string, openBr: string, body: string, closeBr: string) => {
-          if (kind !== "SCHEDULED" && kind !== "DEADLINE") return full;
-          const repMatch = /(?:^|\s)((?:\+\+|\.\+|\+)\d+[hdwmy])(?:\s|$)/.exec(body);
-          const dateMatch = /^(\d{4}-\d{2}-\d{2})/.exec(body);
-          if (!repMatch || !dateMatch) return full;
-          const advanced = advanceOrgRepeater(dateMatch[1]!, repMatch[1]!, todayIso);
-          if (!nextDate || kind === "DEADLINE") nextDate = advanced;
-          return `${kind}: ${openBr}${replaceOrgStampDate(body, advanced)}${closeBr}`;
-        });
-        if (nextDate) {
-          const nextLines = [...lines];
-          nextLines[idx + 1] = updatedPlanning;
-          return { ok: true, text: rebuild(nextLines), changed: updatedPlanning !== nextLine, repeated: true, nextDate };
+        for (const t of [...tokens].reverse()) {
+          if (t.kind === "CLOSED") continue;
+          const repeat = /(?:^|\s)((?:\+\+|\.\+|\+)\d+[hdwmy])(?:\s|$)/.exec(t.body)?.[1];
+          if (!repeat) continue;
+          const stamp = t.body.slice(0, 10);
+          const advanced = advanceOrgRepeater(stamp, repeat, todayIso);
+          if (!parseIsoDate(stamp) || !parseIsoDate(advanced) || (repeat.startsWith("++") && advanced <= todayIso)) {
+            return { ok: false, reason: "invalid", message: "Review this repeating date in the source." };
+          }
+          replacePlanDate(nextLines, t, advanced);
+          if (!nextDate || t.kind === "DEADLINE") nextDate = advanced;
         }
+        if (!nextDate) return { ok: false, reason: "invalid", message: "Review this repeating date in the source." };
+        const text = rebuild(nextLines);
+        return { ok: true, text, changed: text !== source, repeated: true, nextDate };
       }
 
-      const kw = orgKeywords(lines);
-      const doneWord = kw.done[0] ?? "DONE";
+      const doneWord = orgCompletionKeyword(lines, task.todo!);
+      if (!doneWord) return { ok: false, reason: "invalid", message: "No single completion status fits this task. Review its Org keywords in the source." };
       const updatedHeading = replaceOrgHeadingKeyword(lines[idx]!, task.todo!, doneWord);
       if (!updatedHeading) {
         return { ok: false, reason: "not_found", message: "Could not locate the task keyword on that line." };
@@ -328,10 +377,14 @@ export function applyTaskAction(
       const nextLines = [...lines];
       nextLines[idx] = updatedHeading;
       const closedStamp = formatClosedStamp(now, opts.tz);
-      if (hasPlanning) {
-        const cleaned = nextLine.replace(/\s*CLOSED:\s*[<[][^>\]]*[>\]]/g, "").trim();
-        const indent = /^(\s*)/.exec(nextLine)?.[1] ?? "";
-        nextLines[idx + 1] = cleaned ? `${indent}${closedStamp} ${cleaned}` : `${indent}${closedStamp}`;
+      const existing = tokens.find(t => t.kind === "CLOSED");
+      if (existing) {
+        const { row, start, end } = existing;
+        const line = lines[row]!;
+        nextLines[row] = line.slice(0, start) + closedStamp + line.slice(end);
+      } else if (planning.length) {
+        const row = planning[0]!;
+        nextLines[row] = lines[row]!.replace(/^(\s*)/, (_, indent: string) => indent + closedStamp + " ");
       } else {
         nextLines.splice(idx + 1, 0, closedStamp);
       }
@@ -354,10 +407,11 @@ export function applyTaskAction(
     if (!isOrgHeading) {
       return { ok: false, reason: "unsupported", message: "Only Org tasks have status tags like Next or Waiting." };
     }
-    const nextTodo = typeof input.todo === "string" ? input.todo.trim().toUpperCase() : "";
-    const kw = orgKeywords(lines);
-    if (!nextTodo || (!ALLOWED_STATES.has(nextTodo) && !kw.open.includes(nextTodo))) {
-      return { ok: false, reason: "invalid", message: "Choose a valid task status (TODO, NEXT, WAITING, HOLD, or SOMEDAY)." };
+    const requested = typeof input.todo === "string" ? input.todo.trim() : "";
+    const { open } = orgKeywords(lines);
+    const nextTodo = open.includes(requested) ? requested : requested.toUpperCase();
+    if (!nextTodo || !open.includes(nextTodo)) {
+      return { ok: false, reason: "invalid", message: "Choose an open task status used by this file." };
     }
     const updatedHeading = replaceOrgHeadingKeyword(lines[idx]!, task.todo!, nextTodo);
     if (!updatedHeading) {
@@ -377,37 +431,32 @@ export function applyTaskAction(
       return { ok: false, reason: "invalid", message: "Choose a valid date in YYYY-MM-DD format." };
     }
     const nextLines = [...lines];
-    const hasPlanning = idx + 1 < lines.length && PLANNING_LINE.test(lines[idx + 1]!);
     if (targetDate === null) {
-      if (!hasPlanning) return { ok: true, text: source, changed: false };
-      const indent = /^(\s*)/.exec(lines[idx + 1]!)?.[1] ?? "";
-      const kept: string[] = [];
-      for (const m of lines[idx + 1]!.matchAll(PLANNING_TOKEN)) {
-        if (m[1] !== "DEADLINE" && m[1] !== "SCHEDULED") kept.push(m[0]);
+      for (const row of [...planning].reverse()) {
+        const here = tokens.filter(t => t.row === row);
+        if (!here.some(t => t.kind !== "CLOSED")) continue;
+        const closed = here.find(t => t.kind === "CLOSED");
+        if (closed) {
+          const line = lines[row]!;
+          nextLines[row] = line.slice(0, line.length - line.trimStart().length) + line.slice(closed.start, closed.end);
+        } else {
+          nextLines.splice(row, 1);
+        }
       }
-      if (kept.length) nextLines[idx + 1] = `${indent}${kept.join(" ")}`;
-      else nextLines.splice(idx + 1, 1);
-      return { ok: true, text: rebuild(nextLines), changed: true };
+      const text = rebuild(nextLines);
+      return { ok: true, text, changed: text !== source };
     }
-
-    if (hasPlanning) {
-      const planLine = lines[idx + 1]!;
-      const tokens = [...planLine.matchAll(PLANNING_TOKEN)];
-      const hasDeadline = tokens.some((t) => t[1] === "DEADLINE");
-      const hasScheduled = tokens.some((t) => t[1] === "SCHEDULED");
-      if (hasDeadline || hasScheduled) {
-        // Update DEADLINE when present (it governs due date), else SCHEDULED.
-        const targetKind = hasDeadline ? "DEADLINE" : "SCHEDULED";
-        let updated = false;
-        nextLines[idx + 1] = planLine.replace(PLANNING_TOKEN, (full, kind: string, openBr: string, body: string, closeBr: string) => {
-          if (kind !== targetKind || updated) return full;
-          updated = true;
-          return `${kind}: ${openBr}${replaceOrgStampDate(body, targetDate)}${closeBr}`;
-        });
-        return { ok: true, text: rebuild(nextLines), changed: nextLines[idx + 1] !== planLine, nextDate: targetDate };
+    const due = tokens.find(t => t.kind === "DEADLINE") ?? tokens.find(t => t.kind === "SCHEDULED");
+    if (due) {
+      if (!parseIsoDate(due.body.slice(0, 10))) {
+        return { ok: false, reason: "invalid", message: "Review this date in the source." };
       }
-      // Planning line exists (e.g. only CLOSED) — append SCHEDULED.
-      nextLines[idx + 1] = `${planLine.trimEnd()} SCHEDULED: <${formatOrgDate(targetDate)}>`;
+      replacePlanDate(nextLines, due, targetDate);
+      return { ok: true, text: rebuild(nextLines), changed: nextLines[due.row] !== lines[due.row], nextDate: targetDate };
+    }
+    if (planning.length) {
+      const row = planning[0]!;
+      nextLines[row] = lines[row]!.trimEnd() + " SCHEDULED: <" + formatOrgDate(targetDate) + ">";
       return { ok: true, text: rebuild(nextLines), changed: true, nextDate: targetDate };
     }
 
@@ -417,7 +466,8 @@ export function applyTaskAction(
 
   if (input.action === "delete") {
     if (isOrgHeading) {
-      const info = orgSubtreeInfo(lines, idx, task.level!);
+      const info = orgSubtreeInfo(lines, idx, doc.blocks);
+      if (!info) return { ok: false, reason: "unsupported", message: "Review this block in the source before deleting." };
       if (!input.force && (info.childHeadings > 0 || info.bodyLines > 2)) {
         const parts: string[] = [];
         if (info.childHeadings > 0) {
@@ -438,7 +488,8 @@ export function applyTaskAction(
       while (removeEnd > idx && lines[removeEnd]!.trim() === "" && removeEnd + 1 < lines.length && lines[removeEnd + 1]!.trim() !== "") {
         removeEnd--;
       }
-      const nextLines = [...lines.slice(0, idx), ...lines.slice(removeEnd + 1)];
+      const directives = Array.from(info.keep, i => lines[i]!);
+      const nextLines = [...lines.slice(0, idx), ...directives, ...lines.slice(removeEnd + 1)];
       return { ok: true, text: rebuild(nextLines), changed: true };
     }
 
@@ -447,7 +498,7 @@ export function applyTaskAction(
     if (!cm) {
       return { ok: false, reason: "not_found", message: "Could not locate that checkbox on the page." };
     }
-    const info = listItemInfo(lines, idx);
+    const info = listItemInfo(lines, idx, isOrg);
     if (!input.force && info.nestedLines > 0) {
       return {
         ok: false,
@@ -483,8 +534,11 @@ export function appendTask(
       : `${eol}${eol}`;
 
   if (isOrgPath(path)) {
-    const rawTodo = (input.todo?.trim() || "TODO").toUpperCase();
-    if (!ALLOWED_STATES.has(rawTodo)) return { ok: false, message: `Unsupported task status: ${rawTodo}` };
+    const { open } = orgKeywords(source.split(/\r\n?|\n/));
+    const requested = input.todo?.trim() || (open.includes("TODO") ? "TODO" : open[0]);
+    if (!requested) return { ok: false, message: "This file has no open task status." };
+    const rawTodo = open.includes(requested) ? requested : requested.toUpperCase();
+    if (!open.includes(rawTodo)) return { ok: false, message: `Unsupported task status: ${rawTodo}` };
     const lines = [`* ${rawTodo} ${title}`];
     if (date) lines.push(`DEADLINE: <${formatOrgDate(date)}>`);
     return { ok: true, text: `${source}${prefix}${lines.join(eol)}${eol}` };

@@ -1332,6 +1332,49 @@ CREATE TABLE IF NOT EXISTS vault_thread_reads (
   PRIMARY KEY (user_id, thread_id)
 );
 
+-- The durable intent is recorded before a direct capture is published. Keep only
+-- hashes and locators here. A replay must never reinsert a superseded entry.
+CREATE TABLE IF NOT EXISTS vault_captures (
+  user_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  path TEXT NOT NULL,
+  before_hash TEXT NOT NULL,
+  before_size INTEGER NOT NULL,
+  after_hash TEXT NOT NULL,
+  lines_json TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  stamp TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, id)
+);
+
+-- A picked answer is scoped to a specific open question and can only be sent once.
+CREATE TABLE IF NOT EXISTS vault_answers (
+  thread_id TEXT NOT NULL,
+  question_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  client_key TEXT NOT NULL,
+  choice TEXT NOT NULL,
+  delivered INTEGER NOT NULL DEFAULT 0,
+  watch_path TEXT,
+  before_hash TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(thread_id, question_id)
+);
+CREATE INDEX IF NOT EXISTS idx_vault_answers_actor ON vault_answers(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS vault_evidence (
+  thread_id TEXT NOT NULL,
+  question_id TEXT NOT NULL,
+  slot INTEGER NOT NULL,
+  ref_hash TEXT NOT NULL,
+  version TEXT,
+  PRIMARY KEY(thread_id, question_id, slot)
+);
+
 CREATE TABLE IF NOT EXISTS vault_files (
   path TEXT PRIMARY KEY,
   hash TEXT NOT NULL,
@@ -1349,6 +1392,14 @@ CREATE TABLE IF NOT EXISTS vault_seen (
   hash TEXT NOT NULL,
   seen_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS vault_home_pins (
+  seq INTEGER PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES vault_users(user_id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  UNIQUE(user_id, path)
+);
+CREATE INDEX IF NOT EXISTS idx_vault_home_pins_path ON vault_home_pins(path);
 
 CREATE TABLE IF NOT EXISTS vault_user_seen (
   user_id TEXT NOT NULL,

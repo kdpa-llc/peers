@@ -262,8 +262,8 @@ For an approval request:
   for `decisionFor()` and `T3Client.respondToApproval()` and HTTP 400 validation tests in
   `tests/server.test.ts`.
 - **Unpublished T3 protocol.** As noted in ADR 0003, T3's orchestration RPC is not a published API.
-  A2 pins `pendingRuntimeRequest`, `approval_request`, and `runtime-request.respond` with a
-  recorded fixture (`tests/fixtures/t3-approval.json`) and tests in `tests/t3.test.ts`. Any T3
+  A2 pins `pendingRuntimeRequest`, `approval_request`, and `runtime-request.respond` with
+  tests in `tests/t3.test.ts`. Any T3
   upgrade must re-run this live proof before release.
 - **Changes to ADR 0003.** This does not alter ADR 0003's core architecture (items 1 to 7): Peers
   still owns the embedded headless T3 with separate agent sign-ins, launches with

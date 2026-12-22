@@ -1,4 +1,4 @@
-/** Spaces: the space flag in peers.app.json and finding an agent's space (SPACES.md P1). */
+/** Spaces: the space flag in peers.app.json and finding an agent's space (ADR 0011). */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";

@@ -244,6 +244,7 @@ test("choosing a model for a new or existing conversation does not leak to menti
     assert.deepEqual(mentionedView.model, { provider: "claude", model: "claude-sonnet-5-5", thinking: "medium" },
       "mentioned agents keep their own default model");
 
+    await fx.settle();
     await fx.app.conversations.setModel(started.thread_id, { thinking: "high" });
     assert.deepEqual(fx.app.conversations.view(started.thread_id)!.model, {
       provider: "codex", model: "gpt-6-astra", thinking: "high",
@@ -550,4 +551,18 @@ test("peers-handoff dispatches once at depth 1, hides directive, attaches chips,
   } finally {
     await fx.close();
   }
+});
+
+test("a working turn cannot change model through either a follow-up message or the model picker", async () => {
+  const fx = await makeVault();
+  try {
+    const botId = botFor(fx.app, "Projects/Alpha");
+    const threadId = await fx.app.conversations.hold(fx.app.requireBot(botId), "working");
+    const before = fx.engine.thread(threadId)!;
+    const model = { thinking: "low" as const };
+    await assert.rejects(fx.app.conversations.setModel(threadId, model), Conflict);
+    await assert.rejects(fx.app.send({ botId, threadId, model, text: "Follow up" }), Conflict);
+    assert.deepEqual(fx.engine.thread(threadId)!.model, before.model);
+    assert.equal(fx.app.conversations.view(threadId)!.state, "working");
+  } finally { await fx.close(); }
 });

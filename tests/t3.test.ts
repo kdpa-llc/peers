@@ -11,7 +11,7 @@ import { SignIns, type AntigravityAuthBridge } from "../src/vault/signin.ts";
 import { loadSettings } from "../src/vault/state.ts";
 import type { T3ProviderAuthState, T3ProviderInstallState } from "../src/vault/t3/client.ts";
 import { antigravityProfileDir, cleanEnv, T3_PAIRING_SCOPES, T3Runtime, writeProviderSettings } from "../src/vault/t3/runtime.ts";
-import { failureMessage } from "../src/vault/t3/client.ts";
+import { failureMessage, rpcFailure, T3Error, T3Refusal } from "../src/vault/t3/client.ts";
 
 const fixture = (name: string): any => JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", name), "utf8"));
 
@@ -125,6 +125,13 @@ test("the embedded T3 gets a clean environment and the bots' own config folders"
 test("RPC failures surface their reason", () => {
   const exit = { _tag: "Failure", cause: { _tag: "Fail", error: { _tag: "OrchestrationError", message: "project not found" } } };
   assert.equal(failureMessage(exit), "project not found");
+  assert.ok(rpcFailure(exit) instanceof T3Refusal);
+  assert.ok(rpcFailure({ _tag: "Failure", cause: { reasons: [{ _tag: "Fail" }] } }) instanceof T3Refusal);
+  for (const bad of [undefined, {}, { _tag: "Defect" }, { _tag: "Failure", cause: { _tag: "Die" } },
+    { _tag: "Failure", cause: { reasons: [{ _tag: "Fail" }, { _tag: "Interrupt" }] } }]) {
+    assert.ok(rpcFailure(bad) instanceof T3Error);
+    assert.ok(!(rpcFailure(bad) instanceof T3Refusal));
+  }
   assert.equal(failureMessage({}), "T3 refused the request");
 });
 

@@ -53,7 +53,7 @@
 
 Peers opens a folder of notes, **Markdown with Obsidian conventions or Emacs Org**, in a web app where **any folder, or a single page, can have its own AI agent**. The agent reads what is there, keeps it current, and takes instructions from you in a chat or from marks you draw on the page. Agents read the whole vault and each other's conversations, and `@Name` in any chat sends a message to another agent.
 
-Agents are Claude Code or Codex sessions on [T3 Code][t3], signed in with their own accounts, and **everything runs in one container** that sees only your notes.
+Agents are Claude Code, Codex or Antigravity sessions on [T3 Code][t3], signed in with their own accounts, and **everything runs in one container** that sees only your notes.
 
 ![Peers: a project space with its agent beside it](docs/design/screenshots/desktop-space-day.jpg)
 
@@ -75,14 +75,19 @@ Agents are Claude Code or Codex sessions on [T3 Code][t3], signed in with their 
 - 👥 **Multiple people, one vault** — share one vault, its spaces and its agents across several simultaneous users; each person gets their own changed-page diffs, unread counts, Home queue and private unsent drafts, speaker attribution in chats and comments, passwordless per-user pairing codes, and `owner`/`member` roles
 - 📣 **@mentions** — `@Finances can we afford it?` from any chat reaches the Finances agent too, in a conversation that links back
 - 👀 **Changed since you last looked** — changed blocks marked on the page, a dot in the tree, and a list on Home
+- ⏪ **Page history** — Peers keeps up to 20 earlier versions of each note, so you can undo an agent's change, restore an older version or bring back a page deleted in the last 30 days
+- 🔎 **Search and ⌘K** — ranked search across notes, tasks and agents from one command bar
 - ✅ **Tasks across your vault** — open Markdown checkboxes and Org TODOs grouped on Home and the Tasks screen
 - 📝 **Markdown and Org** — wikilinks, embeds, callouts, front matter; Org task states, priorities, tags, drawers and planning lines; images and PDFs
 - 🧭 **Spaces in three levels** — give any agent a space to compile a calm dashboard from its notes with Peers' shared kit, step between Space, Notes and Sources, trace any card back to its notes and cited sources, comment directly on cards, and roll back kept versions
+- 📊 **Tables, charts and forms in a reply** — agents can answer with live layouts in chat and notes ([ADR 0041](docs/adr/0041-openui-lang.md))
 - 🧩 **Apps in the vault** — ask an agent for a dashboard or a small tool and it builds a web app in a folder; it runs in a sandbox that reads only what it lists and stays offline until you allow a site, with an optional Python or Node server sandboxed in the container
 - ⏰ **Schedules and file triggers** — with guards that stop agents from waking each other in a loop
-- 🔐 **Separate sign-ins** — the agents' Claude Code and Codex accounts live in the container, apart from your own
+- ☀️ **Morning brief and notifications** — both off until you turn them on: one short brief a day on Home, and notifications on your phone when an agent needs you
+- 🏠 **Rooms, an optional new design** — decisions first on Home, a seven-day agenda, pins and faster loading; [try it in one tab](#try-rooms-in-one-tab)
+- 🔐 **Separate sign-ins** — the agents' Claude Code, Codex and Antigravity accounts live in the container, apart from your own
 - 📱 **Phone and desktop** — an installable web app; HTTPS from the phone through Tailscale Serve, with device pairing
-- 🌗 **Day and night themes**, keyboard shortcuts and a ⌘K palette
+- 🌗 **Day and night themes** and keyboard shortcuts
 
 ## 🚀 Quick Start
 
@@ -90,7 +95,7 @@ Agents are Claude Code or Codex sessions on [T3 Code][t3], signed in with their 
 
 - macOS 26+ on Apple silicon with Apple's [`container`][apple-container] tool, **or** Linux / macOS with [Podman][podman] or [Docker][docker]
 - Node.js 22.13 or later. Ranked search needs 22.16 or later.
-- A Claude (Claude Code) or ChatGPT (Codex) account for the agents
+- A Claude (Claude Code), ChatGPT (Codex) or Google (Antigravity) account for the agents
 
 ### 1. Install
 
@@ -115,6 +120,10 @@ Agents: 10 (embedded T3 · claude · claude-sonnet-5-5)
 
 Open:   http://127.0.0.1:4777/?pair=XXXXXX
 ```
+
+Once a device has paired, restarting prints just the address. Use
+`peers pair` in a trusted terminal or pair another device from Settings.
+Treat the first link and any pairing codes as passwords until they expire.
 
 ### 3. Sign the agents in
 
@@ -167,6 +176,30 @@ peers up ~/"Peers Vault" --origin https://<mac>.<tailnet>.ts.net
 peers pair     # type the code on the phone
 ```
 
+### Try Rooms in one tab
+
+![Rooms: Home puts the open decision first](docs/design/screenshots/rooms-desktop-home.jpg)
+
+Open **Settings → Rooms trial → Try the Rooms design**. Save any drafts first. The tab reloads and the other tabs keep their layout. On a phone, **Home** puts questions first, **Team** shows agents and their conversations, **Tasks** groups open work by date and **Files** opens folders. Use **+ → Note** to save in the vault, **Tasks** to preview several lines on one page or **Ask** to send an agent a message. These actions affect the vault you have open. Start with a demo copy to explore.
+
+In Rooms, open **All spaces** from Home or Files, or search for the **Spaces** command. Browse agent Spaces by group or choose **Dashboards** for standalone views. On a long note, **Sections** searches the visible headings. On a project note or Space, open **More → Tasks for …** for that agent’s live list. Use **All tasks** to widen the list. If you give an Org task a short reference in a `:TID:` property, such as `T042`, Tasks and Search show it and find it. The property is optional. If several tasks share a reference, each keeps its own file and position.
+
+**Pin something you use every day.** Open an Org or Markdown note, Space or dashboard and choose **More → Pin to Home**. You can also tap a pin in **All spaces**. Up to eight shortcuts follow you across your paired devices. Other readers keep their own list.
+
+**Plan the week.** Open **Home → Agenda** or **Tasks → Agenda**. Tap a day to see its tasks and tap again to return to all seven days. A task can appear on its scheduled day and its deadline, with one row in the week. Open **Past deadlines**, **Past schedules** or **Undated NEXT** to review each group separately.
+
+**Change a date.** Open an Org heading in Tasks and choose **Plan dates…**. For example, schedule the work for Tuesday and leave its Friday deadline in place. Check both dates and choose **Save dates**. Moving a date keeps the time and repeat settings. Clearing one removes its complete timestamp. **Undo** checks that the file still matches the saved version.
+
+On **Home → Recent changes**, choose **Notes** for unread notes or **All files** to include dashboard updates and other files. The switch appears when both lists have something different to show. Opening a note marks that note seen. Switching lists leaves read status unchanged.
+
+Org files can set their own task states with `#+TODO:`. Peers uses those states for capture, completion and **Change status**. If someone edits a page while you’re working, refresh Tasks and check the latest text before retrying.
+
+An unchecked box stays open when its Org heading is closed. Tasks and Search show the heading’s keyword beside the box. In Tasks, choose **Under closed headings** to review these items together. Opening one leaves the source unchanged.
+
+A dashboard can [link to a passage or an open task](web/kit/GUIDE.md). A task link opens the details for the exact source version. If it has changed, choose **Open note** to review the current text.
+
+You can switch back in Settings. New installations start with the original design. To open Rooms from the usual address on one installation, set `PEERS_ROOMS_DEFAULT=1` when starting the server. The preference applies to all viewers there. Use `?rooms=off` for the original design in one tab. See the [trial guide and checks](docs/design/redesign/rooms/IMPLEMENTATION.md) for screen examples, recovery and rollout limits.
+
 ### Sharing a vault (multi-user)
 
 One Peers server can serve several people at once on the same vault. Notes, folders, spaces and agents stay shared, while each person gets their own client view: independent "changed since you looked" diffs, independent thread unread counts and Home queue, private unsent draft marks, and attribution showing who wrote a message, card comment or page edit.
@@ -178,7 +211,7 @@ One Peers server can serve several people at once on the same vault. Notes, fold
   peers users                             # list users (--add, --disable, --enable)
   ```
 
-**Owners** administer people, vault settings, `.peers/layout.json`, adding or removing agents, provider sign-ins, embedded T3 links, app permissions, and all devices. **Members** collaborate across notes, spaces, chats, tasks and allowed apps, rename themselves, and pair or remove their own devices. See [ADR 0014](docs/adr/0014-multi-user.md).
+**Owners** administer people, vault settings, `.peers/layout.json`, adding or removing agents, editing their shared settings and memory directly, provider sign-ins, embedded T3 links, app permissions, and all devices. **Members** collaborate across notes, spaces, chats, tasks and allowed apps, rename themselves, and pair or remove their own devices. See [ADR 0014](docs/adr/0014-multi-user.md).
 
 ### Open the agents' T3
 
@@ -253,9 +286,11 @@ In the app, `<script src="_peers/peers.js"></script>` gives `peers.text(path)`, 
 | Variable | Description |
 | --- | --- |
 | `PEERS_VAULT` | Default vault folder for `up` and `serve` |
-| `PEERS_BOX_STATE` | Where the container's state lives on the host (default `~/Library/Application Support/Peers/box`) |
+| `PEERS_BOX_STATE` | Where the container's state lives on the host (default `~/Library/Application Support/Peers/box` on macOS, `$XDG_DATA_HOME/peers/box` or `~/.local/share/peers/box` on Linux) |
 | `PEERS_CONTAINER_RUNTIME` | Container runtime override (`apple`, `podman` or `docker`) |
 | `PEERS_CONTAINER_BIN` | Container CLI command override (infers runtime when `PEERS_CONTAINER_RUNTIME` is unset) |
+| `PEERS_ROOMS_DEFAULT` | Set to `1` for a new `peers up` container or installed `peers serve` process to open Rooms for fresh visits. Set to `0` for the original design. A URL or tab choice takes priority. |
+| `PEERS_ROOMS_DISABLE` | Withhold specific trials in a new `peers up` container or `peers serve` process. Use `all` or a comma-separated list of `decisions`, `evidence`, `capture`, `tasks`, `reading`, `team`, `account`, `shell` and `search`. |
 | `PEERS_PORT` | Port for `peers serve` |
 | `PEERS_STATE_DIR` / `PEERS_AGENT_HOMES` | State and the agents' sign-in folders for `peers serve` |
 | `PEERS_T3_BIN` | The `t3` executable for `peers serve` (set in the image) |
@@ -271,30 +306,38 @@ flowchart LR
       S["Peers server"] --> T["T3 Code (headless)"]
       T --> CC["Claude Code"]
       T --> CX["Codex"]
+      T --> AG["Antigravity"]
     end
     S --> V[("Vault folder")]
     CC --> V
     CX --> V
+    AG --> V
 ```
 
-- **The container** (`container/Containerfile`) holds Node, T3's Linux build checked against its release checksums, Claude Code, Codex and the app, running as an unprivileged user. It mounts only the vault folder and its own state folder.
+- **The container** (`container/Containerfile`) holds Node, T3's Linux build checked against its release checksums, Claude Code, Codex, Antigravity and the app, running as an unprivileged user. It mounts only the vault folder and its own state folder.
 - **T3** runs headless inside it with its own data and the agents' own sign-ins. The vault is one T3 project; each conversation is a T3 thread; each agent's first message carries a brief saying what it looks after, where its memory is, and the vault's rules.
-- **The web app** is plain TypeScript modules with no framework or bundler, with its own Markdown and Org parsers that never turn vault content into HTML.
+- **The web app** is plain TypeScript modules with no framework. The installed package also ships them as one browser module so pages open faster. It has its own Markdown and Org parsers that never turn vault content into HTML.
 - **State** (users, per-user seen pages and read watermarks, notes, conversations as text, T3's data) lives outside the vault; the vault gets only `.peers/` with the layout and each agent's definition and memory.
 
 Design: [`docs/design/`](docs/design/README.md). Decisions: [`docs/adr/`](docs/adr/). Numbered rules: [`docs/specs/CONTRACT_TESTS.md`](docs/specs/CONTRACT_TESTS.md).
 
 ## 🔒 Security
 
+**Outside assistants are off by default.** Owners can inspect a filtered excerpt
+in Rooms under Settings → Connections. That preview stays in the private app.
+An optional [isolated exchange](docs/ASSISTANTS.md) can connect Grok Bot and
+Claude to approved copies. It requires a new, empty vault, separate state and
+an operator-managed HTTPS service. Keep the private Peers server off the Internet.
+
 - The server binds to loopback; the container publishes its port on the host's loopback only
 - Devices pair with single-use codes scoped to a specific user (`owner` or `member`); sessions are hashed, `HttpOnly`, `SameSite=Strict` cookies verified against both active device and active user state
-- **Role boundaries & immediate revocation:** only owners can manage users, settings, layout, adding or removing agents, provider sign-ins, T3 links and app grants; unsent draft notes and private SSE events stay isolated per user, and removing a device or disabling a user immediately cuts off API sessions, app capability links and live SSE streams
+- **Role boundaries & immediate revocation:** only owners can manage users, settings, layout, adding or removing agents, editing their shared settings and memory directly, provider sign-ins, T3 links and app grants; unsent draft notes and private SSE events stay isolated per user, and removing a device or disabling a user immediately cuts off API sessions, app capability links and live SSE streams
 - Every write needs an `X-Peers` header and a matching `Origin`; the `Host` header is checked (DNS rebinding)
 - Pages are never rendered as HTML, and raw files are served sandboxed
 - Apps run in a sandboxed frame with an opaque origin: no cookies, no Peers API, only the paths they list, and no internet until you allow named sites
 - App servers run only once you allow them, in bubblewrap inside the container, where they cannot see the agents' sign-ins or Peers' state
-- Agents can do what Claude Code and Codex can do inside the container, and nothing outside it
-- There is no Undo: keep the vault in Git, Time Machine or a sync tool with versions
+- Agents can do what Claude Code, Codex and Antigravity can do inside the container, and nothing outside it
+- Page history is short and covers notes and text files up to 1 MB. It is not a backup: keep the vault in Git, Time Machine or a sync tool with versions
 
 See [SECURITY.md][security] to report a vulnerability.
 
@@ -312,11 +355,11 @@ See [SECURITY.md][security] to report a vulnerability.
 
 <details>
 <summary><strong>Q: Which AI models does it use?</strong></summary>
-<p>Claude Code and Codex, through T3, with any model they offer (Settings lists them). The agents use your Claude or ChatGPT plan; Peers does not meter cost.</p>
+<p>Claude Code, Codex and Antigravity, through T3, with any model they offer (Settings lists them). The agents use your own plan with each provider. Peers shows run time and reported tokens, not cost.</p>
 </details>
 
 <details>
-<summary><strong>Q: Will the agents' conversations show up in my own Claude Code or Codex?</strong></summary>
+<summary><strong>Q: Will the agents' conversations show up in my own Claude Code, Codex or Antigravity?</strong></summary>
 <p>No. The agents sign in with their own config folders inside the container.</p>
 </details>
 
@@ -327,7 +370,7 @@ See [SECURITY.md][security] to report a vulnerability.
 
 <details>
 <summary><strong>Q: Can I undo an agent's change?</strong></summary>
-<p>Peers shows every change since you last looked, but keeps no history of its own. Keep the vault in Git, Time Machine or a sync tool with versions.</p>
+<p>Yes, for notes and text files up to 1 MB. Open <strong>History</strong> on a page to compare and restore one of its last 20 versions. A deleted page can be brought back for 30 days. This is not a backup, so also keep the vault in Git, Time Machine or a sync tool with versions.</p>
 </details>
 
 <details>
@@ -355,6 +398,7 @@ npm run typecheck         # server and web client
 npm run build             # compiled JavaScript in dist/
 npm run test:package      # pack, install in a clean folder, run the installed command
 npm run test:e2e          # browser journey in desktop Chromium and phone WebKit (needs playwright-core)
+npm run test:rooms        # the optional Rooms design, in Chromium and WebKit (needs playwright-core)
 python3 scripts/validate-schemas.py   # needs: pip install jsonschema
 ```
 

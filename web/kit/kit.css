@@ -1,4 +1,4 @@
-/* Peers space kit (SPACES.md P4, LOOK.md). Served to app frames at _peers/kit.css. */
+/* Peers space kit (ADR 0011, LOOK.md). Served to app frames at _peers/kit.css. */
 
 :root, html[data-theme="day"] {
   color-scheme: light;
@@ -101,6 +101,50 @@ html[data-theme="night"] {
   --code-bg: #1E2738;
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 20px rgba(0, 0, 0, 0.25);
   --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+/* Inside the Rooms interface, the same tokens take its colours. The :where()
+   keeps the specificity of the rules above, so a space's own tokens still win. */
+html:where([data-look="rooms"])[data-theme="day"] {
+  --bg: #F1F6F8;
+  --surface-2: #EDF3F6;
+  --hover: rgba(16, 38, 56, 0.045);
+  --active: #D8F4EC;
+  --text: #102638;
+  --text-2: #2F4759;
+  --muted: #4E6375;
+  --faint: #62788A;
+  --line: #DEE8ED;
+  --line-strong: #C2D2DB;
+  --field-line: #62788A;
+  --accent: #00675F;
+  --accent-text: #006259;
+  --accent-soft: #E1F6EF;
+  --info: #1B55BA;
+  --info-dot: #18746A;
+  --danger: #A9291B;
+  --code-bg: #EDF3F6;
+}
+html:where([data-look="rooms"])[data-theme="night"] {
+  --bg: #0B1620;
+  --panel: #142432;
+  --surface: #142432;
+  --surface-2: #203442;
+  --active: #133D3A;
+  --text: #F1F7FA;
+  --text-2: #D3E0E8;
+  --muted: #B3C6D3;
+  --faint: #8CA5B5;
+  --line: #2A404E;
+  --line-strong: #3C5665;
+  --field-line: #A5BFCE;
+  --accent: #8AEBD7;
+  --accent-contrast: #082925;
+  --accent-text: #87EAD4;
+  --accent-soft: #17393A;
+  --info: #9DC6FF;
+  --info-dot: #90CEBF;
+  --code-bg: #203442;
 }
 
 /* Base */

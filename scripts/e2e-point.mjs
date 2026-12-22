@@ -458,6 +458,11 @@ async function runForm(page, form, engine, demo, parseNotesMessage) {
     }
   }
   checkDelivery(demo, await sendFromTray(page), expected, parseNotesMessage);
+  // The response can arrive while Point still owns the link. The demo edit
+  // also replaces that link. Click the new one once the page is back in Read.
+  await waitForAsync(page, async () => (await import("/web/state.ts")).store.get().tool === "read",
+    null, "leaving Point after sending the batch", 10_000);
+  await page.locator(".page-body").getByText(`Noted: Point probe ${targets.length}`).first().waitFor();
   const link = page.getByRole("link", { name: "Open linked note" });
   if (form.touch) await link.tap();
   else await link.click();

@@ -47,8 +47,9 @@ Rules that JSON Schema cannot express. Each has a number; the tests that enforce
     user; disabling a user immediately stops their sessions, pairing codes, app tokens, and live
     SSE streams. Unsent (`draft` and `unresolved`) annotations and user-scoped SSE events are
     visible only to their author, and editing or deleting another user's draft returns `403`.
-    Members cannot call owner-only administration routes (`403`), and the last active owner cannot
-    be disabled or demoted (`409`). (`tests/multiuser.test.ts`)
+    Members cannot call owner-only administration routes (`403`). This includes direct changes to
+    agent definitions and memory (ADR 0042). A member may choose a model for an idle conversation.
+    The last active owner cannot be disabled or demoted (`409`). (`tests/multiuser.test.ts`)
 12. **One morning brief per vault date** (LAYOUT §18). Only an owner enables or starts it.
     The date is claimed before dispatch, catch-up stays within the same local date, and the
     private conversation never adds to unread or Needs you. (`tests/morning-brief.test.ts`,
@@ -67,3 +68,174 @@ Rules that JSON Schema cannot express. Each has a number; the tests that enforce
 16. **Morning-brief live steps are private** (ADR 0039). Only owners receive a brief
     step or its clear through the event stream or see it in an agent's or conversation's
     status. (`tests/server.test.ts`)
+17. **A direct capture is one actor's checked write to one page** (ADR 0042). A fresh
+    preview identifies a valid writable location and its revision or expected absence.
+    Revalidate the exact operation, target and revision on commit. Reject an invalid
+    item before any write. A deliberate id can produce at most one change even after
+    interruption, lost delivery, later edits or retry. A guarded inverse checks actor,
+    original operation and resulting version. Record the staging identity before writing
+    content. Publish only the verified bytes and never clean up a substituted file.
+    No capture request goes to an agent. (`tests/rooms-capture.test.ts`)
+18. **A question is answered against its original identity** (ADR 0042). Only the
+    current message and exact choice can be dispatched. Match the recorded outcome
+    before confirming a lost response. Waiting in T3 is separate. Evidence and file
+    comparisons require current access, an exact source and a verified revision.
+    Never attribute a later edit solely to a successful reply. For ordinary messages
+    with a retry key, the same actor and request share a pending or recorded send.
+    Reusing a key with a new destination or changed request is a conflict. An ordinary
+    message receipt cannot confirm an answer. (`tests/server.test.ts`)
+19. **A task deletion applies to the reviewed bytes** (ADR 0042). A Rooms deletion
+    includes every reviewed file's revision. A stale revision, unreadable file or
+    incomplete preview can never give consent to delete different nested content.
+    Confirm only items the server applied. A conflict in one file does not undo
+    another file's confirmed work. Recheck versions before a guarded inverse.
+20. **Partial task lists never stand for the whole vault** (ADR 0045). If the
+    eligible file count exceeds the scan limit, the list and Rooms Home report
+    the same `task_file_limit`. Home omits the overdue badge. The list's `total`
+    counts open tasks in the scanned files, before the independent row limit.
+    Search, filters and selection describe only returned rows, including when
+    none were found. (`tests/tasks.test.ts`, `tests/rooms-tasks.test.ts`,
+    `tests/rooms-search.test.ts`, `scripts/rooms-scale-check.mjs`)
+21. **A Space can point to a line only in the cited version** (ADR 0046).
+    A line number and the full lowercase SHA-256 must be supplied together.
+    A valid pointer highlights the matching block only after the ordinary page
+    load verifies the revision. A changed version opens without that highlight.
+    A missing or malformed pointer preserves ordinary page navigation.
+    Neither a pointer nor a click sends a message or grants the app access to
+    file contents. (`tests/space-location.test.ts`, `scripts/rooms-location-check.mjs`)
+22. **Spaces and ordinary dashboards are disjoint** (ADR 0047).
+    Each `space_apps` entry is an existing member of `apps` whose parsed
+    manifest declares a Space. Only a readable agent can supply a Space
+    shortcut. An unassigned Space cannot reappear as a regular dashboard.
+    Counts omit hidden folders, hidden entry points and unavailable owners.
+    (`tests/rooms-spaces.test.ts`, `scripts/rooms-spaces-check.mjs`)
+23. **An unchecked box retains its own state** (ADR 0048). When the nearest
+    enclosing Org task heading is closed, expose its exact keyword as
+    `closed_heading` on the box. Plain subheadings preserve that context.
+    A nearer open task resets it. Stop at the subtree boundary, including
+    inside quoted content. Never apply it to headings or infer it from
+    Markdown text. Preserve counts, identity, dates and action semantics.
+    (`tests/checkbox-context.test.ts`, `scripts/rooms-checkbox-context-check.mjs`)
+24. **A dashboard refresh cannot bury unread notes** (ADR 0049). Filter
+    hidden paths and the viewer’s seen hashes before taking the 30 most
+    recent files and the 30 most recent notes independently. Order by
+    update time descending, then path ascending for ties. Neither looking
+    at Home nor switching lists marks anything as seen. Keep the original
+    Home response when Rooms is off.
+    (`tests/rooms-recent.test.ts`, `scripts/rooms-recent-check.mjs`)
+25. **A stale action cannot migrate to a namesake** (ADR 0050). Read each
+    task and its source hash from the same bytes. Modern Rooms actions carry
+    the corresponding page versions and require the reviewed line and title.
+    Unversioned clients may follow an unambiguous move only if the title is
+    unique across both open and closed items. Never redirect a closed item.
+    A retry must respect duplicate titles and changes of kind or context.
+    Checked deletion previews accept rendered titles only for the matching
+    revision. Use the physical star count for an Org subtree at every depth.
+    Use the same file-wide Org keywords for reading, capturing and updating
+    tasks. A declared workflow replaces the defaults. Refuse an unavailable
+    state before writing and skip ineligible rows in a mixed selection.
+    A completion must use the current keyword’s own sequence. Refuse
+    ambiguous or missing completion states. A live refresh cannot transfer
+    a selection or an open detail to a replacement task. Unknown outcomes
+    need a new review before another action. A delete uses the same parsed
+    block boundaries for preview and write, keeps a containing quote and
+    file-wide workflow declarations intact, and never splits a literal
+    block at an example heading. Resolve dates and repeaters across all
+    planning rows belonging to that heading, including after drawers.
+    (`tests/task-revisions.test.ts`, `tests/org-keywords.test.ts`,
+    `scripts/rooms-task-outcomes-check.mjs`)
+26. **The agenda uses the open list and both planning fields** (ADR 0051).
+    Home and Tasks use the same bounded set of open tasks. Count an open
+    item once per date and once per range, even when it has two dates.
+    Earlier schedules and overdue deadlines have separate review lists.
+    A prior date cannot displace this week's entries. Respect the vault
+    calendar, agent scope, coverage warnings and the checks in #25.
+    (`tests/agenda.test.ts`, `scripts/rooms-agenda-check.mjs`)
+27. **Home pins belong to the signed-in reader** (ADR 0052). Recheck the
+    device after reading the body. Return up to eight eligible paths for
+    that reader alone, newest pin first. Repeat requests are idempotent.
+    Check visibility at read time and follow explicit moves. Pinning never
+    opens a file or app, marks it seen, writes vault files or starts work.
+    (`tests/home-pins.test.ts`, `scripts/rooms-pins-check.mjs`)
+28. **A dashboard task link navigates to an exact open task** (ADR 0053).
+    Require the active app frame, visible open task, path, line and hash.
+    A moved, closed, changed or missing item cannot target a namesake.
+    Disabled clients retain the source link. Never post a mutation, start a
+    conversation or return data to the frame. (`scripts/rooms-board-check.mjs`)
+29. **Card source revisions supersede timestamps only on an exact match**
+    (ADR 0053). Check each allowed note against its own declared SHA-256.
+    A mismatched, invalid or unverifiable declaration requires review.
+    Respect missing and forbidden sources. Keep legacy card behavior and
+    refresh the cached report on a source or access change.
+    (`tests/space-revisions.test.ts`)
+30. **Schedule and deadline edits are independent** (ADR 0054). Accept
+    one or both fields on an exact open Org heading at a reviewed source
+    version. Reject unknown fields. Omission preserves a stamp. Only
+    an explicit null removes it. Preserve unrelated stamps, content,
+    drawer placement and file endings. Reject stale, invalid, ambiguous
+    or unsupported edits as a whole. Undo checks the resulting version.
+    (`tests/task-dates.test.ts`, `scripts/rooms-dates-check.mjs`)
+31. **Model choices keep their order and scope in a tab.** For one reader,
+    vault and agent, a delayed save must never copy a previous choice into
+    the shared default after a later opt-in. The default must be the
+    selected, accepted choice. A failed selection cannot set it. Keep
+    other agents independent and preserve the owner and working-turn rules.
+    (`tests/rooms-team.test.ts`, `scripts/rooms-chat-journeys.mjs`)
+32. **An older chat refresh cannot remove a reply.** For the active
+    conversation, once a later read has been applied, ignore earlier
+    results, including their read receipts and polling. Ignore a result
+    for another reader, role, vault, agent or conversation. A newer failed
+    request does not block a still useful response. Keep one polling timer.
+    On either Home screen, an answer refreshes the questions from a read
+    started after the response. Older reads cannot revive an answered row.
+    (`tests/conversation-refresh.test.ts`, `scripts/rooms-chat-journeys.mjs`)
+
+33. **A share releases only the previewed text** (ADR 0057). Limit reads,
+    search, task counts, cursors and proposals to the currently authorized
+    documents or single sections. Number only released lines. Hide the time
+    zone unless the owner allows task changes. Remove links, private metadata and executable
+    blocks. Revalidate complete source bytes, physical identity and access on
+    every call. An edit, replacement or move requires a fresh share. Omit
+    ambiguous content. A task proposal uses only an exact reviewed open
+    row. A scheduled change preserves its deadline. A capture changes only
+    the selected section. (`tests/assistant-content.test.ts`,
+    `tests/assistant-access.test.ts`)
+34. **The external endpoint is separate from Peers sessions** (ADR 0057).
+    The device API never accepts connector envelopes. Its HTTP listener
+    returns 404 for MCP and OAuth routes without loading the app or setting
+    a session. Keep those routes out of the offline shell. Use a separate Unix
+    socket with a single operation. The relay accepts no network destination.
+    The normal app ignores relay configuration. Only an explicit exchange
+    with separate state and a new empty vault may accept it. Never use a real
+    agent engine in that instance. Removing the key, changing the origin or
+    replacing the key revokes grants. Reject unsigned, expired, altered and
+    repeated messages. Disable public registration. Bind a confidential
+    OAuth client to one owner-created connection and an exact callback.
+    Require the matching one-time code, private client credential, PKCE S256,
+    issuer, client, provider network, expiry and resource checks. Rotate refresh tokens. Reuse invalidates the connection.
+    Never return credentials or private pages in errors. An external token
+    can discover and use only the allowed tools, never owner operations.
+    (`tests/assistant-rpc.test.ts`, `tests/assistant-bridge.test.ts`,
+    `scripts/assistant-edge-check.mjs`)
+35. **Only the paired owner can release content or authorize a write**
+    (ADR 0057). A local inspection creates no grant, token, preview proof or
+    download. With no bridge configured, the server refuses link creation.
+    Linking starts with no shared files. Separate consent for each
+    account, document, version, action and expiry. Keep drafts outside notes
+    and prompts. No reads, proposals or reviews mark notes seen, execute apps
+    or start agents. Recheck ownership, grants, unattended triggers and the
+    reviewed bytes at publication. Replays never publish twice. Pause,
+    revocation, expiry and loss of ownership invalidate access immediately.
+    One edit invalidates all other shares and proposals on that file.
+    Replaying the same approval returns its receipt. A different approval
+    cannot claim that success. Never turn a known pre-write refusal into
+    an uncertain write. A missing journal after interruption stays uncertain.
+    Preserve later edits during recovery and Undo. (`tests/assistant-access.test.ts`,
+    `tests/connections-ui.test.ts`, `scripts/rooms-connections-check.mjs`)
+36. **A restart does not grant access to a paired vault** (ADR 0058).
+    An ordinary vault with no devices prints one bootstrap link. Once any
+    device has paired, even if later revoked, restarting prints the local
+    address without issuing a new owner code. The exchange never issues a
+    startup link. The launcher accepts either form and only repeats the
+    expected loopback address. (`tests/box.test.ts`, `scripts/package-smoke.mjs`,
+    `scripts/assistant-isolation-check.mjs`)

@@ -44,7 +44,7 @@ export type BriefArgs = {
   conversationsDir?: string;
   /** Where app servers' output is logged (ADR 0007). */
   appLogsDir?: string;
-  /** The agent's space (SPACES.md P8): its entry page and the space kit guide path. */
+  /** The agent's space (ADR 0011): its entry page and the space kit guide path. */
   space?: { entry: string; guide: string };
   /** People who share this vault, when more than one active user exists (ADR 0014). */
   users?: { name: string; role: string }[];
@@ -137,6 +137,10 @@ export function brief(a: BriefArgs): string {
     "  - <an answer, at most 40 characters>",
     "  - <another answer>",
     "  ```",
+    "  Optionally put a single context: JSON line immediately after question: to explain the choice.",
+    '  Example: context: {"why":"More time to check","caution":"Date unconfirmed","sources":[{"path":"Plan.md","quote":"Final review"}],"watch":"Schedule.org"}',
+    "  Use only real vault paths and short, verbatim single-line quotations. Omit any field you cannot verify.",
+    "  The optional watch path lets the reader compare a later edit. It gives no authority to make one.",
     "  Peers shows the answers as buttons, and the owner's pick comes back as their next",
     "  message. Ask this way only when a choice is needed, at most once per reply, and never",
     "  put @ in an answer.",
@@ -347,7 +351,33 @@ export function mentions(text: string, botNames: string[]): string[] {
   return found;
 }
 
-export type Ask = { question: string; answers: string[] };
+export type QuestionSource = { path: string; quote: string; line?: number };
+export type QuestionContext = { why?: string; caution?: string; sources?: QuestionSource[]; watch?: string };
+export type Ask = { question: string; answers: string[]; context?: QuestionContext };
+
+/** Optional metadata is untrusted. Never treat a file named here as an instruction to modify it. */
+function questionContext(raw: string): QuestionContext | undefined {
+  if (raw.length > 8192) return;
+  let data: unknown;
+  try { data = JSON.parse(raw); } catch { return; }
+  const shape = (obj: unknown, keys: string[]): obj is Record<string, unknown> => !!obj &&
+    typeof obj === "object" && !Array.isArray(obj) && Object.keys(obj).length > 0 &&
+    Object.keys(obj).every((key) => keys.includes(key));
+  const word = (s: unknown, max: number): s is string =>
+    typeof s === "string" && !!s.trim() && s.length <= max && !/[\x00-\x1f\x7f]/.test(s);
+  if (!shape(data, ["why", "caution", "sources", "watch"])) return;
+  if ("why" in data && !word(data.why, 240)) return;
+  if ("caution" in data && !word(data.caution, 200)) return;
+  if ("watch" in data && !word(data.watch, 512)) return;
+  if ("sources" in data) {
+    if (!Array.isArray(data.sources) || !data.sources.length || data.sources.length > 4) return;
+    for (const ref of data.sources) {
+      if (!shape(ref, ["path", "quote", "line"]) || !word(ref.path, 512) || !word(ref.quote, 400)) return;
+      if ("line" in ref && (typeof ref.line !== "number" || !Number.isInteger(ref.line) || ref.line < 1 || ref.line > 1_000_000)) return;
+    }
+  }
+  return data as QuestionContext;
+}
 
 /** A4: split a trailing peers-ask block off an agent's reply. A malformed block is left in the text. */
 export function parseAsk(text: string): { text: string; ask?: Ask } {
@@ -383,13 +413,19 @@ export function parseAsk(text: string): { text: string; ask?: Ask } {
     if (line.trim() === "") continue;
     body.push(line);
   }
-  if (body.length < 3 || body.length > 4) return { text };
+  if (body.length < 3 || body.length > 5) return { text };
 
   const qLine = body[0]!;
   if (!qLine.startsWith("question:")) return { text };
   const question = qLine.slice("question:".length).trim();
   if (question.length < 1 || question.length > 120 || question.includes("[[")) return { text };
 
+  let context: QuestionContext | undefined;
+  if (body[1]?.startsWith("context:")) {
+    context = questionContext(body[1].slice("context:".length));
+    if (!context) return { text };
+    body.splice(1, 1);
+  }
   const answers: string[] = [];
   const seen = new Set<string>();
   for (let i = 1; i < body.length; i++) {
@@ -405,7 +441,7 @@ export function parseAsk(text: string): { text: string; ask?: Ask } {
   if (answers.length < 2 || answers.length > 3) return { text };
 
   const before = rawLines.slice(0, openIdx).join("\n").trimEnd();
-  return { text: before || question, ask: { question, answers } };
+  return { text: before || question, ask: { question, answers, ...(context ? { context } : {}) } };
 }
 
 export type Handoff = { to: string; message: string };

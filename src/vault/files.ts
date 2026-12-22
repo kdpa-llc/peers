@@ -698,7 +698,7 @@ export class FileTracker {
   }
 
   /** The user has looked at this file as it is now (or as `data`). */
-  markSeen(rel: string, data?: Buffer, userId = this.defaultUserId()): string | null {
+  markSeen(rel: string, data?: Buffer, userId = this.defaultUserId(), expected?: string): string | null {
     let buf = data;
     if (!buf) {
       try {
@@ -710,6 +710,8 @@ export class FileTracker {
       }
     }
     const hash = sha256(buf);
+    // Compare and record the very same bytes, even if a watcher has not fired.
+    if (expected !== undefined && expected !== hash) return null;
     const old = this.db.prepare("SELECT hash FROM vault_user_seen WHERE user_id = ? AND path = ?").get(userId, rel) as { hash?: string } | undefined;
     if (old?.hash === hash) return hash;
     const k = kindOf(rel);
@@ -796,6 +798,47 @@ export class FileTracker {
       `SELECT f.* FROM vault_files f LEFT JOIN vault_user_seen s ON s.path = f.path AND s.user_id = ?
        WHERE s.hash IS NULL OR s.hash != f.hash ORDER BY f.updated_at DESC LIMIT ?`,
     ).all(userId, limit) as FileRow[];
+  }
+
+  /** #24. Take both lists from the same viewer-scoped stream. A burst of
+   * non-page changes must not exhaust the note budget. Never load file bodies. */
+  recentForHome(userId: string, hidden: (path: string) => boolean) {
+    const limit = 30;
+    const files: FileRow[] = [], notes: FileRow[] = [];
+    const rows = this.db.prepare(
+      `SELECT f.* FROM vault_files f LEFT JOIN vault_user_seen s ON s.path = f.path AND s.user_id = ?
+       WHERE s.hash IS NULL OR s.hash != f.hash
+       ORDER BY f.updated_at DESC, f.path`,
+    ).iterate(userId) as Iterable<FileRow>;
+    for (const row of rows) {
+      const note = kindOf(row.path) === "page";
+      if ((!note && files.length === limit) || hidden(row.path)) continue;
+      if (files.length < limit) files.push(row);
+      if (note) notes.push(row);
+      if (notes.length === limit) break;
+    }
+    const mixed = notes.length && files.some(f => kindOf(f.path) !== "page");
+    return { files, notes: mixed ? notes : undefined };
+  }
+
+  /** Count every visible out-of-scope revision, retaining only enough rows
+   * for Home. Ordinary unseen files never enter the review result set. */
+  outsideReview(userId: string, hidden: (path: string) => boolean, source: (path: string) => boolean, limit = 60) {
+    const priority: FileRow[] = [], other: FileRow[] = [];
+    const rows = this.db.prepare(
+      `SELECT f.* FROM vault_files f LEFT JOIN vault_user_seen s ON s.path = f.path AND s.user_id = ?
+       WHERE f.outside_scope = 1 AND (s.hash IS NULL OR s.hash != f.hash)
+       ORDER BY f.updated_at DESC, f.path`,
+    ).iterate(userId) as Iterable<FileRow>;
+    let total = 0;
+    for (const row of rows) {
+      if (hidden(row.path)) continue;
+      total++;
+      const target = source(row.path) ? priority : other;
+      if (target.length < limit) target.push(row);
+    }
+    const items = priority.concat(other).slice(0, limit);
+    return { items, remaining: total - items.length };
   }
 
   /** Mark everything as seen ("Mark all as seen" on Today). */

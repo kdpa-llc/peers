@@ -396,13 +396,13 @@ h2.sec .btn { margin-left: auto; }
 .menu button.danger { color: var(--danger); }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: var(--sp-1) 0; }
 
-/* Level switch and Sources view (SPACES.md P2, P3, T7.9) */
+/* Level switch and Sources view (ADR 0011) */
 .level-seg { display: flex; }
 .level-seg button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2); }
 .level-seg .count { background: var(--surface); color: var(--text-2); }
 .level-seg button[aria-selected="true"] .count { background: var(--surface-2); color: var(--text); }
 
-/* Space check and versions header line (SPACES.md P9, P10, T7.13) */
+/* Space check and versions header line (ADR 0011) */
 .page-head .app-head { flex-wrap: wrap; row-gap: var(--sp-1); }
 .space-ver-btn { margin-left: auto; color: var(--text-2); }
 .space-ver-btn:hover { color: var(--text); }

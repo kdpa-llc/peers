@@ -1,10 +1,18 @@
 /** Pairing screen: a device without a session types a one-time code (TECHNICAL.md §13). */
 import { h } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
+import { roomsRequested } from "../lib/rooms.ts";
 import { withButtonLoading } from "./common.ts";
+import { showRoomsPairing } from "./rooms-account.ts";
 
 export function showPairing(onPaired: () => void): void {
   if (document.querySelector(".pair-screen")) return;
+  // Before pairing the server's capabilities are unknown, so the trial follows the request alone
+  // and styles only its own element.
+  if (roomsRequested("account")) {
+    showRoomsPairing(onPaired);
+    return;
+  }
   const input = h("input", {
     class: "field code", maxlength: 6, autocomplete: "one-time-code", autocapitalize: "characters", spellcheck: "false",
     inputmode: "text", "aria-label": "Pairing code", "aria-describedby": "pair-error", placeholder: "······",

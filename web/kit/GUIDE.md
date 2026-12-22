@@ -14,7 +14,7 @@ Peers checks your entry page as text before trusting it. Include all three:
    <script src="_peers/peers.js"></script>
    <script src="_peers/kit.js"></script>
    ```
-   The kit automatically follows Peers' day and night theme on `<html data-theme>`.
+   The kit follows Peers' theme on `<html data-theme>` and its design's colours. Your own tokens win.
 
 2. **One status sentence in `<head>`:**
    ```html
@@ -74,8 +74,7 @@ is sent, Peers looks for its card and quoted words in that file.
 
 ## Answering buttons with `data-ask`
 
-Buttons on a space never edit vault files themselves. Instead, give any answer button a
-`data-ask` attribute with the exact message to send back to you:
+Use `data-ask` for a proposed message. The button itself cannot edit a file.
 
 ```html
 <div class="pk-btns">
@@ -86,11 +85,16 @@ Buttons on a space never edit vault files themselves. Instead, give any answer b
 </div>
 ```
 
-When the owner clicks a `data-ask` button, `_peers/kit.js` calls `peers.ask(text)`. Peers shows
-the text to the owner to confirm before sending it to you. Use at most one `pk-primary` button
-per card, and write button labels starting with a verb.
+Space Kit calls `peers.ask(text)`. The owner confirms the message before sending.
+Start labels with a verb. Use at most one `pk-primary` button per card.
 
 ## Optional live data
+
+A button with `data-open-page="Notes/Plan.org"` opens a vault page. For a rendered passage, add
+`data-open-line` (one-based) and `data-open-hash` (lowercase SHA-256 of the original file bytes),
+or call `peers.open(path, { line, hash })`. Changed notes open without a jump. Keep the `pk-from` trail.
+For the exact open task at that line, add `data-open-task` or call `peers.openTask(path, { line, hash })`.
+A card’s optional `data-source-hashes` lists one such hash per `data-from` entry in order, separated by semicolons.
 
 You can enrich static cards on load using `window.peers` from `_peers/peers.js`
 (`peers.tasks(folder)`, `peers.page(path)`, `peers.text(path)`, `peers.list(folder)`). Always
@@ -218,20 +222,17 @@ root = Space({
   sources: ["Launch plan", "Decisions"],
   children: [metrics, Grid([tasks, timeline], 2), actions]
 })
-
 metrics = Stats([
   Stat("Days to launch", "14", "Mar 15"),
   Stat("Open tasks", "3", "1 blocker", "warn"),
   Stat("Done this week", "7", "+4", "good")
 ])
-
 tasks = Card("Next up", [
   List([
     ListItem("Finish mobile QA", "Maya", "Mar 11", false),
     ListItem("Trim contact form to 3 fields", "Maya", "Nov 23", true)
   ])
 ], { id: "next-up", from: "Projects/Launch/README.md" })
-
 timeline = Card("Milestones", [
   Timeline([
     Milestone("Design lock", "Feb 28", "Approved", "done"),
@@ -239,7 +240,6 @@ timeline = Card("Milestones", [
     Milestone("Public launch", "Mar 15", "Planned", "next")
   ])
 ], { id: "milestones", from: "Projects/Launch/README.md" })
-
 actions = Buttons([
   Button("Review blockers", @ToAssistant("Walk through the launch blockers"), "primary"),
   Button("Open launch plan", @OpenPage("Projects/Launch/README.md"))

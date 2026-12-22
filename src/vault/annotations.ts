@@ -321,7 +321,11 @@ export class Notes {
   }
 
   private save(note: StoredNote, opts?: { privateTo?: string }): Note {
-    note.updated_at = this.iso();
+    // Comment sends and Redo compare this version. A new mark in the same
+    // millisecond must never replay an earlier, unresolved send (contract #14).
+    const now = this.iso();
+    note.updated_at = note.updated_at && note.updated_at >= now
+      ? new Date(Date.parse(note.updated_at) + 1).toISOString() : now;
     this.db.prepare(
       `INSERT INTO vault_annotations (annotation_id, client_key, path, status, thread_id, user_id, doc, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -433,6 +437,7 @@ export class Notes {
       user_id: userId,
       ...(authorName ? { author_name: authorName } : {}),
       created_at: existing?.created_at ?? now,
+      updated_at: existing?.updated_at,
       ...(redo || existing?.[redoAttempt] ? { [redoAttempt]: redo?.attempt ?? existing?.[redoAttempt] } : {}),
     };
     return this.save(note, { privateTo: userId });
@@ -704,7 +709,7 @@ export class Notes {
     if (before === after) return { status: "answered", reason: null };
     if (!note.anchor?.lines) return { status: "applied", reason: null };
     const hunks = diffLines(before, after);
-    if (touches(hunks, note.anchor.lines) || (note.anchor.to?.lines && touches(hunks, note.anchor.to.lines))) {
+    if (touches(hunks, note.anchor.lines, before, after) || (note.anchor.to?.lines && touches(hunks, note.anchor.to.lines, before, after))) {
       return { status: "applied", reason: null };
     }
     return { status: "answered", reason: "the page changed, but not the marked text" };

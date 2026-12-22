@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kdpa-llc.github.io/peers/specs/tree-apps.schema.json",
+  "title": "Tree app folders",
+  "description": "App fields of GET /api/tree. space_apps is the subset of visible app folders declared as Spaces in a valid manifest. Older clients can continue using apps and fronts alone.",
+  "type": "object",
+  "required": ["apps", "fronts", "space_apps"],
+  "properties": {
+    "apps": { "$ref": "#/$defs/folders" },
+    "space_apps": { "$ref": "#/$defs/folders" },
+    "fronts": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } }
+  },
+  "$defs": {
+    "folders": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    }
+  }
+}

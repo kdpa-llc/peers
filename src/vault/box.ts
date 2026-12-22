@@ -13,6 +13,7 @@ import { spawnSync, type SpawnSyncOptions } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { disabledRooms } from "./rooms.ts";
 import { t3SameHostnameWarning, validateT3Origin } from "./state.ts";
 
 const IN_BOX = ["node", "/app/bin/peers.js"];
@@ -32,6 +33,16 @@ function which(name: string): string | undefined {
   for (const dir of (process.env.PATH ?? "").split(delimiter)) {
     const p = join(dir, name);
     try { if (statSync(p).isFile()) return p; } catch { /* next */ }
+  }
+  return undefined;
+}
+
+/** First setup prints a link. Subsequent starts only report the local address. */
+export function startupAddress(log: string, port: number): string | undefined {
+  const lines = log.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const match = /^Open:[ \t]+(http:\/\/127\.0\.0\.1:(\d+)\/(?:\?pair=[A-Z0-9]{6})?)$/.exec(lines[i]);
+    if (match?.[2] === String(port)) return match[1];
   }
   return undefined;
 }
@@ -84,6 +95,7 @@ export function runArgs(a: {
   name: string; image: string; vault: string; state: string; port: number; memory?: string; cpus?: number;
   origin?: string; t3Port?: number; t3Origin?: string; scripted?: boolean; runtime?: ContainerRuntime; platform?: string;
   hostUser?: { uid: number; gid: number } | null;
+  roomsDisable?: string; roomsDefault?: string;
 }): string[] {
   const runtime = a.runtime ?? "apple";
   const plat = a.platform ?? platform();
@@ -93,6 +105,9 @@ export function runArgs(a: {
       ? { uid: process.getuid(), gid: process.getgid() }
       : null;
   const args = ["run", "--detach", "--name", a.name];
+  const disabled = [...disabledRooms(a.roomsDisable)];
+  if (disabled.length) args.push("--env", "PEERS_ROOMS_DISABLE=" + disabled.join(","));
+  if (a.roomsDefault === "1" || a.roomsDefault === "0") args.push("--env", "PEERS_ROOMS_DEFAULT=" + a.roomsDefault);
   if (runtime === "podman" || runtime === "docker") {
     args.push("--security-opt", "no-new-privileges:true");
     if (plat === "linux" && hostUser && hostUser.uid > 0) {
@@ -236,6 +251,8 @@ export class Box {
     }
     const r = this.run(runArgs({
       name: this.name, image: this.image, vault: a.vault, state: this.stateDir, port: a.port, runtime: this.runtime,
+      ...(process.env.PEERS_ROOMS_DISABLE ? { roomsDisable: process.env.PEERS_ROOMS_DISABLE } : {}),
+      ...(process.env.PEERS_ROOMS_DEFAULT ? { roomsDefault: process.env.PEERS_ROOMS_DEFAULT } : {}),
       ...(a.memory ? { memory: a.memory } : {}), ...(a.cpus ? { cpus: a.cpus } : {}),
       ...(a.origin ? { origin: a.origin } : {}),
       ...(a.t3Port !== undefined ? { t3Port: a.t3Port } : {}),
@@ -250,11 +267,12 @@ export class Box {
     const deadline = Date.now() + 180_000;
     while (Date.now() < deadline) {
       const log = this.logs();
-      const link = /Open:\s+(http:\/\/127\.0\.0\.1:\d+\/\?pair=\S+)/.exec(log);
+      const link = startupAddress(log, a.port);
       if (link) {
         console.log(log.split("\n").filter((l) => /^(Agents:|\s{8}[a-z])/.test(l)).join("\n"));
-        console.log(`\nOpen:   ${link[1]}`);
-        console.log("        (one-time link, valid 10 minutes; `peers pair` for a new code)");
+        console.log(`\nOpen:   ${link}`);
+        if (link.includes("?pair=")) console.log("        (one-time link, valid 10 minutes)");
+        console.log("        Use `peers pair` for a new device.");
         return 0;
       }
       if (this.containerStatus() !== "running") {

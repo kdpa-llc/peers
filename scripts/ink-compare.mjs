@@ -1,4 +1,4 @@
-// Compare D1 screenshots and positions against a checkout of 02dea30.
+// Compare drawing screenshots and positions against another checkout.
 // PEERS_PLAYWRIGHT=/path node scripts/ink-compare.mjs <baseline checkout> <output directory> [port]
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";

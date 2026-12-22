@@ -33,7 +33,7 @@ mechanism: one-shot css animation (.enter on the first child of the page scrolle
 elements:
   content: {from: {alpha: 0, y: 4px}, to: {alpha: 1, y: 0}, ms: 180, ease: --ease}
 ready: the page's data has arrived; before that a placeholder the size of a page shows, never the previous page
-interrupt: a new route replaces the content; the next one fades on its own
+interrupt: scrolling into a note ends its entrance immediately to keep the reading position stable. A new route replaces the content and fades on its own.
 never:
   - fades again on a live update of the same route
   - a cross-fade of two pages (only the new one fades in, over the plain background)
@@ -205,6 +205,28 @@ trigger: clicking a card's "from ..." label to open "Where this comes from" in t
 mechanism: none
 choreography: the right pane swaps immediately to the temporary trail view while keeping the Chat tab selected, as tab switches do
 reduced_motion: none
+```
+
+```yaml
+id: rooms.sheets
+trigger: opening New or narrow task details in the opt-in design
+mechanism: css-transition with @starting-style, completed by finishAfterSheetExit
+elements:
+  new_phone: {from: {y: 100%}, to: {y: 0}, enter_ms: 500, exit_ms: 350, ease: --ease-sheet}
+  new_dialog: {from: {y: 8px, alpha: 0}, to: {y: 0, alpha: 1}, enter_ms: 160, exit_ms: 150, ease: --ease}
+  task_details: {from: {y: 100%}, to: {y: 0}, enter_ms: 200, exit_ms: 200, ease: --ease-sheet}
+  scrim: fade with New or over 180 ms for task details
+interrupt: >
+  Disable the sheet and blur its controls when dismissal begins. Keep the app inert
+  through the exit. Reopening New cancels the pending removal. A confirmed action
+  can replace the sheet immediately without touching the next overlay.
+removed: >
+  After the actual exit transitions settle, with the shared fallback for a lost event.
+  Return focus to the opener or its replacement after the task list redraws.
+reduced_motion: opacity only, 150 ms on --ease for both the sheet and scrim
+never:
+  - saving a note or completing a task with a second key during dismissal
+  - leaving the underlying rail or task shortcuts active while a sheet is open
 ```
 
 ```yaml

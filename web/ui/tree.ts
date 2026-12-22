@@ -5,15 +5,19 @@
  */
 import { h, replace } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
-import { COMPACT_TREE_COLLAPSED_KEY, needsCount, sidebarScrollEventTop, stripPageExt } from "../lib/agents.ts";
+import { COMPACT_TREE_COLLAPSED_KEY, findTreeNode, needsCount, sidebarScrollEventTop, stripPageExt } from "../lib/agents.ts";
 import {
-  botById, canDuoInlineTree, go, isDuoOpenRail, isMobile, isOrdinaryMode, isPanelPinnedNow, isPhoneTabMode, isTreeFloating, persist, selectBot, showTab, sidebarForm, store, toggleFolder, toggleTreePin,
+  botById, browseFolder, canDuoInlineTree, go, isDuoOpenRail, isMobile, isOrdinaryMode, isPanelPinnedNow, isPhoneTabMode, isTreeFloating, persist, selectBot, showTab, sidebarForm, store, toast, toggleFolder, toggleTreePin,
 } from "../state.ts";
 import type { TreeNode } from "../types.ts";
 import { agentStateMark } from "./common.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
+import { currentSpacesInventory, openRoomsSpaces } from "./rooms-spaces.ts";
+import { fileIcon, folderIcon } from "./rooms-file-icon.ts";
+import { roomTools } from "./rooms-tools.ts";
 import { renderAgents } from "./agents.ts";
 import { crew } from "./crew.ts";
-import { renderRecentlyDeletedRow } from "./deleted.ts";
+import { openRecentlyDeleted, renderRecentlyDeletedRow } from "./deleted.ts";
 import { attachFolderDrop, newFolder, openFileMenu, openFolderMenu, openVaultMenu } from "./menus.ts";
 import { openPalette } from "./palette.ts";
 import type { RailSlots } from "./rail.ts";
@@ -87,6 +91,25 @@ export function mountTree(pane: HTMLElement, rail: RailSlots): void {
   let mountedInRail: boolean | undefined;
   let renderedView = store.get().sideView;
   const scrollPositions = { agents: 0, files: 0 };
+  const folderPositions = new Map<string, number>();
+  let lastFolder = "";
+  let filesVisible = false;
+  const fileOpeners = new Map<string, string>();
+  let teamVisible = false;
+  let teamOpener: { key: string; top: number } | undefined;
+  scroll.addEventListener("click", (event) => {
+    if (!(event.target instanceof Element)) return;
+    if (teamVisible) {
+      const key = event.target.closest<HTMLElement>("[data-team-target]")?.dataset.teamTarget;
+      if (key) teamOpener = { key, top: scroll.scrollTop };
+    }
+    if (!filesVisible) return;
+    const path = event.target.closest<HTMLElement>(".room-file-item .tree-row")?.dataset.path;
+    if (path) {
+      fileOpeners.set(lastFolder, path);
+      folderPositions.set(lastFolder, scroll.scrollTop);
+    }
+  }, true);
   let pendingScroll: { view: typeof renderedView; top: number } | undefined;
   const saveScroll = (): void => {
     const top = sidebarScrollEventTop(scroll, Boolean(pendingScroll));
@@ -154,20 +177,81 @@ export function mountTree(pane: HTMLElement, rail: RailSlots): void {
     }
     const agentsOn = s.sideView === "agents";
     (inRail ? rail.rail : pane).dataset.sideView = s.sideView;
+    agentsTab.textContent = roomsEnabled("shell") ? "Team" : "Agents";
     agentsTab.setAttribute("aria-selected", agentsOn ? "true" : "false");
     agentsTab.classList.toggle("on", agentsOn);
     filesTab.setAttribute("aria-selected", agentsOn ? "false" : "true");
     filesTab.classList.toggle("on", !agentsOn);
-    if (!inRail) {
+    const roomsPhone = roomsEnabled("shell") && isPhoneTabMode(s);
+    const priorFocus = document.activeElement instanceof HTMLElement && scroll.contains(document.activeElement)
+      ? document.activeElement.dataset.path : undefined;
+    const wasTeam = teamVisible;
+    teamVisible = roomsPhone && agentsOn && s.route.view === "today" && s.screen === "root" && s.tab === "agents";
+    const returning = teamVisible && !wasTeam ? teamOpener : undefined;
+    // A status update redraws the list too. Follow the actual control by id
+    // rather than its previous index, including when a thread changes order.
+    const teamFocus = returning?.key ?? (teamVisible && document.activeElement instanceof HTMLElement
+      && scroll.contains(document.activeElement) ? document.activeElement.dataset.teamTarget : undefined);
+    if (returning) {
+      teamOpener = undefined;
+      pendingScroll = { view: "agents", top: returning.top };
+    } else if (teamVisible && wasTeam && !pendingScroll && scroll.scrollTop > 0) {
+      // Replacing an expanded filter briefly removes its height. Chromium
+      // anchors the list against that intermediate layout unless we restore it.
+      pendingScroll = { view: "agents", top: scroll.scrollTop };
+    }
+    const wasVisible = filesVisible;
+    filesVisible = roomsPhone && !agentsOn && s.route.view === "today" && s.screen === "root" && s.tab === "files";
+    const folder = roomsPhone && s.filesFolder ? findTreeNode(s.tree, s.filesFolder) : undefined;
+    const directory = folder?.type === "dir" ? folder : undefined;
+    const nextFolder = directory?.path ?? "";
+    const enteringFiles = filesVisible && (!wasVisible || lastFolder !== nextFolder);
+    const focusPath = enteringFiles ? fileOpeners.get(nextFolder) : priorFocus;
+    if (roomsPhone && !agentsOn && lastFolder !== nextFolder) {
+      folderPositions.set(lastFolder, scrollPositions.files);
+      lastFolder = nextFolder;
+      pendingScroll = { view: "files", top: folderPositions.get(lastFolder) ?? 0 };
+    } else if (enteringFiles && focusPath) {
+      pendingScroll = { view: "files", top: folderPositions.get(nextFolder) ?? 0 };
+    }
+    if (!inRail && roomsPhone) {
+      const n = s.bots.filter((b) => !b.archived).length;
+      const parent = directory?.path.split("/").slice(0, -1).join("/") ?? "";
+      const parentName = parent.split("/").pop() || "Files";
+      const title = agentsOn ? "Team" : directory?.name ?? "Files";
       replace(bigTitle,
-        h("h1", null, agentsOn ? "Your team" : "Files"),
+        h("div", { class: "room-directory-top" },
+          agentsOn ? h("span", { class: "room-place" }, icon("roomsTeam", 20), n === 1 ? "1 agent" : n + " agents")
+            : directory
+              ? h("button", {
+                  class: "room-parent", type: "button", title: parent || "Files",
+                  "aria-label": "Back to " + parentName,
+                  onclick: () => browseFolder(parent, "up"),
+                }, icon("chevronLeft", 18), h("span", null, parentName))
+              : h("span", { class: "room-place" }, icon("layers", 20), h("span", null, s.vault?.name || "Vault")),
+          roomTools(agentsOn ? "team" : "files")),
+        h("div", { class: "room-directory-heading" },
+          h("h1", { tabindex: "-1", title: directory?.path ?? title }, title),
+          !agentsOn && !isReadonly(directory?.path ?? "") && !isSource(directory?.path ?? "")
+            ? h("button", {
+                class: "room-add-folder", type: "button",
+                onclick: () => void newFolder(directory?.path ?? ""),
+              }, icon("plus", 16), "New folder")
+            : null));
+      replace(nav);
+    } else if (!inRail) {
+      replace(bigTitle,
+        h("h1", null, agentsOn ? roomsEnabled("shell") ? "Team" : "Your team" : "Files"),
         !agentsOn
           ? h("button", { class: "icon-btn", "aria-label": "New folder", title: "New folder", onclick: () => void newFolder("") }, icon("plus", 18))
           : null);
       replace(nav, renderNav(scroll));
     }
-    if (agentsOn) renderAgents(scroll, { phoneTab: isPhoneTabMode(s) });
-    else replace(scroll, renderTree());
+    if (agentsOn) renderAgents(scroll, {
+      phoneTab: isPhoneTabMode(s),
+      ...(roomsPhone && !inRail ? { filterHost: bigTitle.querySelector<HTMLElement>(".room-directory-heading")! } : {}),
+    });
+    else replace(scroll, roomsPhone ? renderPhoneFiles(directory) : renderTree());
     // A redraw can shorten the shown list all the way to no scroll range.
     if (!pendingScroll && scrollPositions[renderedView] > 0 && scroll.clientHeight) {
       scrollPositions[renderedView] = Math.min(scrollPositions[renderedView], scroll.scrollHeight - scroll.clientHeight);
@@ -175,12 +259,28 @@ export function mountTree(pane: HTMLElement, rail: RailSlots): void {
     foot.classList.add("hidden");
     replace(foot);
     restoreScroll();
+    if (teamFocus) queueMicrotask(() => {
+      if (!teamVisible || !scroll.clientHeight || scroll.closest("[inert]")) return;
+      const target = scroll.querySelector<HTMLElement>(`[data-team-target="${CSS.escape(teamFocus)}"]`);
+      if (target) target.focus({ preventScroll: true });
+      else if (returning) bigTitle.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
+    });
+    if (filesVisible && focusPath) queueMicrotask(() => {
+      if (!filesVisible || lastFolder !== nextFolder || !scroll.clientHeight) return;
+      const target = scroll.querySelector<HTMLElement>(`.tree-row[data-path="${CSS.escape(focusPath)}"]`);
+      if (target) target.focus({ preventScroll: true });
+      else if (enteringFiles) bigTitle.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
+    });
   };
-  store.on(["vault", "tree", "bots", "expanded", "agentExpanded", "route", "changed", "deletedCount", "theme", "today", "tasks", "owners", "fronts", "apps", "demo", "demoHidden", "sideView", "page", "botId", "layoutTick", "agentFilter", "layout", "treeMode", "botCollapsed", "homeChat", "duo"], render);
+  store.on(["vault", "tree", "bots", "filesFolder", "expanded", "agentExpanded", "route", "changed", "deletedCount", "theme", "today", "tasks", "owners", "fronts", "apps", "demo", "demoHidden", "sideView", "page", "botId", "layoutTick", "agentFilter", "layout", "treeMode", "botCollapsed", "homeChat", "duo"], render);
   store.on(["tab", "screen", "treeOpen"], () => {
     const s = store.get();
     if (isMobile() && s.sideView === "agents" && s.screen === "root" && s.tab === "agents") render();
-    else restoreScroll();
+    else {
+      teamVisible = false;
+      if (s.screen === "root" && s.tab !== "agents") teamOpener = undefined;
+      restoreScroll();
+    }
   });
   render();
 }
@@ -268,11 +368,91 @@ export function renderFilesPaneContent(): Node {
   return renderTree();
 }
 
+/** Open the same library from the file browser, even when Home is busy. */
+function spacesShortcut(): HTMLElement | null {
+  if (!roomsEnabled("decisions") || !roomsEnabled("shell")) return null;
+  const total = currentSpacesInventory().active.length;
+  if (!total) return null;
+  return h("button", {
+    type: "button", class: "room-folder-front room-files-spaces", "aria-haspopup": "dialog",
+    onclick: (event: MouseEvent) => openRoomsSpaces({ opener: event.currentTarget as HTMLElement }),
+  }, icon("app", 19), "All spaces", h("span", null, String(total)), icon("chevronRight", 16));
+}
+
+/** The phone browses one real folder at a time. The desktop can expand a tree in place. */
+function renderPhoneFiles(directory?: TreeNode): Node {
+  const s = store.get();
+  const content = h("div", { class: "room-files-list" });
+  if (!s.tree) return h("div", { role: "status" }, "Loading files…");
+  const children = (directory ?? s.tree).children ?? [];
+  const inbox = !directory && s.inbox ? findTreeNode(s.tree, s.inbox) : undefined;
+  const group = (label: string, children: HTMLElement[]) =>
+    h("section", null, h("h2", null, label), h("div", { class: "room-file-group" }, children));
+  const row = (entry: TreeNode): HTMLElement => {
+    const id = s.owners[entry.path];
+    const bot = botById(id);
+    const folder = entry.type === "dir";
+    const items = entry.children ?? [];
+    const folders = items.filter((c) => c.type === "dir").length;
+    const files = items.length - folders;
+    const counts = [folders ? folders + (folders === 1 ? " folder" : " folders") : "",
+      files ? files + (files === 1 ? " file" : " files") : ""].filter(Boolean);
+    const kind = folder ? counts.join(", ") || "Empty folder" : entry.name;
+    const info = [kind, entry === inbox && !isReadonly(entry.path) && !isSource(entry.path) ? "New notes go here" : "",
+      isSource(entry.path) ? "Original material" : isReadonly(entry.path) ? "Read only" : "",
+      entry.path === s.archive ? "Archive" : "", s.changed.includes(entry.path) ? "Changed" : ""];
+    const menu = (point: { x: number; y: number }) => folder
+      ? openFolderMenu(entry, id, point, { inFilesTree: true }) : openFileMenu(entry, id, point);
+    const button = h("button", {
+      type: "button", class: "tree-row", title: entry.path, dataset: { path: entry.path },
+      onclick: () => {
+        if (!folder) { go({ view: "page", path: entry.path }); return; }
+        browseFolder(entry.path);
+        queueMicrotask(() => document.querySelector<HTMLElement>(".room-directory-heading h1")?.focus({ preventScroll: true }));
+      },
+      oncontextmenu: (e: MouseEvent) => { e.preventDefault(); menu({ x: e.clientX, y: e.clientY }); },
+    },
+      bot ? crew(bot, 34) : folder ? folderIcon(entry === inbox ? "inbox" : entry.path === s.archive ? "archive"
+        : isSource(entry.path) ? "source" : "folder") : fileIcon(entry.kind),
+      h("span", { class: "room-file-name" },
+        h("strong", null, folder ? entry.name : stripPageExt(entry.name)),
+        h("span", null, info.filter(Boolean).join(" · "))),
+      folder ? icon("chevronRight", 16) : null);
+    attachLongPress(button, menu);
+    if (folder) attachFolderDrop(button, entry.path);
+    return h("div", { class: "room-file-item" }, button, moreButton(entry, menu));
+  };
+  if (!directory && s.filesFolder) content.append(h("p", { role: "status" }, "That folder is no longer available."));
+  if (!directory) {
+    const quick = [inbox ? row(inbox) : null, spacesShortcut()].filter((x) => x !== null);
+    if (quick.length) content.append(group("Quick access", quick));
+  }
+  const front = directory && s.fronts[directory.path];
+  if (front && directory) content.append(h("button", {
+    type: "button", class: "room-folder-front", onclick: () => go({ view: "page", path: front }),
+  }, icon("file", 18), "Open " + (s.apps.includes(directory.path) ? "app" : "front page"), icon("chevronRight", 15)));
+  const browse = children.filter((c) => c !== inbox);
+  if (browse.length) {
+    content.append(group(directory ? directory.path.includes("/") ? directory.path : "Contents" : "Browse", browse.map(row)));
+  } else if (!inbox) content.append(h("p", null, directory ? "This folder is empty." : "No files yet."));
+  if (!directory) {
+    const deleted = h("button", {
+      type: "button", class: "recently-deleted-row room-deleted", "aria-haspopup": "dialog",
+      onclick: () => { if (store.get().deletedCount) void openRecentlyDeleted(deleted); else toast("No recently deleted files."); },
+    }, h("span", { class: "room-file-symbol" }, icon("trash", 21)), h("span", { class: "room-file-name" },
+      h("strong", null, "Recently deleted"), h("span", null, "Check retained versions")), icon("chevronRight", 16));
+    content.append(group("Recovery", [deleted]));
+  }
+  return content;
+}
+
 function renderTree(): Node {
   const s = store.get();
   const tree = s.tree;
   const frag = document.createDocumentFragment();
   if (!tree) return frag;
+  const spaces = spacesShortcut();
+  if (spaces) frag.append(spaces);
   const card = h("div", { class: "list-card" });
   const route = s.route;
   const current = route.view === "page" ? route.path : "";
@@ -368,7 +548,9 @@ function node(n: TreeNode, current: string, depth: number): Node {
     oncontextmenu: (e: MouseEvent) => { e.preventDefault(); openFolderMenu(n, botId, { x: e.clientX, y: e.clientY }, { inFilesTree: true }); },
   },
     h("span", { class: "twisty" }, icon(open ? "chevronDown" : "chevronRight", 12)),
-    bot ? crew(bot, 22) : h("span", { class: "file-icon" }, icon(s.apps.includes(n.path) ? "app" : "folder", 15)),
+    bot ? crew(bot, 22) : roomsEnabled("shell") && !s.apps.includes(n.path)
+      ? folderIcon(n.path === s.inbox ? "inbox" : n.path === s.archive ? "archive" : isSource(n.path) ? "source" : "folder", 21)
+      : h("span", { class: "file-icon" }, icon(s.apps.includes(n.path) ? "app" : "folder", 15)),
     h("span", { class: "label" }, n.name),
     bot && s.apps.includes(n.path) ? h("span", { class: "tree-tag", title: "An app: opening the folder opens it" }, icon("app", 11)) : null,
     isSource(n.path)

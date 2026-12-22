@@ -34,14 +34,18 @@ export function measureKeyboardViewport(
   return { room, kb, kbOpen };
 }
 
-export function readKeyboardViewport(): KeyboardViewport {
+// When iOS pans to a field, innerHeight can already exclude offsetTop.
+// Fixed elements and device posture both use the full layout viewport.
+export function layoutViewportHeight(): number {
   const g = globalThis as {
     innerHeight?: number;
-    visualViewport?: VisualViewportLike | null;
     document?: { documentElement?: { clientHeight?: number } };
   };
-  const innerH = g.innerHeight || g.document?.documentElement?.clientHeight || 0;
-  return measureKeyboardViewport(innerH, g.visualViewport);
+  return g.document?.documentElement?.clientHeight || g.innerHeight || 0;
+}
+
+export function readKeyboardViewport(): KeyboardViewport {
+  return measureKeyboardViewport(layoutViewportHeight(), globalThis.visualViewport);
 }
 
 /**

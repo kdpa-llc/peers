@@ -1,7 +1,7 @@
 /** The container box (ADR 0004, ADR 0008): isolation (#10), runtime selection, status parsing, and sign-in relay. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { defaultRuntime, inferRuntime, parseContainerStatus, runArgs, type ContainerRuntime } from "../src/vault/box.ts";
+import { defaultRuntime, inferRuntime, parseContainerStatus, runArgs, startupAddress, type ContainerRuntime } from "../src/vault/box.ts";
 import { parseLoginOutput } from "../src/vault/signin.ts";
 
 function checkCommonIsolation(args: string[], vault: string, state: string, port: number): void {
@@ -134,4 +134,33 @@ test("sign-in links and device codes are found in the CLIs' output", () => {
     "2. Enter this one-time code (expires in 15 minutes)\n   \x1b[94mABCD-12EF5\x1b[0m\n";
   assert.deepEqual(parseLoginOutput("codex", codex), { url: "https://auth.openai.com/codex/device", code: "ABCD-12EF5" });
   assert.deepEqual(parseLoginOutput("codex", "starting…"), {});
+});
+
+test("the box passes only known Rooms opt-outs, with no extra privilege or mount (#10)", () => {
+  for (const runtime of ["apple", "podman", "docker"] as const) {
+    const base = { name: "n", image: "i", vault: "/v", state: "/s", port: 4777, runtime, platform: "darwin" };
+    const args = runArgs({ ...base, roomsDisable: " EVIDENCE, capture, test=ignore, --mount, capture" });
+    checkCommonIsolation(args, "/v", "/s", 4777);
+    assert.deepEqual(args.filter((_, i) => args[i - 1] === "--env"), ["PEERS_ROOMS_DISABLE=evidence,capture"]);
+    assert.ok(args.indexOf("--env") < args.indexOf("i"));
+    assert.ok(runArgs({ ...base, roomsDisable: "all" }).includes("PEERS_ROOMS_DISABLE=all"));
+    assert.deepEqual(runArgs({ ...base, roomsDisable: "unrelated" }), runArgs(base));
+    for (const value of ["0", "1"]) {
+      const defaults = runArgs({ ...base, roomsDefault: value });
+      checkCommonIsolation(defaults, "/v", "/s", 4777);
+      assert.deepEqual(defaults.filter((_, i) => defaults[i - 1] === "--env"), ["PEERS_ROOMS_DEFAULT=" + value]);
+    }
+    assert.deepEqual(runArgs({ ...base, roomsDefault: "1 --mount" }), runArgs(base));
+  }
+});
+
+test("#36 container readiness accepts both onboarding and paired starts on the expected port only", () => {
+  const local = "http://127.0.0.1:4777/";
+  const onboarding = local + "?pair=ABC123";
+  assert.equal(startupAddress("First use\nOpen:   " + onboarding + "\n", 4777), onboarding);
+  assert.equal(startupAddress("Open: " + onboarding + "\nOpen:   " + local + "\r\n", 4777), local);
+  assert.equal(startupAddress("Open: " + local, 4778), undefined);
+  for (const value of ["https://example.test/", local + "?pair=ABC", onboarding + "&extra=data", local + "other"]) {
+    assert.equal(startupAddress("Open: " + value + "\n", 4777), undefined);
+  }
 });

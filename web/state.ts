@@ -2,6 +2,8 @@
  * Client state and the actions that change it. UI modules read the store and call these;
  * nothing else talks to the server.
  */
+import { decisionKey, deliveryLabel, type DecisionReceipt, type DecisionStatus, type Delivery } from "./lib/decisions.ts";
+import { applyRooms, roomsEnabled, roomsOffered, roomsRequested } from "./lib/rooms.ts";
 import { api, newKey, q } from "./lib/api.ts";
 import { ChatDrafts, isLocalChatThread, shouldOpenCreatedThread } from "./lib/chat.ts";
 import {
@@ -13,7 +15,8 @@ import {
   applyDuoToDom, clearUrlDuoOverride, detectBrowserDuo, readDuoPreference, saveDuoPreference,
 } from "./lib/duo-browser.ts";
 import { Store } from "./lib/store.ts";
-import type { BotStatus, BotStreamEvent, BriefSettings, BriefStart, BriefStatus, ChatAttachment, Conversation, DeletedPageInfo, Layout, LiveThreadUpdate, Mentioned, Message, Note, PageData, PageVersionsResponse, Route, SourceRow, SpaceCard, SpaceInfo, StateResponse, T3Links, TaskView, ThreadView, TrailNote, TreeNode, UserInfo } from "./types.ts";
+import { parseTasksRouteHash, tasksRouteHash } from "./lib/tasks.ts";
+import type { BotStatus, BotStreamEvent, BriefSettings, BriefStart, BriefStatus, ChatAttachment, Conversation, DeletedPageInfo, Layout, LiveThreadUpdate, Mentioned, Message, Note, PageData, PageVersionsResponse, Route, SourceRow, SpaceCard, SpaceInfo, StateResponse, T3Links, TaskList, ThreadView, TrailNote, TreeNode, UserInfo } from "./types.ts";
 import { confirmDialog } from "./ui/common.ts";
 
 export const HAS_TASKS = true;
@@ -25,7 +28,7 @@ export type TreeMode = "auto" | "pinned" | "floating";
 export type State = {
   ready: boolean;
   needsPairing: boolean;
-  vault: { id: string; name: string; owner: string; tz: string } | null;
+  vault: { id: string; name: string; owner: string; tz: string; connections?: boolean } | null;
   user: UserInfo | null;
   users: UserInfo[];
   layout: Layout | null;
@@ -44,6 +47,8 @@ export type State = {
   fronts: Record<string, string>;
   /** App folders (ADR 0006). */
   apps: string[];
+  /** Manifest-declared Spaces, including any without a current agent. */
+  spaceApps: string[];
   /** Generated content, edited only through its source. */
   readonly: string[];
   /** Sources: what came in. Agents read and cite them and never change them. */
@@ -87,8 +92,10 @@ export type State = {
   pageChatOpenRevision: number;
   connection: "live" | "connecting" | "offline";
   today: any | null;
+  /** Only the current reader's pins. Null when unsupported or not loaded. */
+  homePins: string[] | null;
   todayError: string | null;
-  tasks: { tasks: TaskView[]; total: number; truncated: boolean } | null;
+  tasks: TaskList | null;
   tasksError: string | null;
   selection: { text: string; path: string } | null;
   marking: boolean;
@@ -97,6 +104,7 @@ export type State = {
   /** The owner closed the demo-mode notice (a "Demo" pill by the brand stays). */
   demoHidden: boolean;
   sideView: "agents" | "files";
+  filesFolder?: string;
   agentFilter: string | null;
   showSource: boolean;
   editingPage: boolean;
@@ -161,9 +169,15 @@ function savedTheme(): Theme {
   return t === "day" || t === "night" || t === "system" ? t : "system";
 }
 
+function recentKey(): string {
+  const { user, vault } = store.get();
+  return user && vault && document.documentElement.hasAttribute("data-rooms")
+    ? "recent." + vault.id + "." + user.id : "recent";
+}
+
 export function recentPages(): string[] {
   try {
-    const parsed = JSON.parse(saved("recent", "[]"));
+    const parsed = JSON.parse(saved(recentKey(), "[]"));
     if (!Array.isArray(parsed)) return [];
     return parsed.filter((p): p is string => typeof p === "string" && p.length > 0).slice(0, 8);
   } catch {
@@ -190,6 +204,7 @@ export const store = new Store<State>({
   owners: {},
   fronts: {},
   apps: [],
+  spaceApps: [],
   readonly: [],
   sources: [],
   inbox: null,
@@ -234,6 +249,7 @@ export const store = new Store<State>({
   pageChatOpenRevision: 0,
   connection: "connecting",
   today: null,
+  homePins: null,
   todayError: null,
   tasks: null,
   tasksError: null,
@@ -298,38 +314,103 @@ function decodeHashPath(raw: string): string {
 }
 
 export function routeFromHash(): Route {
-  const h = decodeHashPath(location.hash.replace(/^#\/?/, ""));
+  const raw = location.hash.replace(/^#\/?/, "");
+  const tasksRoute = parseTasksRouteHash(raw);
+  if (tasksRoute) return tasksRoute;
+  const h = decodeHashPath(raw);
   if (h.startsWith("p/")) return { view: "page", path: h.slice(2) };
   if (h.startsWith("sources/")) return { view: "sources", bot: h.slice(8) };
   if (h.startsWith("bot/")) return { view: "bot", id: h.slice(4) };
   if (h === "settings") return { view: "settings" };
-  if (h === "tasks") return { view: "tasks" };
   if (h === "needs") return { view: "needs" };
+  if (h === "needs/updates") return { view: "needs", updates: true };
   return { view: "today" };
 }
 
 const routeHistory: string[] = [];
+export function tasksFromPage(): boolean { return routeHistory.at(-2)?.startsWith("#/p/") === true; }
 
 export function encodeRoutePath(path: string): string {
   return path.split("/").map((seg) => encodeURIComponent(seg)).join("/");
 }
 
-function routeHash(route: Route): string {
+export function routeHash(route: Route): string {
   return route.view === "page" ? `#/p/${encodeRoutePath(route.path)}`
     : route.view === "sources" ? `#/sources/${encodeURIComponent(route.bot)}`
     : route.view === "bot" ? `#/bot/${encodeURIComponent(route.id)}`
     : route.view === "settings" ? "#/settings"
-    : route.view === "needs" ? "#/needs"
-    : route.view === "tasks" ? "#/tasks" : "#/today";
+    : route.view === "needs" ? (route.updates ? "#/needs/updates" : "#/needs")
+    : route.view === "tasks" ? tasksRouteHash(route.bot, route) : "#/today";
 }
+
+// An entry contains only an opaque visit id and its position. Files opened
+// inside a project still have a real Back path. A later level switch returns
+// to the original entry and replaces it, even after several linked notes.
+const readingSession = newKey("reading");
+type ProjectVisit = { session: string; key: string; depth: number };
+function projectVisit(): ProjectVisit | undefined {
+  const visit: ProjectVisit | undefined = history.state?.roomsProject;
+  return visit?.session === readingSession ? visit : undefined;
+}
+let levelSwitch: { key: string; depth: number; route: Route; from: string } | undefined;
 
 export function go(route: Route): void {
   const hash = routeHash(route);
+  if (roomsEnabled("reading") && route.view === "page" && location.hash !== hash && !history.state?.roomsSearch) {
+    const s = store.get();
+    const source = levelFor(s.route, s.page, s.bots);
+    if (source && ownerOfPath(route.path, s.owners, s.bots) === source.bot.id) {
+      const current = projectVisit();
+      const parent = current ?? { session: readingSession, key: newKey("visit"), depth: 0 };
+      if (!current) history.replaceState({ ...history.state, roomsProject: parent }, "");
+      history.pushState({ roomsProject: { ...parent, depth: parent.depth + 1 } }, "", hash);
+      // A link can lead back to the same note via another path. It remains
+      // a real push even when its hash happens to equal the previous entry.
+      routeHistory.push(hash);
+      void applyRoute(route).catch(fail);
+      return;
+    }
+  }
   if (location.hash !== hash) location.hash = hash;
   else void applyRoute(route);
 }
 
-export async function applyRoute(route: Route, hash = routeHash(route)): Promise<void> {
+/** Change a level inside the same project without making Back traverse the levels. */
+export function replaceLevel(route: Route): void {
+  const visit = projectVisit();
+  if (visit && visit.depth && visit.depth < routeHistory.length) {
+    if (levelSwitch?.key === visit.key) {
+      levelSwitch.route = route;
+      return;
+    }
+    levelSwitch = { key: visit.key, depth: visit.depth, route, from: location.hash };
+    history.go(-visit.depth);
+    return;
+  }
+  const hash = routeHash(route);
+  history.replaceState(history.state, "", hash);
+  if (routeHistory.length) routeHistory[routeHistory.length - 1] = hash;
+  void applyRoute(route).catch(fail);
+}
+
+/** Update the current route and hash in place without adding a history entry or reloading data. */
+export function replaceRoute(route: Route): void {
+  const hash = routeHash(route);
+  if (location.hash !== hash) {
+    history.replaceState(history.state, "", hash);
+    if (routeHistory.length) routeHistory[routeHistory.length - 1] = hash;
+  }
+  store.set({ route });
+}
+
+export async function applyRoute(route: Route, hash = routeHash(route), bootHome = false): Promise<void> {
+  // Tab changes are root selections. Record the invoking tab on this history entry,
+  // so Back from a file, question or setting returns to the same directory.
+  if (route.view === "today" && roomsEnabled("shell") && !history.state?.roomsTab) {
+    history.replaceState({ ...history.state, roomsTab: store.get().tab, roomsDir: currentFolderKey }, "");
+  }
+  const returnTab = route.view === "today" && roomsEnabled("shell") ? history.state?.roomsTab : undefined;
+  if (returnTab === "files") currentFolderKey = history.state?.roomsDir ?? "";
   if (routeHistory[routeHistory.length - 1] === hash) {
     // Rerender, not a move.
   } else if (routeHistory.length >= 2 && routeHistory[routeHistory.length - 2] === hash) {
@@ -342,12 +423,16 @@ export async function applyRoute(route: Route, hash = routeHash(route)): Promise
   const pathChanged = prev.view !== route.view
     || (route.view === "page" && prev.view === "page" && prev.path !== route.path)
     || (route.view === "sources" && prev.view === "sources" && prev.bot !== route.bot)
-    || (route.view === "bot" && prev.view === "bot" && prev.id !== route.id);
+    || (route.view === "bot" && prev.view === "bot" && prev.id !== route.id)
+    || (route.view === "tasks" && prev.view === "tasks" && routeHash(prev) !== routeHash(route));
   const keepFoldChat = prevState.duo.mode === "folded-l" && route.view === "today";
   const ordinary = isOrdinaryMode(prevState);
   store.set({
     route,
     screen: route.view === "today" ? "root" : "page",
+    ...(returnTab === "files" || returnTab === "agents" ? { tab: returnTab, sideView: returnTab,
+      ...(returnTab === "files" ? { filesFolder: folderVisits.get(currentFolderKey)?.path ?? "" } : {}) }
+      : returnTab === "home" ? { tab: "home" as const } : {}),
     treeOpen: false,
     selection: null,
     ...(pathChanged ? { showSource: false, editingPage: false, space: null, trail: null, trailData: null, paneTab: "chat", tool: "read" as const, duoInlineTreeHidden: false } : {}),
@@ -365,7 +450,7 @@ export async function applyRoute(route: Route, hash = routeHash(route)): Promise
     }
   }
   if (route.view === "page") {
-    store.set({ treeOpen: false, ...(pathChanged ? { deletedPage: null } : {}) });
+    store.set({ treeOpen: false, ...(pathChanged ? { deletedPage: null, pageError: null } : {}) });
     await openPage(route.path);
   } else if (route.view === "sources") {
     store.set({ treeOpen: false, page: null, notes: [], pageError: null, deletedPage: null, tool: "read" });
@@ -381,7 +466,7 @@ export async function applyRoute(route: Route, hash = routeHash(route)): Promise
   } else {
     store.set({ page: null, notes: [], pageError: null, deletedPage: null, tool: "read" });
     if (route.view === "today") {
-      await loadToday();
+      if (!bootHome || !store.get().today) await loadToday();
       if (!store.get().pinned) {
         const vb = store.get().bots.find((b) => b.kind === "vault");
         if (vb) selectBot(vb.id);
@@ -389,7 +474,7 @@ export async function applyRoute(route: Route, hash = routeHash(route)): Promise
     } else if (route.view === "tasks") {
       await loadTasks();
     } else if (route.view === "needs") {
-      await loadToday().catch(() => {});
+      await loadToday(roomsEnabled("decisions")).catch(() => {});
     }
   }
 }
@@ -419,7 +504,7 @@ export function showChat(): void {
 /** Leave a pushed screen on the phone. */
 export function goBack(): void {
   const s = store.get();
-  if (s.screen === "chat" && routeHistory.at(-2) === "#/needs" && routeHistory.at(-1) === location.hash && location.hash.endsWith("/needs")) {
+  if (s.screen === "chat" && ["#/needs", "#/needs/updates"].includes(routeHistory.at(-2) ?? "") && routeHistory.at(-1) === location.hash && location.hash.endsWith("/needs")) {
     history.back();
     return;
   }
@@ -431,8 +516,61 @@ export function goBack(): void {
   else go({ view: "today" });
 }
 
+// A folder is a step inside Files. Keep only an opaque key in the browser history.
+// Going Back after a reload or revocation cannot restore an old directory or its names.
+const folderVisits = new Map<string, { path: string; from?: string }>();
+let currentFolderKey = "";
+export function browseFolder(path: string, how: "enter" | "up" | "reveal" = "enter"): void {
+  const s = store.get();
+  const inFiles = s.route.view === "today" && s.tab === "files";
+  const from = folderVisits.get(currentFolderKey)?.from;
+  if (inFiles && how === "up" && from !== undefined && (folderVisits.get(from)?.path ?? "") === path) {
+    history.back();
+    return;
+  }
+  const key = String(Date.now()) + "." + folderVisits.size;
+  folderVisits.set(key, { path, ...(how === "enter" && inFiles ? { from: currentFolderKey } : {}) });
+  currentFolderKey = key;
+  if (inFiles) {
+    const info = { ...history.state, roomsTab: "files", roomsDir: key };
+    if (how === "enter") history.pushState(info, "");
+    else history.replaceState(info, "");
+  }
+  store.set({ filesFolder: path });
+  if (!inFiles) showTab("files");
+}
+
+/** Complete a level switch before hashchange can briefly paint the old note. */
+export function finishLevelSwitch(): void {
+  const next = levelSwitch;
+  levelSwitch = undefined;
+  if (!next || !roomsEnabled("reading")) return;
+  const visit = projectVisit();
+  if (!visit || visit.key !== next.key || visit.depth !== 0) return;
+  const same = location.hash === next.from;
+  const hash = routeHash(next.route);
+  routeHistory.splice(-next.depth);
+  routeHistory[routeHistory.length - 1] = hash;
+  history.replaceState(history.state, "", hash);
+  // Same-hash traversals fire popstate only. Otherwise the normal hashchange
+  // handler reads the updated URL and applies the route exactly once.
+  if (same) void applyRoute(next.route).catch(fail);
+}
+
+/** Same-hash folder visits fire popstate, but never hashchange. */
+export function restoreFilesVisit(): void {
+  const s = store.get();
+  if (roomsEnabled("shell") && s.route.view === "today" && routeFromHash().view === "today"
+    && history.state?.roomsTab && ["home", "agents", "files"].includes(history.state.roomsTab)) {
+    void applyRoute({ view: "today" });
+  }
+}
+
 /** Pick a root tab on the phone. */
 export function showTab(tab: State["tab"]): void {
+  if (roomsEnabled("shell") && store.get().route.view === "today") {
+    history.replaceState({ ...history.state, roomsTab: tab, roomsDir: currentFolderKey }, "");
+  }
   store.set({
     tab,
     screen: "root",
@@ -541,13 +679,56 @@ export function updateBotActivity(event: LiveThreadUpdate): void {
   });
 }
 
+let pinGeneration = 0;
+const pendingPins = new Set<string>();
+
+/** Keep personal shortcuts out of browser storage. Use explicit desired state so
+ * a late response or a repeated request cannot toggle the wrong way. */
+export async function setHomePin(path: string, pinned: boolean): Promise<void> {
+  const { homePins, user, vault } = store.get();
+  if (!roomsEnabled("decisions") || !homePins || !user || !vault || pendingPins.has(path)
+    || homePins.includes(path) === pinned) return;
+  pendingPins.add(path);
+  const sameReader = () => !store.get().needsPairing && store.get().user?.id === user.id && store.get().vault?.id === vault.id;
+  try {
+    const result = await api.post<{ home_pins: string[] }>("/api/home/pins", { path, pinned });
+    if (!sameReader()) return;
+    // Another device, an SSE refresh or a second tap may already have
+    // returned a newer list. Never roll it back to an older POST snapshot.
+    pinGeneration++;
+    if (store.get().homePins !== homePins) await loadToday(true);
+    else store.set({ homePins: result.home_pins });
+    if (!sameReader() || store.get().homePins?.includes(path) !== pinned) return;
+    toast(pinned ? "Pinned to your Home" : "Removed from your Home", {
+      action: { label: pinned ? "Undo" : "Pin again", run: () => {
+        if (sameReader() && store.get().homePins?.includes(path) === pinned) void setHomePin(path, !pinned);
+      } },
+    });
+  } catch (error) {
+    if (sameReader()) { fail(error); void loadToday(true).catch(() => {}); }
+  } finally { pendingPins.delete(path); }
+}
+
 let stateInFlight: Promise<boolean> | null = null;
-export function loadState(opts?: { timeoutMs?: number }): Promise<boolean> {
+export function loadState(opts?: { timeoutMs?: number; includeHome?: boolean }): Promise<boolean> {
   if (stateInFlight) return stateInFlight;
   stateInFlight = (async () => {
     try {
-      const s = await readWithActivity(() => api.get<StateResponse>("/api/state", opts), patchTodayActivity);
+      const generation = todayGeneration;
+      const pinGen = pinGeneration;
+      const endpoint = opts?.includeHome ? "/api/state?rooms=home"
+        : roomsRequested("decisions") ? "/api/state?rooms=pins" : "/api/state";
+      const s = await readWithActivity(() => api.get<StateResponse>(endpoint, opts), patchTodayActivity);
+      applyRooms(s.rooms);
+      if (roomsEnabled("shell")) applyTheme(store.get().theme);
+      const bootstrap = opts?.includeHome && generation === todayGeneration && roomsEnabled("decisions") && s.today;
+      const pins = s.home_pins ?? s.today?.home_pins;
+      const current = store.get();
+      const newReader = current.user?.id !== s.user?.id || current.vault?.id !== s.vault.id;
       store.set({
+        ...(newReader || pinGen === pinGeneration && generation === todayGeneration
+          ? { homePins: roomsEnabled("decisions") && Array.isArray(pins) ? pins : null } : {}),
+        ...(bootstrap ? { today: { ...bootstrap, bots: s.bots }, todayError: null } : {}),
         vault: s.vault,
         user: s.user ?? null,
         users: s.users ?? [],
@@ -566,7 +747,7 @@ export function loadState(opts?: { timeoutMs?: number }): Promise<boolean> {
       return true;
     } catch (err) {
       if ((err as { status?: number }).status === 401) {
-        store.set({ needsPairing: true, ready: true });
+        store.set({ needsPairing: true, ready: true, homePins: null });
         return false;
       }
       throw err;
@@ -599,7 +780,7 @@ export function loadTree(): Promise<void> {
   treeInFlight = (async () => {
     const t = await api.get("/api/tree");
     store.set({
-      tree: t.tree, owners: t.owners, fronts: t.fronts ?? {}, apps: t.apps ?? [], readonly: t.readonly ?? [], sources: t.sources ?? [],
+      tree: t.tree, owners: t.owners, fronts: t.fronts ?? {}, apps: t.apps ?? [], spaceApps: t.space_apps ?? [], readonly: t.readonly ?? [], sources: t.sources ?? [],
       inbox: t.inbox ?? null, archive: t.archive ?? null, changed: t.changed,
       deletedCount: typeof t.deleted_count === "number" ? t.deleted_count : 0,
     });
@@ -608,19 +789,45 @@ export function loadTree(): Promise<void> {
 }
 
 let todayInFlight: Promise<void> | null = null;
-export function loadToday(): Promise<void> {
-  if (todayInFlight) return todayInFlight;
+let todayGeneration = 0;
+export function loadToday(fresh = false): Promise<void> {
+  if (!fresh && todayInFlight) return todayInFlight;
+  const gen = ++todayGeneration;
+  const pinGen = pinGeneration;
   todayInFlight = (async () => {
     try {
-      const t = await readWithActivity(() => api.get<{ bots?: BotStatus[] }>("/api/today"), patchTodayActivity);
-      store.set({ today: t, todayError: null });
+      const rooms = roomsEnabled("decisions");
+      const route = store.get().route;
+      const visit = rooms && route.view === "needs" && !route.updates;
+      const t = await readWithActivity(() => api.get<{
+        home_pins?: string[]; bots?: BotStatus[]; receipts?: DecisionReceipt[]; needs_you?: { asks?: { thread_id: string; message_id: string }[] };
+      }>(rooms ? "/api/today?rooms=1" + (visit ? "&visit=1" : "") : "/api/today"), patchTodayActivity);
+      if (gen !== todayGeneration || store.get().needsPairing) return;
+      if (rooms) {
+        for (const item of t.receipts ?? []) {
+          const key = decisionKey(item.thread_id, item.message_id);
+          const local = deliveries.get(key);
+          if (local && local.state !== "sending" && item.state === "sent") local.state = "sent";
+        }
+        // The server may remove the question while an acceptance is still in transit.
+        // Keep the exact original card pinned and disabled until the POST settles.
+        const asks = t.needs_you?.asks;
+        if (asks) for (const old of store.get().today?.needs_you?.asks ?? []) {
+          const k = decisionKey(old.thread_id, old.message_id);
+          if (deliveries.get(k)?.state === "sending"
+            && !asks.some((a) => decisionKey(a.thread_id, a.message_id) === k)) asks.unshift(old);
+        }
+      }
+      store.set({ today: t, todayError: null, ...(pinGen === pinGeneration
+        ? { homePins: rooms && Array.isArray(t.home_pins) ? t.home_pins : null } : {}) });
     } catch (err) {
+      if (gen !== todayGeneration) return;
       if ((err as { status?: number })?.status !== 401) {
         store.set({ todayError: err instanceof Error ? err.message : String(err) });
       }
       throw err;
     }
-  })().finally(() => { todayInFlight = null; });
+  })().finally(() => { if (gen === todayGeneration) todayInFlight = null; });
   return todayInFlight;
 }
 
@@ -629,7 +836,7 @@ export function loadTasks(): Promise<void> {
   if (tasksInFlight) return tasksInFlight;
   tasksInFlight = (async () => {
     try {
-      const t = await api.get<{ tasks: TaskView[]; total: number; truncated: boolean }>("/api/tasks");
+      const t = await api.get<TaskList>("/api/tasks");
       store.set({ tasks: t, tasksError: null });
     } catch (err) {
       if ((err as { status?: number })?.status !== 401) {
@@ -706,12 +913,16 @@ export function fetchPageComments(path: string): Promise<{ notes: Note[] }> {
 }
 
 export async function openPage(path: string, opts: { keepScroll?: boolean } = {}): Promise<void> {
+  // Back followed by another visit to the same path must not accept the
+  // previous visit's late response, including a deleted or failed read.
+  const visit = store.get().route;
+  const isCurrent = () => store.get().route === visit && visit.view === "page" && visit.path === path;
   try {
     const [page, notes] = await Promise.all([
       api.get<PageData>(`/api/file?path=${q(path)}`),
       fetchPageComments(path).catch(() => ({ notes: [] })),
     ]);
-    if (store.get().route.view !== "page" || (store.get().route as { path: string }).path !== path) return;
+    if (!isCurrent()) return;
     const current = store.get().page;
     const samePage = current?.path === page.path;
     const sameContent = opts.keepScroll && samePage && current.hash === page.hash;
@@ -729,7 +940,7 @@ export async function openPage(path: string, opts: { keepScroll?: boolean } = {}
     if (!opts.keepScroll) {
       const isAppInternal = page.kind !== "app" && store.get().apps.some((a) => page.path.startsWith(`${a}/`));
       if (!isAppInternal) {
-        persist("recent", JSON.stringify([page.path, ...recentPages().filter((p) => p !== page.path)].slice(0, 8)));
+        persist(recentKey(), JSON.stringify([page.path, ...recentPages().filter((p) => p !== page.path)].slice(0, 8)));
       }
     }
     expandTo(path);
@@ -750,12 +961,15 @@ export async function openPage(path: string, opts: { keepScroll?: boolean } = {}
     }
     // Opening a page is looking at it: what changed stays marked on screen, and is not
     // marked again next time.
-    if (!sameContent && page.change && page.hash) void markSeen(page.path, page.hash);
+    if (!sameContent && page.change && page.hash && !(roomsEnabled("decisions") && page.change.outside_scope)) {
+      void markSeen(page.path, page.hash);
+    }
   } catch (err) {
+    if (!isCurrent()) return;
     if ((err as { status?: number })?.status === 404) {
       try {
         const res = await api.get<PageVersionsResponse>(`/api/file/versions?path=${q(path)}`);
-        if (store.get().route.view !== "page" || (store.get().route as { path: string }).path !== path) return;
+        if (!isCurrent()) return;
         if (res.deleted && res.deleted_at && res.versions.length > 0) {
           store.set({
             page: null,
@@ -776,7 +990,7 @@ export async function openPage(path: string, opts: { keepScroll?: boolean } = {}
         /* fall through to plain pageError */
       }
     }
-    if (store.get().route.view !== "page" || (store.get().route as { path: string }).path !== path) return;
+    if (!isCurrent()) return;
     store.set({ page: null, notes: [], deletedPage: null, pageError: err instanceof Error ? err.message : String(err) });
   }
 }
@@ -840,18 +1054,20 @@ export function expandAgentBranches(botIds: readonly string[]): void {
   persist("agentExpanded", JSON.stringify(next));
 }
 
-export async function markSeen(path: string, hash: string): Promise<void> {
+export async function markSeen(path: string, hash: string): Promise<boolean> {
   try {
-    await api.post("/api/seen", { path, hash });
+    const result = await api.post<{ ok: boolean }>("/api/seen", { path, hash });
+    if (!result.ok) return false;
     store.set({ changed: store.get().changed.filter((p) => p !== path) });
-  } catch { /* the mark comes back next time; nothing lost */ }
+    return true;
+  } catch { return false; }
 }
 
 // ------------------------------------------------------------------ bots and conversations
 
 /** With each bot, remember the last saved conversation and any local one open since. */
 const lastThread = new Map<string, string>();
-let selectedBriefThread: string | undefined;
+let selectedLinkedThread: string | undefined;
 const lastLocalThread = new Map<string, string>();
 const localConversations = new Map<string, Conversation>();
 const creatingThreads = new Map<string, Promise<string | undefined>>();
@@ -894,8 +1110,8 @@ export function selectBot(id: string, opts: { pin?: boolean; threadId?: string }
   if (opts.pin !== undefined) store.set({ pinned: opts.pin });
   if (s.botId === id && !opts.threadId && s.threadsBot === id) return;
   const threadId = opts.threadId ?? (s.botId === id ? s.threadId : rememberedThread(id));
-  if (threadId !== selectedBriefThread) {
-    selectedBriefThread = undefined;
+  if (threadId !== selectedLinkedThread) {
+    selectedLinkedThread = undefined;
     if (threadId) rememberThread(id, threadId);
   }
   store.set({
@@ -917,17 +1133,21 @@ export async function loadThreads(botId: string): Promise<void> {
   let threadId = s.threadId;
   // No choice yet, or the open one is gone: the newest conversation.
   // Home and Settings can link directly to an archived brief outside this list.
-  const linkedBrief = !!threadId && !s.showThreads && threadId === selectedBriefThread;
-  if (!threadId || (!isLocalChatThread(threadId) && !linkedBrief && !r.threads.some((t) => t.id === threadId))) {
-    selectedBriefThread = undefined;
+  const linkedThread = !!threadId && !s.showThreads && threadId === selectedLinkedThread;
+  if (!threadId || (!isLocalChatThread(threadId) && !linkedThread && !r.threads.some((t) => t.id === threadId))) {
+    selectedLinkedThread = undefined;
     threadId = r.threads[0]?.id ?? createLocalThread();
   }
-  if (!linkedBrief) rememberThread(botId, threadId);
+  if (!linkedThread) rememberThread(botId, threadId);
   store.set({ threads: r.threads, threadsBot: botId, threadId });
   if (!isLocalChatThread(threadId)) await loadConversation(threadId);
 }
 
 let pollTimer: number | undefined;
+// There is one displayed transcript. A failed request should not invalidate
+// a useful response that started earlier, so advance the floor on success.
+let conversationRead = 0;
+let appliedConversationRead = 0;
 const readInFlight = new Set<string>();
 type NeedsChatRead = { hash: string; threadId: string; at?: string };
 const needsChatReads = new Set<(read: NeedsChatRead) => void>();
@@ -991,23 +1211,40 @@ store.on(["screen", "route", "homeChat", "botCollapsed", "paneTab", "trail", "sh
 });
 
 export async function loadConversation(threadId: string): Promise<void> {
-  clearTimeout(pollTimer);
-  const c = await readWithActivity(
-    () => readWithStream(() => api.get<Conversation>(`/api/threads/${encodeURIComponent(threadId)}`), patchConversationStream),
-    patchConversationActivity,
-  );
+  const { user, vault, botId } = store.get();
   if (store.get().threadId !== threadId) return;
+  const read = ++conversationRead;
+  const current = (): boolean => {
+    const s = store.get();
+    return read >= appliedConversationRead && s.threadId === threadId && s.botId === botId
+      && s.user?.id === user?.id && s.user?.role === user?.role && s.vault?.id === vault?.id;
+  };
+  let c: Conversation;
+  try {
+    c = await readWithActivity(
+      () => readWithStream(() => api.get<Conversation>(`/api/threads/${encodeURIComponent(threadId)}${roomsEnabled("decisions") ? "?rooms=1" : ""}`), patchConversationStream),
+      patchConversationActivity,
+    );
+  } catch (error) {
+    if (current()) throw error;
+    return;
+  }
+  if (!current() || c.thread.id !== threadId || c.thread.bot_id !== botId) return;
+  appliedConversationRead = read;
+  clearTimeout(pollTimer);
   const pending = (store.get().conversation?.thread.id === threadId ? store.get().conversation!.messages : [])
     .filter((m) => m.pending && !c.messages.some((x) => x.role === "owner" && x.text === m.text));
   store.set({ conversation: { ...c, messages: [...c.messages, ...pending] } });
-  if (threadId !== selectedBriefThread || !c.thread.archived) rememberThread(c.thread.bot_id, threadId);
+  if (threadId !== selectedLinkedThread || !c.thread.archived) rememberThread(c.thread.bot_id, threadId);
   markVisibleThreadRead();
   // A working bot's reply streams in: look again shortly.
-  if (c.thread.state === "working") pollTimer = window.setTimeout(() => void loadConversation(threadId).catch(() => {}), 1500);
+  if (c.thread.state === "working") pollTimer = window.setTimeout(() => {
+    if (current()) void loadConversation(threadId).catch(() => {});
+  }, 1500);
 }
 
-export function openThread(botId: string, threadId: string, opts: { brief?: boolean } = {}): void {
-  selectedBriefThread = opts.brief ? threadId : undefined;
+export function openThread(botId: string, threadId: string, opts: { brief?: boolean; archived?: boolean } = {}): void {
+  selectedLinkedThread = opts.brief || opts.archived ? threadId : undefined;
   selectBot(botId, { threadId });
   if (store.get().botId === botId) {
     store.set({ threadId, showThreads: false });
@@ -1019,7 +1256,7 @@ export function openThread(botId: string, threadId: string, opts: { brief?: bool
 export function newConversation(): string | null {
   const botId = store.get().botId;
   if (!botId) return null;
-  selectedBriefThread = undefined;
+  selectedLinkedThread = undefined;
   clearTimeout(pollTimer);
   const threadId = createLocalThread();
   rememberThread(botId, threadId);
@@ -1027,7 +1264,7 @@ export function newConversation(): string | null {
   return threadId;
 }
 
-/** Give a folder or page agent its space, then open the space and its build conversation (SPACES.md P8, P12). */
+/** Give a folder or page agent its space, then open the space and its build conversation (ADR 0011). */
 export async function giveSpace(botId: string): Promise<void> {
   const bot = botById(botId);
   if (!bot || bot.kind === "vault" || bot.archived || bot.space) return;
@@ -1053,16 +1290,17 @@ export async function giveSpace(botId: string): Promise<void> {
 export async function setThreadModel(
   threadId: string,
   model: { provider?: string; model?: string; thinking?: string },
+  botId = store.get().botId,
 ): Promise<boolean> {
-  const botId = store.get().botId;
   try {
     await api.post(`/api/threads/${encodeURIComponent(threadId)}/model`, { model });
-    if (botId && store.get().botId === botId) await loadThreads(botId);
-    return true;
   } catch (err) {
     fail(err);
     return false;
   }
+  // The change was accepted even if the refresh itself loses the network.
+  if (botId && store.get().botId === botId) await loadThreads(botId).catch(fail);
+  return true;
 }
 
 /**
@@ -1195,7 +1433,76 @@ export async function sendNewMessage(
   return { threadId: r.thread_id, mentioned: r.mentioned };
 }
 
-export type AskAnswerResult = "sent" | "already-answered";
+export type AskAnswerResult = Delivery;
+type DeliveryRecord = { state: Delivery | "sending" | "rejected"; key: string };
+const deliveries = new Map<string, DeliveryRecord>();
+
+export function deliveryState(thread: string, message: string) {
+  return deliveries.get(decisionKey(thread, message))?.state;
+}
+
+export function decisionStatus(thread: string, message: string): Promise<DecisionStatus> {
+  const key = deliveries.get(decisionKey(thread, message))?.key;
+  const params = new URLSearchParams({ message_id: message });
+  if (key) params.set("client_key", key);
+  return api.get<DecisionStatus>(`/api/threads/${q(thread)}/decision?${params}`, { timeoutMs: 10_000 });
+}
+
+export async function recheckDecision(thread: string, message: string): Promise<DecisionStatus> {
+  const local = deliveries.get(decisionKey(thread, message));
+  const result = await decisionStatus(thread, message);
+  if (local && local.state !== "sending" && local.state !== "sent") {
+    local.state = result.state === "open" ? "rejected" : result.state;
+  }
+  await loadToday(true);
+  return result;
+}
+
+export function forgetDecisions(): void {
+  deliveries.clear();
+  todayGeneration++;
+  todayInFlight = null;
+}
+
+async function pickDecision(
+  bot: string, thread: string, message: string, text: string,
+  answered: ((result: Delivery) => void) | undefined, notify: boolean,
+): Promise<void> {
+  const id = decisionKey(thread, message);
+  const prior = deliveries.get(id);
+  if (prior && prior.state !== "rejected") throw new Error(deliveryLabel(prior.state));
+  if (!navigator.onLine || store.get().connection === "offline") throw new Error("Reconnect and review this question before answering.");
+  const record: DeliveryRecord = { state: "sending", key: newKey("msg") };
+  deliveries.set(id, record);
+  let result: Delivery = "sent";
+  try {
+    const response = await api.post<{ thread_id: string }>(`/api/bots/${q(bot)}/messages`, {
+      text, thread_id: thread, ask_message_id: message, client_key: record.key, rooms: true,
+    }, { timeoutMs: 25_000 });
+    if (response?.thread_id !== thread) throw new Error("Unverified response");
+  } catch (error) {
+    const status = (error as { status?: number })?.status;
+    if (status === 401 || !deliveries.has(id)) throw error;
+    // A conflict can also mean superseded, unavailable or still being sent.
+    const checked = await decisionStatus(thread, message).catch(() => undefined);
+    if (checked?.state === "open" && status && status < 500) {
+      record.state = "rejected";
+      throw new Error(deliveryLabel("rejected"));
+    }
+    result = !checked || checked.state === "open" ? "unknown" : checked.state;
+  }
+  if (deliveries.get(id) !== record || store.get().needsPairing) return;
+  record.state = result;
+  answered?.(result);
+  if (notify || result !== "sent") {
+    toast(result === "sent" ? "Answer sent to " + (botById(bot)?.name ?? "agent") : deliveryLabel(result), {
+      action: { label: "Open", run: () => { openThread(bot, thread); showChat(); } },
+    });
+  }
+  // A failed read after a confirmed send cannot turn the answer back into a button.
+  await loadToday(true).catch(() => {});
+  if (store.get().threadId === thread) await loadConversation(thread).catch(fail);
+}
 
 /** Send a picked answer (A6) as the owner's next message in that conversation. */
 export async function answerAsk(
@@ -1206,6 +1513,13 @@ export async function answerAsk(
   onPostAnswered?: (result: AskAnswerResult) => void,
   opts: { notify?: boolean } = {},
 ): Promise<void> {
+  if (roomsEnabled("decisions") && askMessageId) {
+    if (!roomsOffered("decisions")) {
+      toast("Answers are paused. Copy any drafts, then reload to check the question.", { error: true });
+      return;
+    }
+    return pickDecision(botId, threadId, askMessageId, text, onPostAnswered, opts.notify !== false);
+  }
   try {
     await api.post(`/api/bots/${encodeURIComponent(botId)}/messages`, {
       text,
@@ -1217,7 +1531,7 @@ export async function answerAsk(
     if ((err as { status?: number })?.status === 409) {
       onPostAnswered?.("already-answered");
       if (opts.notify !== false) toast("Already answered");
-      await loadToday();
+      await loadToday(true);
       if (store.get().threadId === threadId) await loadConversation(threadId);
       return;
     }
@@ -1237,7 +1551,8 @@ export async function answerAsk(
       },
     });
   }
-  await loadToday();
+  // A list requested before the send can still contain this question.
+  await loadToday(true);
   if (store.get().threadId === threadId) await loadConversation(threadId);
 }
 
@@ -1248,30 +1563,42 @@ const T3_PAIR_WINDOW_MS = 24 * 3600_000;
  * Opens the tab synchronously inside the click so phones do not block it.
  */
 export async function openInT3(threadId?: string): Promise<void> {
-  if (saved("t3Warned", "0") !== "1") {
+  const { user, vault, t3Origin } = store.get();
+  // A second owner using the same browser needs their own warning. Remember
+  // only the acknowledgement and time, never a pairing URL or thread id.
+  const scope = user && vault ? "." + vault.id + "." + user.id : "";
+  const eligible = () => {
+    const s = store.get();
+    return user?.role === "owner" && s.user?.id === user.id && s.user.role === "owner"
+      && s.vault?.id === vault?.id && s.t3Available && s.t3Origin === t3Origin;
+  };
+  if (!eligible()) { toast("The T3 connection is no longer available here.", { error: true }); return; }
+  if (saved("t3Warned" + scope, "0") !== "1") {
     const ok = await confirmDialog(
       "Open in T3?",
       "T3 shows everything the agents can do, with a terminal. What you start there does not show in Peers.",
       "Open T3",
     );
     if (!ok) return;
-    persist("t3Warned", "1");
+    if (!eligible()) { toast("Check your access to T3 before opening it.", { error: true }); return; }
+    persist("t3Warned" + scope, "1");
   }
   const tab = window.open("about:blank", "_blank");
   if (tab) tab.opener = null;
   try {
     const links = await api.post<T3Links>("/api/t3/link", threadId ? { thread_id: threadId } : {});
-    const rawPaired = saved("t3Paired", "");
+    if (!eligible()) { tab?.close(); toast("The T3 connection changed.", { error: true }); return; }
+    const rawPaired = saved("t3Paired" + scope, "");
     const pairedAt = rawPaired ? (/^\d+$/.test(rawPaired) ? Number(rawPaired) : Date.parse(rawPaired)) : 0;
     const paired = Number.isFinite(pairedAt) && pairedAt > 0 && Date.now() - pairedAt < T3_PAIR_WINDOW_MS;
     const target = paired ? (links.thread_url ?? links.url) : links.pair_url;
     if (tab) {
-      if (!paired) persist("t3Paired", String(Date.now()));
+      if (!paired) persist("t3Paired" + scope, String(Date.now()));
       tab.location.href = target;
     } else {
       const opened = window.open(target, "_blank", "noopener");
       if (opened) {
-        if (!paired) persist("t3Paired", String(Date.now()));
+        if (!paired) persist("t3Paired" + scope, String(Date.now()));
       } else {
         toast("Allow pop-ups to open T3", { error: true });
       }
@@ -1288,7 +1615,8 @@ export function applyTheme(theme: Theme): void {
   const night = theme === "night" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.dataset.theme = night ? "night" : "day";
   const meta = document.querySelector('meta[name="theme-color"]');
-  meta?.setAttribute("content", night ? "#0E1626" : "#EEF2F7");
+  const tint = roomsEnabled("shell") ? (night ? "#0B1620" : "#F1F6F8") : (night ? "#0E1626" : "#EEF2F7");
+  meta?.setAttribute("content", tint);
 }
 
 export function setTheme(theme: Theme): void {

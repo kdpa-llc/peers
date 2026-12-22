@@ -25,10 +25,10 @@ import { finishAfterMotion } from "../lib/motion.ts";
 import { ApiError, api, q } from "../lib/api.ts";
 import { ago } from "../lib/time.ts";
 import {
-  botById, currentPageHeader, fail, go, goBack, isOrdinaryMode, loadSources, loadTasks, loadTree, rawUrl, resolveRelative, resolveWiki, selectBot, sendMessage, showChat, store, toast, type State,
+  botById, currentPageHeader, fail, go, goBack, isOrdinaryMode, isPhoneTabMode, loadSources, loadTasks, loadToday, loadTree, markSeen, rawUrl, resolveRelative, resolveWiki, selectBot, sendMessage, showChat, store, toast, type State,
 } from "../state.ts";
 import type { PageData } from "../types.ts";
-import { confirmDialog, draftNoteCount, skeletonLines, withButtonLoading } from "./common.ts";
+import { canMarkCurrentPage, confirmDialog, draftNoteCount, skeletonLines, withButtonLoading } from "./common.ts";
 import { crew, syncCrew } from "./crew.ts";
 import { renderDeletedPage } from "./deleted.ts";
 import { commentButton } from "./comments.ts";
@@ -44,7 +44,12 @@ import { renderToday } from "./today.ts";
 import { consumeHomeReentering, deferHomeRedraw, measureHomeChoiceButtons, updateHomeChoiceRest } from "./home.ts";
 import { appHeaderSlot, renderApp } from "./apppage.ts";
 import { levelCounts, levelSwitch, sourcesView } from "./levels.ts";
-import { openCurrentPageMenu, restorePageVersion, revealInFiles, uploadFilesToFolder } from "./menus.ts";
+import { openCurrentPageMenu, openPageHistory, openRoomsChangeSince, restorePageVersion, revealInFiles, uploadFilesToFolder } from "./menus.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
+import { dropDraft, inferredWriter, keepDraft, keptDraft, versionAuthor } from "../lib/rooms-reading.ts";
+import { countLines } from "../lib/rooms-outline.ts";
+import { keptDraftBand, openEditConflict } from "./rooms-reading.ts";
+import { mountRoomsOutline, type RoomsOutlineHandle } from "./rooms-outline.ts";
 import { mountCompanionDock } from "./dock.ts";
 
 let lastRendered = "";
@@ -53,8 +58,46 @@ let entered = "";
 /** The app page on screen, as path@hash. */
 let appShown = "";
 const lineFlashes = new WeakMap<HTMLElement, () => void>();
-let scrollTimer: number | undefined;
+// A jump belongs to one navigation. It is consumed when the destination
+// renders, even if the cited line is metadata with no visible block.
+let pendingJump: { path: string; run: (body: Element, page: PageData) => void } | undefined;
+
+export function cancelPageJump(): void {
+  pendingJump = undefined;
+}
+
+function settlePageJump(): void {
+  const jump = pendingJump;
+  if (!jump) return;
+  const { route, page, pageError, deletedPage, editingPage, showSource } = store.get();
+  if (route.view !== "page" || route.path !== jump.path || pageError || deletedPage || editingPage || showSource) {
+    cancelPageJump();
+    return;
+  }
+  if (page?.path !== jump.path) return;
+  const body = document.querySelector(".page-scroll .page-body");
+  cancelPageJump();
+  if (body) jump.run(body, page);
+}
+
+function queuePageJump(path: string, run: (body: Element, page: PageData) => void): void {
+  const jump = { path, run };
+  pendingJump = jump;
+  // Also cover a link to the page already on screen. A new hash can
+  // precede applyRoute, so wait for the route before inspecting the DOM.
+  requestAnimationFrame(() => {
+    const { route } = store.get();
+    if (pendingJump === jump && route.view === "page" && route.path === path) settlePageJump();
+  });
+}
 let fitPageHeader: (() => void) | undefined;
+
+function dashboardFor(s: State, isSpace: boolean): string | undefined {
+  if (!roomsEnabled("reading") || isSpace || s.route.view !== "page" || s.page?.kind !== "app"
+    || s.page.path !== s.route.path) return undefined;
+  const path = s.page.path;
+  return s.apps.find(root => s.fronts[root] === path && !s.spaceApps.includes(root));
+}
 
 /** Re-measure the ordinary-mode page header synchronously after a shell layout change. */
 export function syncPageHeader(): void {
@@ -90,21 +133,18 @@ export function flashPageTarget(target: HTMLElement, after?: () => void): void {
 }
 
 /** Wait for `path` to load, scroll the narrowest block containing `line` into view, and flash it. */
-export function scrollToLine(path: string, line: number): void {
-  clearTimeout(scrollTimer);
-  let tries = 0;
-  const attempt = (): void => {
-    tries++;
-    const body = store.get().page?.path === path ? document.querySelector(".page-body") : null;
-    const target = body ? pageBlockAtLine(body, line) : undefined;
+export function scrollToLine(path: string, line: number, expectedHash?: string): void {
+  queuePageJump(path, (body, page) => {
+    if (expectedHash && page.hash !== expectedHash) {
+      toast("This page changed. Showing the current file without highlighting a passage.");
+      return;
+    }
+    const target = pageBlockAtLine(body, line);
     if (target) {
       target.scrollIntoView({ block: "center" });
       flashPageTarget(target);
-      return;
     }
-    if (tries < 30) scrollTimer = window.setTimeout(attempt, 100);
-  };
-  scrollTimer = window.setTimeout(attempt, 100);
+  });
 }
 
 function headingSlug(heading: string): string {
@@ -113,21 +153,13 @@ function headingSlug(heading: string): string {
 
 function scrollToHeading(path: string, heading: string): void {
   const id = `h-${headingSlug(heading)}`;
-  clearTimeout(scrollTimer);
-  let tries = 0;
-  const attempt = (): void => {
-    tries++;
-    if (store.get().page?.path === path) {
-      const target = document.getElementById(id);
-      if (target) {
-        target.scrollIntoView({ behavior: "smooth", block: "start" });
-        flashPageTarget(target);
-        return;
-      }
+  queuePageJump(path, (body) => {
+    const target = document.getElementById(id);
+    if (target && body.contains(target)) {
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+      flashPageTarget(target);
     }
-    if (tries < 30) scrollTimer = window.setTimeout(attempt, 100);
-  };
-  scrollTimer = window.setTimeout(attempt, 60);
+  });
 }
 
 export function mountPage(pane: HTMLElement): void {
@@ -171,7 +203,12 @@ export function mountPage(pane: HTMLElement): void {
     const files = e.dataTransfer?.files;
     if (files?.length) void uploadFilesToFolder(folder, files);
   });
-  scroll.addEventListener("scroll", () => head.classList.toggle("scrolled", scroll.scrollTop > 4), { passive: true });
+  scroll.addEventListener("scroll", () => {
+    head.classList.toggle("scrolled", scroll.scrollTop > 4);
+    // Stop translating a note once it has a reading position. WebKit can otherwise
+    // add the last pixels of its entry animation to scrollTop when a menu opens.
+    if (scroll.scrollTop > 0 && store.get().route.view === "page") scroll.firstElementChild?.classList.remove("enter");
+  }, { passive: true });
   pane.append(head, scroll, dropOverlay, mountDock(), mountCompanionDock());
   const needs = mountNeeds();
 
@@ -746,6 +783,7 @@ export function mountPage(pane: HTMLElement): void {
         owner ? (owner.front ?? "") : "",
         owner?.space?.root ?? "",
         owner?.space?.entry ?? "",
+        dashboardFor(s, isSpace) ?? "",
         lvl?.bot.id ?? "",
         lvl?.level ?? "",
         counts?.notes ?? "",
@@ -814,6 +852,7 @@ export function mountPage(pane: HTMLElement): void {
 
   let deferred: number | undefined;
   let activeMargin: NoteMarginHandle | null = null;
+  let activeOutline: RoomsOutlineHandle | null = null;
   let lastOrdinary = isOrdinaryMode(store.get());
   let sourcesRequestedFor = "";
 
@@ -859,6 +898,8 @@ export function mountPage(pane: HTMLElement): void {
     }
     activeMargin?.destroy();
     activeMargin = null;
+    activeOutline?.destroy();
+    activeOutline = null;
     lastOrdinary = isOrdinaryMode(s);
     const keepScroll = key === lastRendered ? scroll.scrollTop : 0;
     const reenteringHome = s.route.view === "today" && consumeHomeReentering();
@@ -909,7 +950,12 @@ export function mountPage(pane: HTMLElement): void {
       appShown = `${s.page.path}@${s.page.hash}`;
       replace(scroll, renderApp(s.page));
     } else {
-      const { content, layoutOverlays } = renderPage(s.page, scroll, (margin) => { activeMargin = margin; });
+      const { content, layoutOverlays, outline } = renderPage(
+        s.page,
+        scroll,
+        (margin) => { activeMargin = margin; },
+      );
+      activeOutline = outline ?? null;
       replace(scroll, content);
       layoutOverlays?.();
       ensureNoteSources();
@@ -927,6 +973,8 @@ export function mountPage(pane: HTMLElement): void {
     }
     if (!ready && entered === key) entered = "";
     scroll.scrollTop = keepScroll;
+    if (pendingJump && s.route.view === "page" && pendingJump.path === s.route.path) settlePageJump();
+    activeOutline?.sync();
     if (keepStripLeft > 0) {
       const nextStrip = scroll.querySelector<HTMLElement>(".team-strip");
       if (nextStrip) nextStrip.scrollLeft = keepStripLeft;
@@ -941,15 +989,39 @@ export function mountPage(pane: HTMLElement): void {
       updateHomeChoiceRest(beforeChoiceBoxes, nextHomeVisible ? nextHome : null);
     }
   };
+  // Agent setup is deliberately stable across ordinary updates. A change of
+  // role is different. Retire the old controls but keep any open text for copying.
+  let lastViewer = store.get().user;
+  store.on(["user"], (s) => {
+    const prev = lastViewer;
+    lastViewer = s.user;
+    if (prev?.id !== s.user?.id) cancelPageJump();
+    if (s.route.view !== "bot" || !s.user || !prev || prev.role === s.user.role) return;
+    const drafts = prev.id === s.user.id
+      ? Array.from(scroll.querySelectorAll<HTMLTextAreaElement>(".bot-settings textarea"))
+          .filter((el) => el.value.trim() && el.getClientRects().length)
+          .map((el) => ({ label: el.getAttribute("aria-label") ?? "Draft", text: el.value }))
+      : [];
+    render();
+    const root = scroll.querySelector(".bot-settings");
+    if (root && drafts.length) {
+      const notice = h("section", { class: "card", role: "status", tabindex: -1 },
+        h("p", null, "Your role changed. Copy any text you want to keep before leaving this page."),
+        ...drafts.map(({ label, text }) => h("textarea", { "aria-label": label, readonly: true, rows: 4 }, text)));
+      root.prepend(notice);
+      notice.focus();
+    }
+  });
   const bodyPageKeys: (keyof State)[] = ["route", "page", "pageError", "deletedPage", "showSource", "editingPage"];
   const headerOnly = new Set<keyof State>([
-    "sourceList", "tree", "owners", "sources", "space", "tool", "notes",
+    "sourceList", "tree", "owners", "sources", "space", "tool", "notes", "fronts", "spaceApps",
     "botCollapsed", "treeCollapsed", "treeMode", "duo", "homeChat",
   ]);
   const pageKeys: (keyof State)[] = [
-    ...bodyPageKeys, ...headerOnly, "layoutTick", "today", "todayError", "tasks", "tasksError", "bots", "demo", "demoHidden", "apps",
+    ...bodyPageKeys, ...headerOnly, "layoutTick", "today", "todayError", "homePins", "tasks", "tasksError", "bots", "demo", "demoHidden", "apps",
   ];
   store.on(pageKeys, (s, changed) => {
+    if (changed.has("route") && (s.route.view !== "page" || pendingJump?.path !== s.route.path)) cancelPageJump();
     if (s.route.view === "needs" && !changed.has("route")) return;
     if (changed.has("sourceList")) sourcesRequestedFor = "";
     if ((s.route.view === "page" || s.route.view === "sources") && !bodyPageKeys.some((key) => changed.has(key))) {
@@ -988,7 +1060,7 @@ export function mountPage(pane: HTMLElement): void {
       updateHeader();
       return;
     }
-    if (changedPageKeys.every((key) => key === "today" || key === "todayError") && s.route.view !== "today") return;
+    if (changedPageKeys.every((key) => key === "today" || key === "todayError" || key === "homePins") && s.route.view !== "today") return;
     if (changedPageKeys.every((key) => key === "tasks" || key === "tasksError") && s.route.view !== "tasks") return;
     // The settings pages hold forms (a sign-in code, instructions being edited): they redraw
     // when you open them, not on live updates or resizes.
@@ -1134,6 +1206,13 @@ function unifiedHeader(spec: PageHeaderSpec): Node {
     }
     const isSpace = lvl?.level === "space" && s.page?.kind === "app" && s.page.path === s.route.path;
     const isApp = s.page?.kind === "app" && s.page.path === s.route.path;
+    // A single agent can own multiple dashboards. The tree may arrive after the file.
+    const dashboard = dashboardFor(s, isSpace);
+    if (dashboard) {
+      folderParts = dashboard.split("/");
+      boldName = folderParts.pop()!;
+      boldReveal = { path: dashboard, isDir: true };
+    }
     const spaceMarking = isSpace && s.space?.path === s.page?.path && s.space?.spaceTools && isCommenting(s);
     let whoEl: HTMLElement;
     if (spec.whoForm === "stacked") {
@@ -1142,6 +1221,9 @@ function unifiedHeader(spec: PageHeaderSpec): Node {
       if (isSpace && spec.spaceStateInSubline) {
         subNode = appHeaderSlot;
         hasSub = true;
+      } else if (dashboard) {
+        subNode = h("span", { class: "page-sub" }, owner ? `Dashboard · ${owner.name}` : "Dashboard");
+        hasSub = true;
       } else {
         const sub = pageSubline({
           kind: "page",
@@ -1149,7 +1231,9 @@ function unifiedHeader(spec: PageHeaderSpec): Node {
           ...(s.page && s.page.path === s.route.path ? { pageKind: s.page.kind } : {}),
           ...(owner ? { owner } : {}),
         });
-        if (sub.text) {
+        const onlyTitle = roomsEnabled("reading") && !!owner && s.page?.kind === "page"
+          && sub.text === stripPageExt(routeParts.at(-1) ?? "");
+        if (sub.text && !onlyTitle) {
           subNode = h("span", { class: "page-sub is-path", title: sub.text },
             h("bdi", { class: "page-sub-text", dir: "ltr" }, sub.text));
           hasSub = true;
@@ -1167,7 +1251,11 @@ function unifiedHeader(spec: PageHeaderSpec): Node {
     const showSpaceComment = isSpace && spec.rightEnd.comment;
     const showAppSlot = !isSpace && isApp && spec.rightEnd.appControls;
     const showNoteTools = (!isApp || spaceMarking) && spec.rightEnd.comment;
-    const spaceButton = showSpaceComment && !spaceMarking && s.space?.path === s.page?.path ? commentButton("header") : null;
+    const noteComment = roomsEnabled("reading") && isPhoneTabMode(s) && s.duo.mode === "none"
+      && s.page?.kind === "page" && !showNoteTools && !isCommenting(s) && canMarkCurrentPage(s);
+    const spaceButton = noteComment || (showSpaceComment && !spaceMarking && s.space?.path === s.page?.path)
+      ? commentButton("header") : null;
+    if (noteComment) spaceButton?.button.classList.add("room-note-comment");
     spaceButton?.update(s);
     const moreBtn = makeMoreBtn();
     const actionChildren = [
@@ -1201,7 +1289,7 @@ function unifiedHeader(spec: PageHeaderSpec): Node {
     return h("div", { class: "page-head-row" }, leftId, switcher, spacer);
   }
 
-  const label = s.route.view === "settings" ? "Settings"
+  const label = s.route.view === "settings" ? (roomsEnabled("account") ? s.vault?.name || "Vault" : "Settings")
     : s.route.view === "tasks" ? "Tasks"
     : s.route.view === "bot" ? `${botById(s.route.id)?.name ?? "Agent"} · settings`
     : "Today";
@@ -1213,13 +1301,18 @@ function header(): Node {
   return unifiedHeader(currentPageHeader(store.get()));
 }
 
-function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: NoteMarginHandle) => void): {
-  content: Node; layoutOverlays?: () => void;
+function renderPage(
+  page: PageData,
+  scroll: HTMLElement,
+  onMargin: (margin: NoteMarginHandle) => void,
+): {
+  content: Node; layoutOverlays?: () => void; outline?: RoomsOutlineHandle;
 } {
   const s = store.get();
   // PDFs and images are white paper in both themes: marks on them keep the day ink.
   const frame = h("div", { class: ["page-frame", page.kind === "page" && "note-frame", (page.kind === "pdf" || page.kind === "image" || page.kind === "svg") && "on-paper"] });
-  const author = botById(page.author);
+  const verifyWriter = roomsEnabled("reading") || roomsEnabled("decisions");
+  const author = verifyWriter ? undefined : botById(page.author);
   const fileName = page.path.split("/").pop()!;
   let title = stripPageExt(fileName);
   const hasSource = (page.kind === "page" || page.kind === "text") && page.content !== undefined;
@@ -1237,7 +1330,7 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
       parsedBlocks = parsedBlocks.filter((_, i) => i !== firstContent);
     }
   }
-  const plainWho = page.author === "external" ? "Edited outside Peers" : page.author_name === "you" ? "You" : page.author_name;
+  const plainWho = verifyWriter ? versionAuthor(page) : page.author === "external" ? "Edited outside Peers" : page.author_name === "you" ? "You" : page.author_name;
   const canEdit = hasSource && !page.readonly && !page.source;
   const editBtn = (): HTMLElement | null => canEdit
     ? h("button", {
@@ -1261,12 +1354,37 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
         onclick: () => store.set({ showSource: !store.get().showSource, editingPage: false, tool: "read" }),
       }, icon("code", 13), fileName)
     : null;
-  const metaActions = [editBtn(), srcBtn()].filter((el): el is HTMLElement => Boolean(el));
+  const rooms = roomsEnabled("reading");
+  // The page menu keeps View source a single step away in the reading view.
+  const roomTitle = rooms && hasSource && !s.editingPage && !s.showSource;
+  const metaActions = roomTitle ? [] : [editBtn(), srcBtn()].filter((el): el is HTMLElement => Boolean(el));
+  // Rooms reading: under the title, author when known, time, and History (SPEC §6, Page and discussion).
+  const historyLink = (): HTMLElement | null => rooms && hasSource && page.hash
+    ? h("button", {
+        class: "src-btn rooms-history-btn",
+        type: "button",
+        dataset: { tap: "extended" },
+        "aria-label": `History of ${fileName}`,
+        onclick: (e: MouseEvent) => void openPageHistory(page, e.currentTarget as HTMLElement),
+      }, icon("history", 13), "History")
+    : null;
+  const comparisonLink = (): HTMLElement | null => rooms && hasSource && page.hash && page.compare
+    ? h("button", {
+        class: "src-btn rooms-compare-btn", type: "button",
+        title: "Compare the last two kept versions",
+        onclick: () => void openRoomsChangeSince(page.path, page.compare!.base_n),
+      }, page.compare.single ? "1 change" : "Last change")
+    : null;
+  let outlineHandle: RoomsOutlineHandle | undefined;
+  let outlineTrigger: HTMLButtonElement | null = null;
   const plainMeta = (): (Node | null)[] => [
     author ? crew(author, 22) : null,
     h("span", null, plainWho),
     h("span", { "aria-hidden": "true" }, "·"),
     h("span", { title: page.updated_at }, ago(page.updated_at)),
+    comparisonLink(),
+    historyLink(),
+    outlineTrigger,
     metaActions.length ? h("div", { class: "page-meta-actions" }, metaActions) : null,
   ];
   const meta = h("div", { class: "page-meta" });
@@ -1279,8 +1397,12 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
   if (s.editingPage && canEdit) {
     detachInk();
     replace(meta, ...plainMeta());
-    const initialText = page.content ?? "";
-    const baseHash = page.hash;
+    const original = page.content ?? "";
+    let initialText = rooms ? original.replace(/\r\n?/g, "\n") : original;
+    // Rooms reading: a draft kept after a save conflict comes back with its original base,
+    // so saving it rechecks against the version it was written over.
+    const kept = rooms ? keptDraft(page.path) : undefined;
+    let baseHash = kept ? kept.baseHash : page.hash;
     const statusLabel = h("span", { class: "page-editor-status muted" }, "No changes");
     const staleNotice = h("div", { class: "page-editor-stale hidden", role: "status" },
       icon("alert", 14),
@@ -1290,9 +1412,13 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
       spellcheck: "true",
       "aria-label": `Edit ${fileName}`,
     }) as HTMLTextAreaElement;
-    textarea.value = initialText;
+    textarea.value = kept ? kept.text : initialText;
     const updateDirty = (): void => {
       const dirty = textarea.value !== initialText;
+      if (rooms) {
+        if (dirty) keepDraft(page.path, textarea.value, baseHash);
+        else dropDraft(page.path);
+      }
       statusLabel.textContent = dirty ? "Unsaved changes" : "No changes";
       saveBtn.disabled = !dirty;
     };
@@ -1301,28 +1427,50 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
         const ok = await confirmDialog("Discard unsaved changes?", "Your edits to this page have not been saved.", "Discard", true);
         if (!ok) return;
       }
+      dropDraft(page.path);
       store.set({ editingPage: false });
     };
     const save = async (forceOverwrite = false): Promise<void> => {
+      const submitted = textarea.value;
+      const draft = keptDraft(page.path);
+      if (rooms && !baseHash) { toast("Check the latest version before saving.", { error: true }); return; }
       try {
         const saved = await api.put<PageData>("/api/file", {
           path: page.path,
-          content: textarea.value,
+          content: rooms && original.includes("\r\n") && !/(^|[^\r])\n/.test(original)
+            ? submitted.replace(/\n/g, "\r\n") : submitted,
           ...(!forceOverwrite && baseHash ? { expect_hash: baseHash } : {}),
         });
-        store.set({ page: saved, editingPage: false, pageError: null });
+        // A delayed acknowledgement must not replace a different page or
+        // discard additional input made after Save was pressed.
+        const here = !rooms || (textarea.isConnected && store.get().page?.path === page.path);
+        const latest = keptDraft(page.path);
+        const typedMore = rooms && here && submitted !== textarea.value;
+        if (typedMore) {
+          initialText = submitted;
+          baseHash = saved.hash;
+          keepDraft(page.path, textarea.value, baseHash);
+          statusLabel.textContent = "Earlier edits saved. Newer changes are unsaved.";
+        } else {
+          if (draft === latest) dropDraft(page.path);
+          if (here) store.set({ page: saved, editingPage: false, pageError: null });
+        }
         void loadTree().catch(() => {});
         void loadTasks().catch(() => {});
         const undoN = saved.previous_version;
         toast(
-          "Saved",
-          undoN !== undefined && saved.hash
+          typedMore ? "Earlier edits saved" : "Saved",
+          !typedMore && undoN !== undefined && saved.hash
             ? { action: { label: "Undo", run: () => void restorePageVersion(saved.path, undoN, saved.hash!) } }
             : undefined,
         );
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
           staleNotice.classList.remove("hidden");
+          if (rooms) {
+            reviewConflict();
+            return;
+          }
           const overwrite = await confirmDialog(
             "Page changed elsewhere",
             "This page was modified on disk after you started editing. Overwrite it with your version?",
@@ -1335,11 +1483,42 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
         fail(err);
       }
     };
+    // Rooms reading: both lines on a conflict, never a guessed merge or a blind overwrite.
+    const reviewConflict = (): void => {
+      if (!textarea.isConnected) return;
+      void openEditConflict({
+        path: page.path,
+        draft: textarea.value,
+        onReturn: () => { if (textarea.isConnected) textarea.focus(); },
+        onReadLatest: (latest) => {
+          if (!textarea.isConnected) return;
+          keepDraft(page.path, textarea.value, baseHash);
+          store.set({ page: latest, editingPage: false, pageError: null });
+        },
+        onSaveOver: async (latestHash) => {
+          if (!textarea.isConnected) return;
+          baseHash = latestHash;
+          await save(false);
+        },
+      });
+    };
+    if (rooms) {
+      staleNotice.append(h("button", {
+        type: "button",
+        class: "btn quiet small",
+        dataset: { tap: "extended" },
+        onclick: () => reviewConflict(),
+      }, "Compare"));
+    }
+    if (kept) {
+      staleNotice.classList.remove("hidden");
+      staleNotice.querySelector("span")!.textContent = "Your kept draft is back. Saving checks it against the newest version first.";
+    }
     const cancelBtn = h("button", { type: "button", class: "btn small", onclick: () => void cancel() }, "Cancel") as HTMLButtonElement;
     const saveBtn = h("button", {
       type: "button",
       class: "btn small primary",
-      disabled: true,
+      disabled: !kept,
       onclick: () => void withButtonLoading(saveBtn, () => save(false), "Saving…"),
     }, "Save") as HTMLButtonElement;
     textarea.addEventListener("input", updateDirty);
@@ -1352,7 +1531,12 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
         void cancel();
       }
     });
-    queueMicrotask(() => textarea.focus());
+    queueMicrotask(() => {
+      // Setting .value moves the insertion point to the end, hiding the
+      // beginning of a long note when the keyboard opens.
+      if (rooms && !kept) textarea.setSelectionRange(0, 0);
+      textarea.focus();
+    });
     const editor = h("div", { class: "page-editor" },
       staleNotice,
       h("div", { class: "page-editor-bar" },
@@ -1369,15 +1553,40 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
     return { content: frame };
   }
   if (page.change) {
-    // What changed since you last looked. Opening the page counts as looking, so the marks
-    // show this time and not the next; "Hide marks" clears them now.
     const c = page.change;
-    const by = c.author === "external" ? "something outside Peers" : c.author_name;
+    const explicitReview = roomsEnabled("decisions") && c.outside_scope;
+    const seenBtn = explicitReview && page.hash ? h("button", {
+      type: "button", class: "btn quiet room-mark-seen",
+      onclick: async (event: Event) => {
+        const button = event.currentTarget as HTMLButtonElement;
+        button.disabled = true;
+        const ok = await markSeen(page.path, page.hash!);
+        if (button.isConnected) {
+          if (ok) button.replaceWith(h("span", { role: "status" }, "This version marked seen"));
+          else {
+            button.disabled = false;
+            toast("Couldn’t mark this version seen. Check the latest file before trying again.", { error: true });
+          }
+        }
+        void loadToday(true).catch(() => {});
+      },
+    }, "Mark this version seen") : null;
+    const inferred = verifyWriter && inferredWriter(c.author);
+    const by = inferred ? "the file" : c.author === "external" ? "something outside Peers" : c.author_name;
     const blocks = !c.created && c.hunks.length > 0
       ? ` · ${c.hunks.length} ${c.hunks.length === 1 ? "block" : "blocks"}`
       : "";
-    const summary = `${c.created ? "New" : "Changed"} by ${by} · ${ago(c.at)}${blocks}`;
-    const canUndo = !c.created && !page.readonly && c.base_n !== undefined && !!page.hash;
+    const who = inferred ? " · " + versionAuthor(c) : " by " + by;
+    const summary = `${c.created ? "New" : "Changed"}${who} · ${ago(c.at)}${blocks}`;
+    const canUndo = !rooms && !c.created && !page.readonly && c.base_n !== undefined && !!page.hash;
+    const reviewBtn = rooms && !c.created && c.base_n !== undefined && hasSource
+      ? h("button", {
+          type: "button",
+          class: "btn quiet small rooms-review-btn",
+          dataset: { tap: "extended" },
+          onclick: () => void openRoomsChangeSince(page.path, c.base_n!),
+        }, "Review change")
+      : null;
     const undoBtn = canUndo
       ? h("button", {
           type: "button",
@@ -1387,7 +1596,7 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
             const btn = e.currentTarget as HTMLButtonElement;
             const confirmed = await confirmDialog(
               "Undo change?",
-              `Put this page back to how it was before ${by} changed it?`,
+              inferred ? "Put this page back to the previous version?" : `Put this page back to how it was before ${by} changed it?`,
               "Undo change",
             );
             if (!confirmed) return;
@@ -1399,9 +1608,12 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
       : null;
     meta.append(h("span", { class: "changed-note", role: "status" },
       h("span", null, summary),
-      c.outside_scope ? h("span", { class: "warn-tag", title: "Outside the folders this agent is asked to write in" }, "outside its folder") : null,
+      c.outside_scope ? h("span", { class: "warn-tag", title: "Outside the folders this agent is asked to write in" },
+        verifyWriter ? "Check this revision" : "outside its folder") : null,
+      reviewBtn,
+      seenBtn,
       undoBtn,
-      !c.created && page.kind === "page" && c.hunks.length > 0 ? h("button", {
+      !explicitReview && !c.created && page.kind === "page" && c.hunks.length > 0 ? h("button", {
         type: "button",
         class: "btn quiet small",
         dataset: { tap: "extended" },
@@ -1411,10 +1623,11 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
           replace(meta, ...plainMeta());
         },
       }, "Hide marks") : null));
-    const eBtn = editBtn();
-    if (eBtn) meta.append(eBtn);
-    const btn = srcBtn();
-    if (btn) meta.append(btn);
+    const quick = reviewBtn ? null : comparisonLink();
+    if (quick) meta.append(quick);
+    const hBtn = reviewBtn ? null : historyLink();
+    if (hBtn) meta.append(hBtn);
+    if (!roomTitle) meta.append(...metaActions);
   } else {
     replace(meta, ...plainMeta());
   }
@@ -1448,6 +1661,21 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
     }));
     // A page new since you looked is all new: the chip says so, without marking every line.
     if (page.change && !page.change.created) markChanges(body, page);
+    if (rooms) {
+      const outline = mountRoomsOutline({
+        body,
+        scroll,
+        lineCount: countLines(page.content),
+        onJumpFlash: (target) => flashPageTarget(target),
+      });
+      if (outline) {
+        outlineHandle = outline;
+        outlineTrigger = outline.trigger;
+        const historyBtn = meta.querySelector(".rooms-history-btn");
+        if (historyBtn) historyBtn.after(outline.trigger);
+        else meta.append(outline.trigger);
+      }
+    }
   } else if (page.kind === "image" || page.kind === "svg") {
     body.classList.add("image-view");
     body.append(h("img", { src: rawUrl(page.path), alt: title, draggable: "false", class: "image-target" }));
@@ -1482,7 +1710,18 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
       h("div", null, h("div", null, page.path.split("/").pop()), h("a", { href: rawUrl(page.path) }, "Download"))));
   }
 
-  frame.append(h("h1", { class: ["page-title", isDupDisplay && "is-dup-title"] }, displayTitle), meta);
+  const heading = h("h1", { class: ["page-title", !roomTitle && isDupDisplay && "is-dup-title"] }, displayTitle);
+  frame.append(roomTitle ? h("div", { class: "room-page-name" }, heading, editBtn()) : heading, meta);
+  const keptHere = rooms && canEdit ? keptDraft(page.path) : undefined;
+  if (keptHere) {
+    frame.append(keptDraftBand(page.path, keptHere.at,
+      () => store.set({ editingPage: true, showSource: false, tool: "read" }),
+      async () => {
+        const ok = await confirmDialog("Discard your kept draft?", "Your unsaved edits to this page will be gone.", "Discard", true);
+        if (ok) dropDraft(page.path);
+        return ok;
+      }));
+  }
   if (page.source) {
     frame.append(h("div", { class: "readonly-chip", role: "note" }, icon("lock", 12), "A source. Agents do not change it."));
   } else if (page.readonly) {
@@ -1504,9 +1743,9 @@ function renderPage(page: PageData, scroll: HTMLElement, onMargin: (margin: Note
   if (isOrdinaryMode(s) && page.kind === "page") {
     const layout = h("div", { class: "page-note-layout" }, frame);
     onMargin(mountNoteMargin({ page, layout, body, scroll }));
-    return { content: layout, layoutOverlays };
+    return { content: layout, layoutOverlays, ...(outlineHandle ? { outline: outlineHandle } : {}) };
   }
-  return { content: frame, layoutOverlays };
+  return { content: frame, layoutOverlays, ...(outlineHandle ? { outline: outlineHandle } : {}) };
 }
 
 function markChanges(body: HTMLElement, page: PageData): void {

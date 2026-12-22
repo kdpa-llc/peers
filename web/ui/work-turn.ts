@@ -12,6 +12,7 @@ import { trimThinkingTail, type WorkPhase } from "../lib/chat.ts";
 import { h } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { createBlockRenderer, type BlockRenderer, type RenderHooks } from "../lib/md-dom.ts";
+import { roomsEnabled } from "../lib/rooms.ts";
 import { stepIconName } from "../lib/runs.ts";
 import type { BotStatus, LiveStep } from "../types.ts";
 import { crew } from "./crew.ts";
@@ -73,6 +74,9 @@ export type WorkTurnModel = {
   text: string;
   showAvatar: boolean;
   renderHooks: RenderHooks;
+  /** Optional scoped Stop handler for this specific live conversation (Rooms Team). */
+  stopping?: boolean;
+  onStop?: () => void;
 };
 
 export interface WorkTurnController {
@@ -131,6 +135,8 @@ export function createWorkTurn(
   const metaEl = h("span", { class: "work-meta", dataset: { liveStartedAt: lastStartedAt } });
   const caretEl = h("span", { class: "run-line-caret", "aria-hidden": "true" }, icon("chevronDown", 12));
 
+  const rooms = roomsEnabled("team");
+  const statusEl = h("span", { class: "rooms-work-phase" }, "Working");
   const lineBtn = h("button", {
     type: "button",
     class: "run-line work-line",
@@ -138,9 +144,26 @@ export function createWorkTurn(
     "aria-expanded": "false",
     "aria-controls": detailId,
     "aria-disabled": "true",
-  }, dotEl, labelEl, metaEl, caretEl) as HTMLButtonElement;
+  }, ...(rooms
+    ? [h("span", { class: "rooms-work-status" }, dotEl, statusEl, metaEl, caretEl), labelEl]
+    : [dotEl, labelEl, metaEl, caretEl])) as HTMLButtonElement;
 
-  const workBlock = h("div", { class: "run-block work-block" }, lineBtn);
+  const stopDotEl = h("span", { class: "rooms-stop-dot", "aria-hidden": "true" });
+  const stopTextEl = h("span", null, "Stop");
+  const stopBtn = h("button", {
+    type: "button",
+    class: "rooms-turn-stop hidden",
+    dataset: { tap: "extended", roomsStopThread: initial.threadId },
+    "aria-label": `Stop ${initial.bot.name}`,
+    onclick: (e: MouseEvent) => {
+      e.stopPropagation();
+      if (!current.stopping) current.onStop?.();
+    },
+  }, stopDotEl, stopTextEl) as HTMLButtonElement;
+  const stopHintEl = h("div", { class: "rooms-turn-hint hidden" }, "Stop won’t undo saved edits.");
+  const workHead = h("div", { class: "rooms-work-head" }, lineBtn, stopBtn);
+
+  const workBlock = h("div", { class: "run-block work-block" }, rooms ? workHead : lineBtn, rooms ? stopHintEl : null);
   const botText = h("div", { class: "bot-text" }, workBlock);
 
   const root = h("div", {
@@ -479,8 +502,32 @@ export function createWorkTurn(
       }
     }
 
+    if (rooms) {
+      const state = model.stopping ? "Stopping…" : model.phase === "sending" ? "Sending…"
+        : model.phase === "settling" ? "Finishing…" : "Working";
+      if (statusEl.textContent !== state) statusEl.textContent = state;
+      labelEl.classList.toggle("hidden", !model.label || model.label === state);
+    }
+
     // Elapsed clock
     tick();
+
+    // Scoped inline Stop button (Rooms Team): visible during live work on this thread.
+    const showStop = Boolean(roomsEnabled("team") && model.onStop && model.phase === "working");
+    stopBtn.classList.toggle("hidden", !showStop);
+    stopHintEl.classList.toggle("hidden", !showStop);
+    if (showStop) {
+      const stopping = Boolean(model.stopping);
+      stopBtn.disabled = stopping;
+      stopBtn.classList.toggle("is-stopping", stopping);
+      stopBtn.setAttribute("aria-busy", stopping ? "true" : "false");
+      stopBtn.setAttribute("aria-label", stopping ? `Stopping ${model.bot.name}` : `Stop ${model.bot.name}`);
+      const nextStopText = stopping ? "Stopping…" : "Stop";
+      if (stopTextEl.textContent !== nextStopText) stopTextEl.textContent = nextStopText;
+      root.classList.toggle("is-stopping", stopping);
+    } else {
+      root.classList.remove("is-stopping");
+    }
 
     // Detail card (steps + thinking)
     syncDetail();

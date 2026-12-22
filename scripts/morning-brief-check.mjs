@@ -524,6 +524,7 @@ export async function runMorningBriefJourney(pw = loadPlaywright(), stage = (_na
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   if (process.argv[2] === "--compare") {
-    await compareOff(loadPlaywright(), process.argv[3] ?? "6ef7c6e", process.argv[4] ? [process.argv[4]] : ENGINES);
+    if (!process.argv[3]) throw new Error("Usage: node scripts/morning-brief-check.mjs --compare <base commit> [engine]");
+    await compareOff(loadPlaywright(), process.argv[3], process.argv[4] ? [process.argv[4]] : ENGINES);
   } else await runMorningBriefJourney();
 }
