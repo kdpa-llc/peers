@@ -1,10 +1,10 @@
-# Peers in one container (ADR 0004): the vault server, the agents' T3, Claude Code and
-# Codex. The container sees only /vault (the vault folder) and /state (app state and the
-# agents' sign-ins), both mounted from the host. Build and run it with `peers up`.
+# Peers in one container (ADR 0004, ADR 0015): the vault server, the agents' T3, Claude Code,
+# Codex and Antigravity. The container sees only /vault (the vault folder) and /state (app state
+# and the agents' sign-ins), both mounted from the host. Build and run it with `peers up`.
 # bubblewrap sandboxes app servers inside it (ADR 0007): they never see /state.
 FROM docker.io/library/node:24-trixie-slim
 
-ARG T3_VERSION=0.1.7
+ARG T3_VERSION=0.1.13
 ARG TARGETARCH
 
 RUN apt-get update \
@@ -22,8 +22,24 @@ RUN set -eu; \
     mkdir -p /opt/t3; tar -xzf "${archive}" -C /opt/t3 --strip-components=1; rm "${archive}"; \
     /opt/t3/t3 --version
 
-# The agents' tools. Their sign-ins live in /state/agents, never in the image.
+# The agents' tools. Their sign-ins live in /state, never in the image.
 RUN npm install -g @anthropic-ai/claude-code @openai/codex && npm cache clean --force
+
+# Google Antigravity CLI, checked against its release manifest SHA-512.
+RUN set -eu; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in arm64) key=linux_arm64 ;; amd64) key=linux_amd64 ;; *) echo "unsupported arch" >&2; exit 1 ;; esac; \
+    manifest="$(curl -fsSL "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/${key}.json")"; \
+    eval "$(printf '%s' "$manifest" | node -e 'const m=JSON.parse(require("fs").readFileSync(0,"utf8")); if(!/^https:\/\/storage\.googleapis\.com\/antigravity-public\/antigravity-cli\//.test(m.url)||!/^[a-f0-9]{128}$/i.test(m.sha512)) process.exit(1); console.log(`url=${JSON.stringify(m.url)}\nsha512=${JSON.stringify(m.sha512.toLowerCase())}`);')"; \
+    cd /tmp; \
+    curl -fsSL "$url" -o antigravity.tar.gz; \
+    echo "${sha512}  antigravity.tar.gz" | sha512sum -c -; \
+    entry="$(tar -tzf antigravity.tar.gz | grep -E '^(?:\./)?antigravity$' | head -n1)"; \
+    test -n "$entry"; \
+    tar -xOzf antigravity.tar.gz "$entry" > /usr/local/bin/antigravity; \
+    chmod 0755 /usr/local/bin/antigravity; \
+    ln -sf /usr/local/bin/antigravity /usr/local/bin/agy; \
+    rm -f antigravity.tar.gz; \
+    test -x /usr/local/bin/agy
 
 WORKDIR /app
 # The app as npm would install it: compiled JavaScript, the web client and the demo vault.
@@ -38,6 +54,7 @@ COPY examples ./examples
 RUN mkdir -p /vault /state && chown node:node /vault /state
 USER node
 ENV HOME=/home/node \
+    PEERS_VAULT=/vault \
     PEERS_STATE_DIR=/state/vaults \
     PEERS_AGENT_HOMES=/state/agents \
     PEERS_T3_BIN=/opt/t3/t3 \

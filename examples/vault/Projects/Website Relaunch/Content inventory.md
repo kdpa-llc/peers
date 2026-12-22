@@ -9,3 +9,5 @@
 | Blog index | Draft | Maya | Keep top 20 posts |
 
 Old pages to retire: *Careers (2019)*, *Press kit*, *Events*.
+
+Status summary: 2 of 5 pages approved (Home, Contact), 2 in draft (About, Blog index), 1 blocked on legal (Pricing). Sources: [[Sources/Email - Maya mobile QA update|Maya's QA email]], [[Sources/Call - Legal pricing review|Legal call transcript]].

@@ -1,0 +1,16 @@
+{
+  "projection": {
+    "thread": {
+      "id": "th-sparse-001",
+      "title": "Minimal projection"
+    },
+    "messages": [
+      {
+        "id": "msg-sparse-1",
+        "role": "assistant",
+        "text": "Done.",
+        "createdAt": "2026-11-06T12:00:00.000Z"
+      }
+    ]
+  }
+}

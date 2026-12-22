@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kdpa-llc.github.io/peers/specs/space-location.schema.json",
+  "title": "Space note location",
+  "description": "Optional location in an open-page request from an app. A one-based source line belongs to the exact file bytes whose SHA-256 is supplied. Invalid locations leave ordinary page navigation intact.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["line", "hash"],
+  "properties": {
+    "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "hash": { "type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64 }
+  }
+}

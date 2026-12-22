@@ -22,10 +22,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The supported floor: Node 22.13 is the first release with node:sqlite unflagged.
+      # Node 22.16 is the first release with both unflagged node:sqlite and FTS5 (ADR 0022).
       - uses: actions/setup-node@v7
         with:
-          node-version: '22.13.0'
+          node-version: '22.16.0'
           cache: npm
 
       - run: npm ci
@@ -37,7 +37,7 @@ jobs:
         run: npm run build
 
       - name: Tests
-        run: npm test
+        run: npm test -- --test-reporter=spec
 
       # Pack, install in a clean folder, and run the installed command and server.
       - name: Installed package smoke test

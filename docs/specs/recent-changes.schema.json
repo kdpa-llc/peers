@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kdpa-llc.github.io/peers/specs/recent-changes.schema.json",
+  "title": "Home recent changes",
+  "description": "Recent changes on Home. Both lists are independently limited to the 30 newest visible files unread by this viewer. When the all-files list already contains only notes, or no notes are unread, recent_notes is omitted.",
+  "type": "object",
+  "required": [
+    "changes"
+  ],
+  "properties": {
+    "changes": {
+      "type": "array",
+      "maxItems": 30,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/change"
+      }
+    },
+    "recent_notes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 30,
+      "uniqueItems": true,
+      "items": {
+        "allOf": [
+          {
+            "$ref": "#/$defs/change"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "page"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "change": {
+      "type": "object",
+      "required": [
+        "path",
+        "kind",
+        "author",
+        "author_name",
+        "created",
+        "at"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "author": {
+          "type": "string"
+        },
+        "author_name": {
+          "type": "string"
+        },
+        "created": {
+          "type": "boolean"
+        },
+        "at": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

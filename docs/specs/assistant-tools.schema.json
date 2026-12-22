@@ -1,0 +1,273 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kdpa-llc.github.io/peers/specs/assistant-tools.schema.json",
+  "title": "Outside assistant tool call",
+  "description": "Validated MCP tools/call payload for outside assistants (Grok Bot and Claude). Each call selects one of seven bounded tools with no extra arguments. Line references are 1-based within the shared text only. Omitted material does not occupy a line. Only shares that allow task changes disclose the vault time zone.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "arguments"],
+  "properties": {
+    "name": {
+      "enum": [
+        "peers_list_spaces",
+        "peers_search",
+        "peers_read",
+        "peers_list_tasks",
+        "peers_propose_capture",
+        "peers_propose_task_change",
+        "peers_proposal_status"
+      ]
+    },
+    "arguments": { "type": "object" }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "name": { "const": "peers_list_spaces" },
+        "arguments": { "$ref": "#/$defs/peers_list_spaces" }
+      }
+    },
+    {
+      "properties": {
+        "name": { "const": "peers_search" },
+        "arguments": { "$ref": "#/$defs/peers_search" }
+      }
+    },
+    {
+      "properties": {
+        "name": { "const": "peers_read" },
+        "arguments": { "$ref": "#/$defs/peers_read" }
+      }
+    },
+    {
+      "properties": {
+        "name": { "const": "peers_list_tasks" },
+        "arguments": { "$ref": "#/$defs/peers_list_tasks" }
+      }
+    },
+    {
+      "properties": {
+        "name": { "const": "peers_propose_capture" },
+        "arguments": { "$ref": "#/$defs/peers_propose_capture" }
+      }
+    },
+    {
+      "properties": {
+        "name": { "const": "peers_propose_task_change" },
+        "arguments": { "$ref": "#/$defs/peers_propose_task_change" }
+      }
+    },
+    {
+      "properties": {
+        "name": { "const": "peers_proposal_status" },
+        "arguments": { "$ref": "#/$defs/peers_proposal_status" }
+      }
+    }
+  ],
+  "$defs": {
+    "opaque_id": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 160,
+      "pattern": "^[A-Za-z0-9_-]{8,160}$"
+    },
+    "cursor": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[A-Za-z0-9_-]{1,512}$"
+    },
+    "date": {
+      "type": "string",
+      "format": "date",
+      "minLength": 10,
+      "maxLength": 10,
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "time_zone": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "pattern": "^[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)*$"
+    },
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "\\S"
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "not": { "pattern": "[\\r\\n]" },
+      "pattern": "\\S"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
+      "pattern": "\\S"
+    },
+    "peers_list_spaces": {
+      "type": "object",
+      "description": "List explicitly shared spaces with owner-selected labels, opaque space_id handles, and supported actions.",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "peers_search": {
+      "type": "object",
+      "description": "Search approved text within this grant, returning bounded excerpts with 1-based source line references.",
+      "additionalProperties": false,
+      "required": ["query"],
+      "properties": {
+        "query": {
+          "$ref": "#/$defs/query",
+          "description": "Plain text search query (1-128 characters)."
+        },
+        "space_id": {
+          "$ref": "#/$defs/opaque_id",
+          "description": "Optional opaque space identifier from peers_list_spaces."
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor",
+          "description": "Optional opaque pagination cursor from an earlier page."
+        }
+      }
+    },
+    "peers_read": {
+      "type": "object",
+      "description": "Read an approved passage from one shared space, including its title, revision handle, and 1-based source line range.",
+      "additionalProperties": false,
+      "required": ["space_id"],
+      "properties": {
+        "space_id": {
+          "$ref": "#/$defs/opaque_id",
+          "description": "Opaque space identifier from peers_list_spaces."
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor",
+          "description": "Optional opaque pagination cursor from an earlier read."
+        }
+      }
+    },
+    "peers_list_tasks": {
+      "type": "object",
+      "description": "List open tasks within shared spaces with version-bound task_ref handles and 1-based source line references.",
+      "additionalProperties": false,
+      "properties": {
+        "space_id": {
+          "$ref": "#/$defs/opaque_id",
+          "description": "Optional opaque space identifier from peers_list_spaces."
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor",
+          "description": "Optional opaque pagination cursor from an earlier page."
+        }
+      }
+    },
+    "peers_propose_capture": {
+      "type": "object",
+      "description": "Propose a plain note or single-line undated task draft for owner review in Peers against a reviewed space revision.",
+      "additionalProperties": false,
+      "required": ["space_id", "revision", "kind", "text", "request_id"],
+      "properties": {
+        "space_id": {
+          "$ref": "#/$defs/opaque_id",
+          "description": "Opaque space identifier for the capture destination."
+        },
+        "revision": {
+          "$ref": "#/$defs/opaque_id",
+          "description": "Opaque revision handle from an earlier read."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["note", "task"],
+          "description": "Draft kind: plain note or undated single-line task checkbox."
+        },
+        "text": {
+          "$ref": "#/$defs/text",
+          "description": "One line of plain text, up to 500 characters. No links, markup or mentions."
+        },
+        "request_id": {
+          "$ref": "#/$defs/opaque_id",
+          "description": "Caller-generated idempotency key (8-160 ASCII letters, digits, underscore, or hyphen)."
+        },
+        "reason": {
+          "$ref": "#/$defs/reason",
+          "description": "Optional short explanation for owner review (1-240 characters)."
+        }
+      }
+    },
+    "peers_propose_task_change": {
+      "type": "object",
+      "description": "Propose completing or rescheduling one known open task for owner review in Peers against a reviewed revision.",
+      "additionalProperties": false,
+      "required": ["task_ref", "revision", "operation", "request_id"],
+      "properties": {
+        "task_ref": {
+          "$ref": "#/$defs/opaque_id",
+          "description": "Opaque version-bound task reference from peers_list_tasks."
+        },
+        "revision": {
+          "$ref": "#/$defs/opaque_id",
+          "description": "Opaque revision handle from an earlier read or task list."
+        },
+        "operation": {
+          "type": "string",
+          "enum": ["done", "reschedule"],
+          "description": "Requested task change."
+        },
+        "date": {
+          "$ref": "#/$defs/date",
+          "description": "Target calendar date YYYY-MM-DD (required when operation is reschedule; omit when done)."
+        },
+        "time_zone": {
+          "$ref": "#/$defs/time_zone",
+          "description": "IANA vault time zone (1-96 characters; required when operation is reschedule; omit when done)."
+        },
+        "field": {
+          "type": "string",
+          "enum": ["scheduled"],
+          "description": "Target planning field, always 'scheduled' (required when operation is reschedule; omit when done)."
+        },
+        "request_id": {
+          "$ref": "#/$defs/opaque_id",
+          "description": "Caller-generated idempotency key (8-160 ASCII letters, digits, underscore, or hyphen)."
+        },
+        "reason": {
+          "$ref": "#/$defs/reason",
+          "description": "Optional short explanation for owner review (1-240 characters)."
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "operation": { "const": "done" },
+            "date": false,
+            "time_zone": false,
+            "field": false
+          }
+        },
+        {
+          "properties": {
+            "operation": { "const": "reschedule" }
+          },
+          "required": ["date", "time_zone", "field"]
+        }
+      ]
+    },
+    "peers_proposal_status": {
+      "type": "object",
+      "description": "Check the review status of one proposal created by this connection.",
+      "additionalProperties": false,
+      "required": ["proposal_id"],
+      "properties": {
+        "proposal_id": {
+          "$ref": "#/$defs/opaque_id",
+          "description": "Opaque proposal identifier returned when proposing a change."
+        }
+      }
+    }
+  }
+}

@@ -33,7 +33,11 @@
         "green",
         "violet",
         "slate",
-        "orange"
+        "orange",
+        "red",
+        "sky",
+        "brown",
+        "yellow"
       ]
     },
     "instructions": {
@@ -46,12 +50,13 @@
         "null"
       ],
       "additionalProperties": false,
-      "description": "Which of the bots' T3 providers runs this bot (ADR 0003). Older definitions may name claude-code (read as claude), openai (read as codex), openrouter or scripted (ignored).",
+      "description": "Which of the bots' T3 providers runs this bot (ADR 0003, ADR 0015). Older definitions may name claude-code (read as claude), openai (read as codex), openrouter or scripted (ignored).",
       "properties": {
         "provider": {
           "enum": [
             "claude",
             "codex",
+            "antigravity",
             "claude-code",
             "openai",
             "openrouter",
@@ -85,7 +90,7 @@
       "type": "number",
       "minimum": 0,
       "maximum": 1000,
-      "description": "Kept for older definitions; bots run on the owner's Claude or ChatGPT plan and are not metered."
+      "description": "Kept for older definitions; bots run on the owner's Claude, ChatGPT or Google Antigravity plan and are not metered."
     },
     "paused": {
       "type": "boolean"
@@ -153,6 +158,10 @@
               },
               "heartbeat": {
                 "type": "boolean"
+              },
+              "fresh_thread": {
+                "type": "boolean",
+                "description": "Start a new conversation for each scheduled run instead of reusing one thread."
               },
               "prompt": {
                 "type": "string",

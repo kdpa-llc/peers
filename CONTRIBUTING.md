@@ -16,12 +16,21 @@ npm install
 npm test                                        # deterministic: demo engine, fixed clock, temp folders
 npm run typecheck                               # server and web client
 npm run dev -- /tmp/vault --demo --scripted     # the server in this process, scripted agents
-npm run peers -- up /tmp/vault --demo           # the real thing, in a container (macOS 26+)
+npm run peers -- up /tmp/vault --demo           # the real thing, in a container (Apple container, Podman or Docker)
 ```
 
-The browser journey (`npm run test:e2e`) drives the app in desktop Chromium and phone WebKit.
-Playwright is not a dependency of this repository: install `playwright-core` anywhere and set
-`PEERS_PLAYWRIGHT` to that folder.
+`npm run test:browser` builds the packaged client and drives it in Chromium and WebKit, on a
+phone, a tablet, a desktop and the positions of a foldable phone. Playwright is not a dependency
+of this repository: install `playwright-core` and its two browsers anywhere and set
+`PEERS_PLAYWRIGHT` to that folder. Each suite in `scripts/checks/` starts its own server on a
+temporary copy of the example vault. For a focused run, name the suites and the engine:
+
+```bash
+npm run test:browser -- --only start,decisions,write --browser webkit
+```
+
+A new file in `scripts/checks/` runs with the others. The [Rooms guide](docs/design/redesign/rooms/IMPLEMENTATION.md)
+says what each suite covers and how the screens are built.
 
 The test suite needs no account, no network and no wall-clock time. Agents in tests are the
 demo engine (`DemoEngine` in `src/vault/engine.ts`); the T3 client is checked against shapes
@@ -66,12 +75,15 @@ implement it; app code never talks to T3 directly.
 Releases go to npm as [`peers-vault`](https://www.npmjs.com/package/peers-vault) from GitHub
 Actions with npm trusted publishing, so no npm token is stored anywhere:
 
-```bash
-npm version patch          # or minor / major: bumps package.json and tags vX.Y.Z
-git push --follow-tags     # the Release workflow checks, publishes with provenance, and creates the GitHub release
-```
+1. In a pull request, run `npm version minor --no-git-tag-version` (or `patch`, `major`). Set the same
+   version in `SERVER_INFO` in `src/vault/assistant-rpc.ts`, and give the version its own heading and
+   date in `CHANGELOG.md`.
+2. After the merge, tag that commit on `main` and push the tag:
 
-Update `CHANGELOG.md` before tagging.
+```bash
+git tag v0.2.0 origin/main
+git push origin v0.2.0     # the Release workflow checks, publishes with provenance, and creates the GitHub release
+```
 
 ## Pull requests
 

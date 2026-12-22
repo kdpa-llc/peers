@@ -1,0 +1,8 @@
+{
+  "name": "Finances",
+  "entry": "index.html",
+  "space": true,
+  "reads": [
+    "Areas/Finances/**"
+  ]
+}

@@ -5,7 +5,7 @@
 
 export type Child = Node | string | number | null | undefined | false | Child[];
 type Listener = (event: any) => void;
-export type Props = {
+type Props = {
   class?: string | (string | false | null | undefined)[];
   style?: Record<string, string | number | undefined>;
   dataset?: Record<string, string | undefined>;
@@ -46,15 +46,15 @@ function applyProps(el: Element, props: Props | null | undefined): void {
   }
 }
 
-function append(parent: Node, child: Child): void {
+function append(parent: ParentNode, child: Child): void {
   if (child === null || child === undefined || child === false) return;
   if (Array.isArray(child)) { for (const c of child) append(parent, c); return; }
-  // Strings and numbers only ever become text nodes: nothing given here is parsed as markup.
-  if (typeof child === "string" || typeof child === "number") {
-    parent.appendChild(document.createTextNode(String(child)));
+  if (child instanceof Node) {
+    parent.append(child);
     return;
   }
-  parent.appendChild(child);
+  // Strings, numbers, and any other non-node values only ever become text nodes: nothing is parsed as markup.
+  parent.append(document.createTextNode(String(child)));
 }
 
 export function h<K extends keyof HTMLElementTagNameMap>(
@@ -81,20 +81,38 @@ export function clear(el: Element): void {
   while (el.firstChild) el.removeChild(el.firstChild);
 }
 
+/**
+ * Set a label that is refreshed while the page is in use. Safari drops a click when the text under the
+ * pointer is replaced between press and release, even by the same text, so edit it in place.
+ */
+export function setText(el: Element, text: string): void {
+  const only = el.childNodes.length === 1 ? el.firstChild : null;
+  if (only?.nodeType === 3) {
+    if (only.nodeValue !== text) only.nodeValue = text;
+  } else if (el.textContent !== text) el.textContent = text;
+}
+
 export function replace(el: Element, ...children: Child[]): void {
   clear(el);
   for (const c of children) append(el, c);
+}
+
+/** Insert fresh siblings in their new order while leaving one child attached. */
+export function replaceAround(parent: HTMLElement, fresh: ParentNode, keep: Node, placeholder: Node): void {
+  for (const child of [...parent.childNodes]) {
+    if (child !== keep) child.remove();
+  }
+  let before: Node | null = keep;
+  for (const child of [...fresh.childNodes]) {
+    if (child === placeholder) before = null;
+    else parent.insertBefore(child, before);
+  }
 }
 
 export function frag(...children: Child[]): DocumentFragment {
   const f = document.createDocumentFragment();
   for (const c of children) append(f, c);
   return f;
-}
-
-/** Run once after the browser has laid out the next frame. */
-export function nextFrame(): Promise<void> {
-  return new Promise((r) => requestAnimationFrame(() => r()));
 }
 
 export function onOutside(el: Element, fn: () => void): () => void {
@@ -111,5 +129,33 @@ export function isTyping(target: EventTarget | null): boolean {
   return el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
 }
 
-export const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 export const mod = (e: KeyboardEvent | MouseEvent): boolean => (isMac ? e.metaKey : e.ctrlKey);
+
+export function watchKeyboard(update: () => void): () => void {
+  const vv = window.visualViewport;
+  vv?.addEventListener("resize", update);
+  vv?.addEventListener("scroll", update);
+  window.addEventListener("resize", update);
+  return () => {
+    vv?.removeEventListener("resize", update);
+    vv?.removeEventListener("scroll", update);
+    window.removeEventListener("resize", update);
+  };
+}
+
+/** Hold the visible passage across a change of reading width, including on WebKit. */
+export function readingAnchor(scroll: HTMLElement): (() => void) | null {
+  const top = scroll.getBoundingClientRect().top;
+  const block = Array.from(scroll.querySelectorAll<HTMLElement>(".md-block")).find((b) => b.getBoundingClientRect().bottom > top + 4);
+  if (!block) return null;
+  const offset = block.getBoundingClientRect().top - top;
+  return () => {
+    if (!block.isConnected || !scroll.clientHeight || !block.getClientRects().length) return;
+    const b = block.getBoundingClientRect();
+    // Keep at least the last line in view even if the passage gets shorter.
+    const target = Math.max(offset, Math.min(0, 8 - b.height));
+    const delta = b.top - scroll.getBoundingClientRect().top - target;
+    if (Math.abs(delta) > 1) scroll.scrollTop += delta;
+  };
+}

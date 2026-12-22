@@ -1,0 +1,821 @@
+/* The team list, chat and agent settings. No raw agent hue is used as text. */
+
+/* Team list: words-first state, assigned place, hairline rhythm and active thread links. */
+.agent-row {
+  min-height: 60px;
+}
+.list-card .agent-row + .agent-row,
+.list-card .rooms-thread-links + .agent-row {
+  border-top: 1px solid var(--line);
+}
+:root[data-duo-mode] .agent-row .n {
+  color: var(--text);
+  font: 620 var(--fs-ui) / 1.28 var(--font-ui);
+}
+.rooms-agent-meta {
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 2px;
+  overflow-wrap: anywhere;
+}
+.rooms-agent-meta .last {
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+.rooms-agent-state.tone-quiet,
+.rooms-agent-state.tone-muted {
+  color: var(--muted);
+}
+.rooms-agent-place {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font: 400 .81rem / 1.35 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+/* Active thread links beneath an agent row (sibling controls, never nested inside .agent-main). */
+.rooms-thread-links {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px var(--sp-2) var(--sp-2) 52px;
+}
+.rooms-thread-link {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: var(--tap, 44px);
+  padding: 8px var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font: 500 var(--fs-caption) / 1.35 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.rooms-thread-link:hover {
+  background: var(--surface-2);
+}
+.rooms-thread-link.tone-attention {
+  border-color: var(--edge);
+  background: var(--accent-soft);
+}
+.rooms-thread-link.tone-error {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+.rooms-thread-badge {
+  flex: none;
+  font-weight: 650;
+  color: var(--text);
+}
+.rooms-thread-badge.tone-attention {
+  color: var(--accent-text);
+}
+.rooms-thread-badge.tone-error {
+  color: var(--danger);
+}
+.rooms-thread-badge.tone-working {
+  color: var(--accent-text);
+}
+.rooms-thread-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.rooms-thread-chev {
+  flex: none;
+  color: var(--field-line);
+}
+
+/* Owner-only configuration notices (invalid definitions and missing assignments). */
+:root .rooms-team-issues {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: 0 var(--sp-2) var(--sp-3);
+}
+.rooms-team-issue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--warning);
+  color: var(--warning-ink);
+}
+.rooms-team-issue-ico {
+  flex: none;
+  display: inline-flex;
+  color: var(--warning-ink);
+}
+.rooms-team-issue-body {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.rooms-team-issue-title {
+  font: 650 var(--fs-caption) / 1.35 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+:root .rooms-team-issue-desc {
+  margin-top: 2px;
+  font: 400 var(--fs-caption) / 1.4 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.rooms-team-issue .btn {
+  min-height: var(--tap, 44px);
+}
+
+/* Chat header: the agent name opens its settings. */
+.bot-head {
+  border-bottom: 1px solid var(--line);
+}
+.rooms-head-agent-link {
+  padding: 2px 6px 2px 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.rooms-head-agent-link:hover {
+  color: var(--accent-text);
+}
+
+/* Live work turn: inline Stop button scoped to this conversation. */
+.rooms-work-head {
+  display: flex;
+}
+.rooms-work-head .run-line.work-line {
+  min-width: 0;
+}
+.rooms-turn-stop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: var(--tap, 44px);
+  padding: 0 14px;
+  border: 1.5px solid var(--line);
+  border-radius: var(--r-pill, 999px);
+  font: 600 var(--fs-caption) / 1 var(--font-ui);
+  cursor: pointer;
+  flex: none;
+}
+.rooms-turn-stop:hover:not(:disabled) {
+  border-color: var(--danger);
+}
+.rooms-turn-stop.is-stopping,
+.rooms-turn-stop:disabled {
+  opacity: 0.72;
+  cursor: default;
+}
+.rooms-stop-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--danger);
+  flex: none;
+}
+.rooms-turn-hint {
+  color: var(--muted);
+  font: 400 var(--fs-caption) / 1.4 var(--font-ui);
+}
+
+/* Failed and stopped run notices inside chat. */
+.rooms-run-notice {
+  margin: var(--sp-3) 0;
+  padding: var(--sp-4);
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rooms-run-notice.is-failed {
+  border-color: var(--danger);
+  background: var(--warning);
+  color: var(--warning-ink);
+}
+.rooms-run-notice-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font: 700 var(--fs-ui) / 1.3 var(--font-display);
+}
+.rooms-run-notice.is-failed .rooms-run-notice-head {
+  color: var(--danger);
+}
+.rooms-run-notice-detail,
+:root .rooms-run-notice-meta,
+.rooms-run-notice-caveat {
+  margin: 0;
+  font: 400 var(--fs-caption) / 1.45 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.rooms-run-notice-caveat {
+  color: var(--muted);
+}
+.rooms-run-notice.is-failed .rooms-run-notice-caveat {
+  color: var(--warning-ink);
+}
+.rooms-run-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-top: 4px;
+}
+.rooms-run-notice-actions .btn {
+  min-height: var(--tap, 44px);
+}
+
+/* Composer audience/mention strip and jump-to-latest pill. */
+.rooms-audience {
+  padding: 6px var(--sp-3) 2px;
+  color: var(--accent-text);
+  font: 500 var(--fs-caption) / 1.35 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.composer .jump-latest {
+  border-color: var(--edge);
+  background: var(--surface);
+  color: var(--text);
+}
+.composer .jump-latest.has-new {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+/* Past/archived conversations disclosure inside chat history list. */
+.rooms-archived-threads {
+  margin: var(--sp-3) var(--sp-2) var(--sp-2);
+  border-top: 1px solid var(--line);
+  padding-top: var(--sp-2);
+}
+.rooms-archived-threads > summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--tap, 44px);
+  padding: 0 var(--sp-2);
+  color: var(--muted);
+  font: 600 var(--fs-caption) / 1.3 var(--font-ui);
+  cursor: pointer;
+}
+:root .rooms-archived-note {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  font: 400 var(--fs-caption) / 1.4 var(--font-ui);
+}
+
+/* Model picker scope clarity, working-turn lock, and provider availability. */
+.rooms-model-scope-note {
+  margin: 4px 0 var(--sp-3);
+  color: var(--muted);
+  font: 450 var(--fs-caption) / 1.45 var(--font-ui);
+}
+.rooms-model-scope-note.is-locked {
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: 10px;
+  background: var(--warning);
+  color: var(--warning-ink);
+  font-weight: 550;
+}
+.rooms-model-defaults {
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--line);
+}
+:root .rooms-provider-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: var(--sp-2) 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: 10px;
+  background: var(--surface-2);
+  font: 400 var(--fs-caption) / 1.4 var(--font-ui);
+}
+.rooms-provider-note {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.rooms-provider-name {
+  font-weight: 600;
+  color: var(--text);
+}
+.rooms-provider-state {
+  color: var(--muted);
+}
+
+/* Agent settings: assigned place, member read-only notice. */
+.bot-settings .bot-settings-head {
+  border-radius: 20px;
+}
+.rooms-bot-active-links {
+  margin: var(--sp-3) 0;
+}
+.rooms-bot-active-links .rooms-thread-links {
+  margin: 0;
+}
+.rooms-scope-explain {
+  margin: var(--sp-3) 0;
+  background: var(--surface-2);
+  color: var(--text);
+}
+.rooms-scope-explain-title {
+  font: 650 var(--fs-caption) / 1.35 var(--font-ui);
+}
+.rooms-scope-explain-body {
+  color: var(--muted);
+  font: 400 var(--fs-caption) / 1.45 var(--font-ui);
+}
+.rooms-member-note {
+  margin: var(--sp-2) 0 var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: 10px;
+  background: var(--warning);
+  color: var(--warning-ink);
+  font: 500 var(--fs-caption) / 1.45 var(--font-ui);
+}
+.rooms-readonly-val {
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: 500 var(--fs-ui) / 1.4 var(--font-ui);
+}
+.rooms-trigger-state {
+  flex: none;
+  color: var(--muted);
+  font: 550 var(--fs-caption) / 1.3 var(--font-ui);
+}
+
+/* The companion dock. */
+.companion-dock {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--text);
+}
+.companion-dock.has-status {
+  border-color: var(--edge);
+  background: var(--accent-soft);
+}
+
+@media (max-width: 819px) {
+  .rooms-thread-links {
+    margin-left: var(--sp-2);
+    margin-right: var(--sp-2);
+  }
+  .rooms-turn-stop {
+    width: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rooms-thread-link,
+  .rooms-turn-stop,
+  .rooms-head-agent-link {
+    transition: none;
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .rooms-thread-link,
+  .rooms-turn-stop,
+  .rooms-run-notice,
+  .rooms-team-issue {
+    border: 1px solid CanvasText;
+  }
+}
+
+/* One state line and one direct action. Keep a list when there are competing threads. */
+#app .agent-row { gap: 0; border-radius: 0; }
+#app .agent-row.selected { background: var(--accent-soft); border-radius: 10px; }
+#app .agent-row .agent-main { gap: 11px; padding-block: 10px; padding-inline-end: 3px; min-height: 54px; }
+#app .agent-main .who { display: grid; min-width: 0; gap: 3px; }
+#app .agent-main .rooms-agent-meta {
+  display: block; font: 450 .82rem/1.4 var(--font-ui); color: var(--muted);
+  text-overflow: ellipsis; white-space: nowrap; overflow: hidden;
+}
+#app .agent-main .rooms-agent-meta .last {
+  display: inline; white-space: normal; color: inherit; font: inherit;
+}
+#app .agent-main .rooms-agent-state { font-weight: 550; }
+#app .agent-main .rooms-agent-place.sr-only {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap; clip-path: inset(50%);
+}
+#app .agent-row .room-thread-shortcut {
+  display: inline-flex; align-items: center; flex: none; width: 44px; height: 44px; color: var(--accent-text);
+  justify-content: center; border: 0; background: transparent; padding: 0;
+}
+#app .agent-row .room-thread-shortcut:hover { background: var(--active); }
+#app .agent-row .row-more {
+  position: static; flex: none; transform: none; margin: 0; opacity: 1; pointer-events: auto;
+  width: 44px; height: 44px; color: var(--muted);
+}
+#app .tree-pane .agent-row .agent-main { padding-inline-start: 0; min-height: 65px; }
+#app .tree-pane .list-card { margin: 0; padding: 0; border-radius: 0; box-shadow: none; }
+#app .tree-pane .agent-main .n { font: 620 1rem/1.3 var(--font-ui); }
+#app .tree-pane .agent-row .row-more { margin-inline-end: -7px; }
+#app .tree-pane .sec-label { padding: 18px 0 6px; font-size: .9rem; }
+#app .tree-pane .list-card .agent-row:not(:first-child)::before { content: none; }
+.room-team-filter summary {
+  cursor: pointer; display: flex; align-items: center; justify-content: end; gap: 5px;
+  min-height: 44px; color: var(--accent-text); font: 600 .86rem/1.3 var(--font-ui);
+}
+.room-team-filter summary::-webkit-details-marker { display: none; }
+.room-team-filter[open] summary .icon { transform: rotate(180deg); }
+#app .room-team-filter .grp-filter { padding-inline: 0; }
+#app .room-team-filter .chip { min-height: 44px; }
+#app .app-rail .rooms-thread-links { margin-inline: 8px; }
+#app .app-rail .agent-row .agent-main { padding: 6px 3px 6px 6px; gap: 8px; }
+:root[data-duo-mode="none"] #app .app-rail.ar-wide .agent-row { min-height: 58px; }
+:root[data-duo-mode="none"] #app .app-rail.ar-wide .sec-label { padding-block: 9px 5px; }
+#app .app-rail .agent-row .n { font-size: .92rem; }
+#app .app-rail .agent-main .rooms-agent-meta { font-size: .79rem; }
+#app .app-rail .agent-row .row-more { margin-inline-end: -4px; }
+#app .app-rail .agent-tree-toggle { min-width: 44px; min-height: 44px; }
+@media (min-width: 820px) and (hover: hover) {
+  #app .app-rail .agent-row:not(:hover,:focus-within) .row-more { display: none; }
+}
+/* An idle agent needs no label when it has something to say. Keep the word for screen readers. */
+#app .agent-main .rooms-agent-state:is(.tone-quiet, .tone-muted) { font-weight: 450; }
+#app .agent-main .rooms-agent-state.tone-quiet:has(~ .last),
+#app .agent-main .rooms-agent-state.tone-quiet ~ .sep {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap; clip-path: inset(50%);
+}
+/* With a mouse, the sidebar fits a large team: one status line each, no rules
+   between rows, and direct actions on hover or keyboard focus. Touch keeps full rows. */
+@media (min-width: 820px) and (hover: hover) and (pointer: fine) {
+  :root[data-duo-mode="none"] #app .app-rail.ar-wide .agent-row { min-height: 46px; border: 0; border-radius: 12px; }
+  :root[data-duo-mode="none"] #app .app-rail.ar-wide .agent-row:not(.selected):hover { background: var(--surface-2); }
+  :root[data-duo-mode="none"] #app .app-rail.ar-wide .agent-row .agent-main { position: relative; min-height: 46px; padding-block: 4px; }
+  :root[data-duo-mode="none"] #app .app-rail.ar-wide .agent-main .who { gap: 1px; }
+  :root[data-duo-mode="none"] #app .app-rail.ar-wide .agent-main .who .n { font: 540 .92rem/1.3 var(--font-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :root[data-duo-mode="none"] #app .app-rail.ar-wide .agent-main .rooms-agent-meta { font-size: .79rem; line-height: 1.35; white-space: nowrap; }
+  :root[data-duo-mode="none"] #app .app-rail.ar-wide .agent-main .rooms-agent-meta :is(.rooms-agent-state, .last) { white-space: nowrap; }
+  :root[data-duo-mode="none"] #app .app-rail.ar-wide .agent-row .room-thread-shortcut { width: 36px; height: 36px; border-radius: 10px; }
+  :root[data-duo-mode="none"] #app .app-rail.ar-wide .agent-row:not(:hover, :focus-within) .room-thread-shortcut { display: none; }
+  :root[data-duo-mode="none"] #app .app-rail.ar-wide .sec-label { padding: 12px 8px 4px; }
+  :root[data-duo-mode="none"] #app .app-rail.ar-wide .grp-filter { padding: 8px 2px 0; gap: 6px; }
+  :root[data-duo-mode="none"] #app .app-rail.ar-wide .grp-filter .chip { min-height: 30px; padding: 0 10px; border-radius: 10px; font-weight: 550; }
+}
+@media (max-width: 359px) {
+  #app .tree-pane .agent-main .who { gap: 2px; }
+  #app .tree-pane .agent-main .n { font-size: .96rem; overflow-wrap: anywhere; white-space: normal; }
+}
+
+/* Avoid overlapping negative insets. Keep the agent, conversation and actions separate. */
+#app .bot-pane .bot-id :is(.conv-current,.rooms-head-agent-link,.icon-btn),
+#app .bot-pane :is(.companion-pin-btn,.companion-close-btn,.chat-collapse-btn,.ctx-chip button,.att-remove,.suggestion),
+#app .composer :is(.model-chip,.mention-btn,.send-btn,.composer-add) {
+  min-height: 44px; min-width: 44px; margin-inline: 0;
+}
+#app .bot-pane .bot-id :is(.conv-current, .rooms-head-agent-link, .icon-btn)::after,
+#app .composer :is(.model-chip,.mention-btn,.send-btn,.composer-add)::after { inset: 0; }
+#app .bot-pane .bot-head {
+  flex: none; height: auto; padding-block: 1px; background: var(--accent-soft); border-color: transparent;
+}
+#app .bot-head .name { min-height: 44px; }
+#app .bot-head .who { gap: 0; min-width: 0; }
+#app .bot-head .bot-who-top { min-height: 44px; }
+#app .bot-head .conv-current { width: fit-content; text-align: start; }
+#app .bot-head .rooms-head-agent-link { display: flex; overflow: hidden; pointer-events: auto; }
+#app .bot-head .rooms-head-agent-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#app .bot-pane .composer-tools { min-width: 0; }
+#app .bot-pane .composer :is(.ctx-chip, .att-chip) { min-height: 44px; height: auto; padding-block: 0; }
+#app .bot-pane .composer :is(.ctx-chip, .att-chip) button { display: grid; place-items: center; }
+#app .bot-pane .model-chip { max-width: 100%; }
+#app .bot-pane .composer-tools .model-chip { flex: 0 1 auto; }
+#app .bot-pane .composer-tools :is(.mention-btn,.send-btn) { flex: none; }
+#app .bot-pane .composer-row textarea { min-height: 44px; padding-block: 10px; }
+#app .bot-pane .composer :is(.ctx-chips,.att-chips) { max-width: 100%; }
+#app .bot-pane .composer-box .model-chip > span:not(.model-ico) {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#app:is([data-duo-mode="closed-portrait"],[data-duo-mode="closed-landscape"],[data-duo-mode="folded-l"]) .bot-pane:not([data-chat-form="phone"]) .composer-box {
+  grid-template-columns: 44px minmax(0,1fr) 44px 44px 44px;
+  column-gap: 2px;
+}
+#app .bot-pane .composer-box .mention-btn.attach-btn { grid-column: 3; }
+#app .bot-pane .composer-box .mention-btn:not(.attach-btn) { grid-column: 4; }
+#app .bot-pane .composer-box .send-btn { grid-column: 5; }
+#app .bot-pane .composer-box :is(.att-chips,.rooms-audience,.ctx-chips) {
+  grid-column: 1 / -1; grid-row: auto;
+}
+
+.room-team-toggle {
+  display: inline-flex; gap: 5px; align-items: center; justify-content: flex-end; min-height: 44px; min-width: 44px;
+  color: var(--accent-text); font: 600 .88rem/1.25 var(--font-ui); max-width: 58%; text-align: end;
+}
+.room-team-toggle span { overflow-wrap: anywhere; }
+.room-team-toggle[aria-expanded="true"] .icon { transform: rotate(180deg); }
+#app #room-team-filter-list { padding: 4px 0 0; }
+#app #room-team-filter-list[hidden] { display: none; }
+#app #room-team-filter-list .chip { min-height: 44px; }
+
+#app .bot-pane .thread { background: var(--surface); }
+#app .rooms-work-head { flex-wrap: nowrap; align-items: flex-start; gap: 8px; }
+#app .rooms-work-head .work-line {
+  flex: 1 1 auto; display: flex; align-items: stretch; flex-direction: column; gap: 0;
+  margin: 0; padding: 0; min-height: 44px; border-radius: 12px; color: var(--text); text-align: start;
+}
+#app .rooms-work-head .work-line::after { inset: 0; }
+#app .rooms-work-status {
+  display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 44px;
+  color: var(--text); font: 650 1rem/1.25 var(--font-ui);
+}
+#app .rooms-work-status .work-meta { font: 550 .9rem/1.25 var(--font-ui); }
+#app .rooms-work-head .work-label:not(.hidden) {
+  color: var(--muted);
+  background: transparent; -webkit-text-fill-color: currentColor;
+  font: 500 .95rem/1.4 var(--font-ui); padding: 0 0 3px 0; animation: none;
+  overflow-wrap: anywhere; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+}
+#app .rooms-turn-hint { margin-block: 4px; font-size: .84rem; }
+#app .rooms-turn-stop { background: var(--surface); color: var(--danger); box-shadow: var(--shadow-rest); }
+#app .rooms-turn-stop::after { inset: 0; }
+#app .rooms-turn-stop:hover { border-color: var(--danger); }
+
+#app .tree-pane .agent-main .rooms-agent-meta {
+  white-space: normal; overflow-wrap: anywhere;
+}
+#app .tree-pane .agent-main .rooms-agent-state {
+  white-space: normal; color: var(--muted);
+}
+#app .agent-main .rooms-agent-state.tone-attention {
+  color: var(--attention); font-weight: 650;
+}
+#app .agent-main .rooms-agent-state.tone-unread { color: var(--info); }
+#app .agent-main .rooms-agent-state.tone-working { color: var(--accent-text); }
+#app .agent-main .rooms-agent-state.tone-error { color: var(--danger); }
+
+/* Leave the second row to the full conversation title. Pin and Unpin are
+   available from More, with a pin on the name when the pane is pinned. */
+#app .bot-pane .bot-head .room-pane-controls {
+  display: flex; flex: none; gap: 0; align-self: center;
+}
+#app .bot-head .room-pane-controls > .icon-btn {
+  /* The agent name sits at the foot of its 44px target. Centre the icons on it. */
+  position: relative; top: 7px; margin: 0; width: 44px; height: 44px;
+}
+#app .bot-head .rooms-head-agent-link {
+  max-width: 100%; gap: 3px; padding-bottom: 4px; align-items: flex-end;
+}
+#app .bot-head .rooms-head-agent-link svg { margin-bottom: .2em; flex: none; }
+#app .bot-who-top:has(.room-pane-controls) { gap: 3px; }
+#app .bot-who-top:has(.room-pane-controls) .rooms-head-agent-link {
+  padding-right: 0; font-size: 1rem; letter-spacing: -.015em;
+}
+#app .bot-who-top:has(.room-pane-controls) .rooms-head-agent-link span {
+  white-space: normal; overflow-wrap: anywhere; text-wrap: balance;
+}
+#app .bot-head .conv-current {
+  align-items: flex-start; padding-block: 4px 0; line-height: 1.4; height: auto;
+}
+#app .bot-head .conv-current > .state { min-height: 1.4em; align-items: center; }
+#app .bot-head .conv-current .conv-caret { margin-top: .14em; }
+#app .bot-pane .thread :is(.run-line:not(.work-line),.jump-latest) {
+  min-height: max(44px, 1.7em); height: auto;
+}
+#app .bot-pane .thread :is(.run-line:not(.work-line),.jump-latest)::after { inset: 0; }
+#app .tree-pane .agent-row .agent-main { height: auto; }
+#app .tree-pane .agent-row .agent-main::after { inset: 0; }
+
+#app .composer .jump-latest {
+  width: max-content; max-width: calc(100% - 12px); height: auto; min-height: 44px;
+  padding-block: 5px; text-align: center; line-height: 1.22;
+}
+#app .composer .jump-latest::after { inset: 0; }
+
+/* Keep the buttons and transcript stationary when a mouse click moves focus
+   from the editor to Send, the work turn, or an earlier message. */
+@media (any-pointer: fine) {
+  .app[data-duo-mode="none"] .composer .composer-hint { display: block; }
+}
+
+/* Phone group boundaries follow the vault layout. The sidebar stays a compact tree. */
+#app .tree-pane .list-card:has(.room-agent-group) { background: transparent; padding-bottom: 20px; }
+#app .tree-pane .list-card:has(.room-agent-group) .sec-label {
+  display: block; padding: 0; margin: 19px 3px 9px; min-height: auto;
+  color: var(--text); font: 660 1.14rem/1.32 var(--font-display); letter-spacing: -.018em;
+  overflow-wrap: anywhere; white-space: normal;
+}
+#app .tree-pane .list-card:has(.room-agent-group) .sec-label:first-child { margin-top: 10px; }
+#app .room-agent-group {
+  background: var(--surface); border-radius: var(--r-room); box-shadow: var(--shadow-rest); padding: 2px 14px;
+}
+#app .tree-pane .room-agent-group .agent-main { gap: 14px; padding-block: 12px; min-height: 72px; }
+#app .tree-pane .room-agent-group .agent-main > .crew { width: 43px; height: 43px; }
+#app .room-agent-group .agent-row .room-thread-shortcut {
+  border-radius: 50%; background: radial-gradient(circle closest-side, var(--accent-soft) 74%, transparent 76%);
+}
+#app .room-agent-group .agent-row .room-thread-shortcut:hover { background-color: var(--active); }
+#app .room-agent-group .agent-row .room-thread-shortcut svg { width: 21px; height: 21px; }
+#app .tree-pane .room-agent-group .rooms-agent-meta {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; text-wrap: pretty;
+}
+#app .tree-pane .room-agent-group .agent-row .row-more { margin-inline-end: -12px; }
+#app .room-agent-group .agent-main .who .n { font-weight: 600; letter-spacing: -.014em; }
+#app .room-agent-group .agent-main .who .last { font-weight: 450; }
+#app .tree-pane .room-agent-group .agent-row:not(.selected) { background: transparent; }
+#app .tree-pane .room-agent-group .archived-agents summary { min-height: 44px; }
+@media (max-width: 359px) {
+  #app .room-agent-group { padding-inline: 9px 1px; }
+  #app .tree-pane .room-agent-group .agent-main { gap: 10px; }
+  #app .tree-pane .room-agent-group .agent-main > .crew { width: 34px; height: 34px; }
+}
+@media (forced-colors: active) {
+  #app .room-agent-group .agent-row .room-thread-shortcut { outline: 1px solid ButtonText; }
+}
+
+/* Messages are plain
+   text here. Markdown in replies stays on the reading surface. */
+#app .bot-pane .msg.mine .bubble {
+  background: var(--message); color: var(--on-message);
+  border: 0; border-radius: 19px 19px 5px 19px; padding: 11px 16px; line-height: 1.48;
+}
+#app .msg.work-turn.working .work-block {
+  border-radius: 17px; background: var(--accent-soft); padding: 10px 14px 12px;
+}
+#app .msg.work-turn.working > .crew { margin-top: 11px; }
+#app .msg.work-turn.working .work-label:not(.hidden) { color: var(--accent-text); }
+#app .msg.work-turn.working .rooms-turn-hint { margin: 5px 0 0; text-wrap: pretty; }
+#app .thread-empty { max-width: min(100%, 360px); }
+#app .thread-empty .lead { font: 760 1.32rem/1.25 var(--font-display); letter-spacing: -.025em; }
+#app .thread-empty .suggestion {
+  border-radius: 15px; padding-block: 12px; border: 1px solid var(--line); color: var(--text); text-align: left;
+}
+#app .thread-empty .suggestion:hover { background: var(--accent-soft); border-color: var(--edge); }
+#app .bot-pane .composer .ctx-chip {
+  color: var(--accent-text); background: var(--active); padding-inline: 12px 0;
+  font-size: .86rem; border: 0; gap: 5px; min-width: 0; border-radius: 14px;
+}
+#app .bot-pane .composer .ctx-chip > svg { width: 16px; height: 16px; flex: none; }
+#app .bot-pane .composer .ctx-chip > button {
+  color: var(--accent-text); background: transparent; margin: 0; border-radius: 14px;
+}
+#app .bot-pane .composer .ctx-chip > button:hover { background: var(--surface); }
+#app .bot-pane .composer .ctx-chip > button::after { inset: 0; }
+#app .bot-pane .composer .ctx-chip > button svg { width: 15px; height: 15px; }
+#app .bot-pane .composer .model-chip {
+  background: var(--surface); color: var(--muted); border: none; border-radius: 14px;
+  padding-inline: 11px; font-weight: 500; box-shadow: none;
+}
+:root[data-duo-mode="none"] #app .bot-pane .composer .model-chip::after {
+  content: ""; position: static; flex: none; width: 6px; height: 6px; margin: -3px 3px 0 3px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+:root[data-duo-mode="none"] #app .bot-pane:not([data-chat-form="phone"]) .composer-box .model-chip > span:not(.model-ico) {
+  white-space: normal; text-wrap: balance; overflow-wrap: anywhere; line-height: 1.28;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
+#app .bot-pane .composer .model-chip:hover,
+#app .bot-pane .composer .model-chip[aria-expanded="true"] {
+  color: var(--accent-text); background: var(--active);
+}
+#app .bot-pane .composer .send-btn { border-radius: 50%; background: var(--accent); color: var(--accent-contrast); }
+#app .bot-pane .composer .send-btn svg { width: 20px; height: 20px; }
+#app .bot-pane .composer .send-btn:disabled {
+  opacity: 1; background: var(--line); color: var(--field-line); border: 1px solid transparent;
+}
+#app .bot-pane .composer .send-btn:enabled:hover { filter: brightness(1.12); }
+#app .bot-pane .composer-box .mention-btn svg { width: 19px; height: 19px; }
+#app .bot-pane:not([data-chat-form="phone"]) .composer-box { border-color: var(--line); border-radius: 20px; }
+#app .bot-pane:not([data-chat-form="phone"]) .composer-box:has(textarea:focus) {
+  outline: 1px solid var(--edge); border-color: var(--edge); outline-offset: 0;
+}
+#app .bot-pane .composer-hint { margin-inline: 0; text-align: center; }
+#app .bot-pane .composer.drop-target .composer-box { outline: 2px dashed var(--edge); }
+#app .bot-pane .thread .ask-run-trail { padding-left: 0; margin-top: -5px; }
+
+/* A page chat is a sheet. The separate chat route fills the phone and
+   reserves the safe top inset. While typing the live viewport sets --sheet-h. */
+@media (max-width: 819px) {
+  :root[data-duo-mode="none"] #app[data-screen="chat"][data-chat-from="page"] .bot-pane {
+    height: var(--sheet-h, min(88dvh, calc(100dvh - 62px))); max-height: var(--sheet-h, 100dvh);
+  }
+  :root[data-duo-mode="none"] #app[data-screen="chat"]:not([data-chat-from="page"]) .bot-pane .bot-head {
+    padding-top: max(1px, env(safe-area-inset-top));
+  }
+  :root[data-duo-mode="none"] #app .bot-pane .sheet-handle { background: var(--accent-soft); }
+  :root[data-duo-mode="none"] #app .bot-pane .bot-head .rooms-head-agent-link {
+    font-size: 1.04rem; letter-spacing: -.018em;
+  }
+  :root[data-duo-mode="none"] #app .bot-pane .bot-head .conv-current { font-size: .88rem; }
+  #app .bot-pane[data-chat-form="phone"] .composer-box:has(.room-compose) {
+    padding: 6px; border-radius: 24px; border: 1px solid var(--line); background: var(--surface-2);
+  }
+  #app .bot-pane[data-chat-form="phone"] .composer-box:has(.room-compose textarea:focus) {
+    outline: 2px solid var(--edge); outline-offset: -1px;
+  }
+  #app .bot-pane .composer-box:has(.room-compose) .ctx-chips { margin: 0 0 2px; gap: 5px; }
+  #app .bot-pane .composer-box .room-compose {
+    display: grid; grid-template-columns: 44px minmax(0,1fr) 44px;
+    align-items: end; gap: 2px 6px;
+  }
+  #app .bot-pane .room-compose textarea {
+    grid-column: 1/-1; background: transparent; border: none; padding: 10px;
+    outline: none; box-shadow: none; border-radius: 0; line-height: 1.42;
+  }
+  #app .bot-pane .room-compose .composer-add {
+    grid-column: 1; background: var(--surface); border: 0;
+    color: var(--text); box-shadow: var(--shadow-rest);
+  }
+  #app .bot-pane .room-compose .model-chip {
+    grid-column: 2; margin: 0; min-width: 0; max-width: 100%; font-size: .84rem;
+    padding-inline: 10px; border-radius: 20px;
+  }
+  #app .bot-pane .room-compose .send-btn { grid-column: 3; }
+  #app .bot-pane .room-compose .composer-add:hover { color: var(--accent-text); }
+  #app .bot-pane.kb-open .room-compose .composer-add { grid-row: 1; }
+  #app .bot-pane.kb-open .room-compose textarea { grid-column: 2; grid-row: 1; padding-inline: 4px; }
+  #app .bot-pane.kb-open .room-compose .send-btn { grid-row: 1; }
+  #app .bot-pane:not(.kb-open) .composer:has(.room-compose) { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+}
+@media (max-width: 360px) {
+  #app .bot-pane .bot-head .conv-current .state.needs { font-size: .75rem; }
+  :root[data-duo-mode="none"] #app .bot-pane .bot-head .rooms-head-agent-link { font-size: .96rem; }
+  :root[data-duo-mode="none"] #app .bot-pane .bot-head .conv-current .conv-title {
+    white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere;
+  }
+  #app .msg.work-turn.working .work-block { padding-inline: 9px; }
+  #app .rooms-turn-stop { padding-inline: 10px; }
+  #app .bot-pane .room-compose .model-chip { padding-inline: 7px; font-size: .81rem; }
+  #app .bot-pane .composer .ctx-chip { padding-inline-start: 8px; gap: 3px; font-size: .81rem; }
+}
+@media (forced-colors: active) {
+  #app .bot-pane .msg.mine .bubble, #app .bot-pane .composer .send-btn { border: 1px solid ButtonText; }
+}
+
+/* Agent profile. Keep the assignment readable even for nested folder names. */
+#app .bot-settings .bot-settings-head {
+  gap: 16px 14px; padding: 18px 16px; border: none; background: var(--accent-soft);
+}
+#app .bot-settings-head h1 {
+  white-space: normal; overflow-wrap: anywhere; font: 760 clamp(1.4rem, 4cqw, 1.72rem)/1.15 var(--font-display);
+  letter-spacing: -.025em;
+}
+#app .bot-settings .bot-settings-head .status {
+  white-space: normal; overflow-wrap: anywhere; text-wrap: pretty; font-size: .9rem;
+}
+#app .bot-settings .bot-settings-head .nowrap { white-space: normal; }
+#app .bot-settings .bot-settings-actions .btn {
+  min-height: 44px; border-radius: 14px; border: none; padding: 10px 14px; box-shadow: var(--shadow-rest);
+}
+#app .bot-settings .bot-settings-actions .btn:not(.primary) { color: var(--accent-text); background: var(--surface); }
+#app .bot-settings .bot-settings-actions .btn svg { width: 17px; height: 17px; }
+#app .bot-settings .seg-bar .seg {
+  width: 100%; display: flex; flex-wrap: wrap; height: auto; padding: 3px; border-radius: 17px;
+  background: var(--surface-2); box-shadow: none;
+}
+#app .bot-settings .seg-bar .seg button {
+  flex: 1 0 max-content; padding-inline: 5px; min-height: 44px; height: auto; border-radius: 14px; font-size: .91rem;
+}
+#app .bot-settings .seg-bar .seg button[aria-selected="true"] {
+  color: var(--accent-text); background: var(--surface); box-shadow: var(--shadow-rest);
+}
+#app .bot-settings .seg-bar .seg button::after { inset: 0; }
+#app .bot-settings .rooms-thread-label { white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
+#app .bot-settings .rooms-thread-link {
+  background: var(--surface); color: var(--text); padding: 13px; border-color: var(--line); border-radius: 14px;
+}
+#app .bot-settings .rooms-thread-link:hover { background: var(--accent-soft); }
+#app .bot-settings .setup-scope {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 2px 9px;
+  padding: 12px 14px; margin-bottom: 0; border-radius: 15px 15px 0 0;
+}
+#app .bot-settings .setup-scope-label { grid-column: 2; font-weight: 500; }
+#app .bot-settings .setup-scope .icon { width: 18px; height: 18px; color: var(--accent-text); grid-column: 1; grid-row: 1 / span 2; }
+#app .bot-settings .setup-scope .setup-scope-chevron { grid-column: 3; }
+#app .bot-settings .setup-scope-path { grid-column: 2; white-space: normal; overflow-wrap: anywhere; font-size: .95rem; }
+#app .bot-settings .rooms-scope-explain { margin-top: 0; padding: 12px 14px; border-top: 1px solid var(--line); border-radius: 0 0 15px 15px; }
+#app .bot-settings .rooms-scope-explain-body { margin: 0; font-size: .88rem; }
+#app .bot-settings .rooms-scope-explain-title { display: none; }
+#app .bot-settings .settings-section { border-color: var(--line); border-radius: 18px; }
+@container (max-width: 619px) {
+  #app .bot-settings .bot-settings-head { display: grid; grid-template-columns: auto minmax(0,1fr); }
+  #app .bot-settings .bot-settings-actions { grid-column: 1/-1; width: 100%; margin: 0; }
+  #app .bot-settings .bot-settings-actions .btn { flex: 1 1 auto; justify-content: center; }
+}
+@container (max-width: 340px) {
+  #app .bot-settings .bot-settings-head { padding: 12px; gap: 12px; }
+  #app .bot-settings-head .crew { width: 56px; height: 56px; }
+  #app .bot-settings .seg-bar .seg button { font-size: .84rem; padding-inline: 3px; }
+  #app .bot-settings .settings-section { padding: 14px; }
+}

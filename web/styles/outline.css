@@ -1,0 +1,405 @@
+/* The section outline and its searchable dialog. */
+
+#app .page-meta .rooms-outline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: auto;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  margin-inline-start: auto;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--accent-text);
+  font: 600 .88rem/1.25 var(--font-ui);
+  flex: none;
+}
+#app .page-meta .rooms-outline-btn::after {
+  inset: 0;
+}
+#app .page-meta .rooms-history-btn + .rooms-outline-btn {
+  margin-inline-start: 0;
+}
+#app .page-meta .rooms-outline-btn:hover {
+  background: var(--active);
+  color: var(--text);
+}
+#app .page-meta .rooms-outline-btn:focus-visible {
+  outline: 3px solid var(--edge);
+  outline-offset: 2px;
+}
+#app .page-meta .rooms-outline-count {
+  color: var(--muted);
+  font: 600 .8rem/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Slim non-overlapping mid-note bar sitting above .page-scroll inside .page-pane. */
+#app .rooms-outline-bar {
+  flex: none;
+  z-index: 5;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+#app .rooms-outline-bar[hidden] {
+  display: none;
+}
+#app .rooms-outline-bar-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 14px;
+  color: var(--text);
+  background: transparent;
+  text-align: left;
+  font: 550 .88rem/1.3 var(--font-ui);
+}
+#app .rooms-outline-bar-btn:hover {
+  background: var(--accent-soft);
+}
+#app .rooms-outline-bar-btn:focus-visible {
+  outline: 3px solid var(--edge);
+  outline-offset: -3px;
+}
+#app .rooms-outline-bar-btn > .icon {
+  flex: none;
+  color: var(--muted);
+}
+#app .rooms-outline-bar-current {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#app .rooms-outline-bar-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--accent-text);
+  font: 600 .8rem/1.2 var(--font-ui);
+  white-space: nowrap;
+}
+
+@media (min-width: 820px) {
+  :root[data-duo-mode="none"] #app .rooms-outline-bar {
+    margin: 0 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    box-shadow: var(--shadow-rest);
+    overflow: hidden;
+  }
+  :root[data-duo-mode="none"] #app .page-pane:has(> .rooms-outline-bar:not([hidden])) .page-scroll.has-margin > .page-note-layout > .page-margin {
+    max-height: calc(100dvh - var(--head-h) - 52px - 2 * var(--gutter) - var(--sp-6));
+  }
+}
+
+:root[data-duo-mode="open-vertical"] #app .rooms-outline-bar,
+:root[data-duo-mode="open-horizontal"] #app .rooms-outline-bar,
+:root[data-duo-mode="folded-book"] #app .rooms-outline-bar,
+:root[data-duo-mode="folded-l"] #app .rooms-outline-bar {
+  margin: 0 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+/* Searchable outline dialog: let shared .modal + duo.css own width caps, fold & cover-rail bounds. */
+:root .modal:has(> .rooms-outline) {
+  display: flex;
+  flex-direction: column;
+  width: 520px;
+  padding: 0;
+  overflow: hidden;
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--line);
+  box-shadow: var(--shadow-lift);
+  animation: fade-in 150ms var(--ease);
+}
+:root:not([data-duo-mode="folded-l"]) .modal:has(> .rooms-outline) {
+  max-height: calc(100dvh - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+}
+.rooms-outline {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+.rooms-outline-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 12px 8px 16px;
+}
+.rooms-outline-title-group {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.rooms-outline-head h2 {
+  margin: 0;
+  color: var(--text);
+  font: 750 1.2rem/1.25 var(--font-display);
+  letter-spacing: -.022em;
+}
+.rooms-outline-meta {
+  color: var(--muted);
+  font: 550 .84rem/1.3 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.rooms-outline-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--text);
+}
+.rooms-outline-close:hover {
+  background: var(--active);
+}
+.rooms-outline-close:focus-visible {
+  outline: 3px solid var(--edge);
+  outline-offset: 2px;
+}
+.rooms-outline-search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 12px 10px;
+  padding: 0 4px 0 12px;
+  min-height: 44px;
+  border-radius: 14px;
+  border: 1.5px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text);
+}
+.rooms-outline-search:focus-within {
+  border-color: var(--edge);
+  background: var(--surface);
+}
+.rooms-outline-search > .icon {
+  flex: none;
+  color: var(--muted);
+}
+.rooms-outline-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  border: 0;
+  padding: 8px 0;
+  background: transparent;
+  color: var(--text);
+  font: 450 1rem/1.35 var(--font-ui);
+  outline: none;
+}
+.rooms-outline-input::placeholder {
+  color: var(--muted);
+}
+.rooms-outline-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+.rooms-outline-clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.rooms-outline-clear[hidden] {
+  display: none;
+}
+.rooms-outline-clear:hover {
+  background: var(--active);
+  color: var(--text);
+}
+.rooms-outline-clear:focus-visible {
+  outline: 3px solid var(--edge);
+  outline-offset: -2px;
+}
+.rooms-outline-nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 4px 10px max(12px, env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--line);
+}
+.rooms-outline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.rooms-outline-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px 8px calc(12px + min(var(--depth, 0), 4) * 14px);
+  border-radius: 12px;
+  text-align: left;
+  color: var(--text);
+  background: transparent;
+  font: 500 .94rem/1.35 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.rooms-outline-item[data-depth="0"] {
+  font-weight: 650;
+}
+.rooms-outline-item[data-depth="2"],
+.rooms-outline-item[data-depth="3"],
+.rooms-outline-item[data-depth="4"] {
+  font-size: .89rem;
+}
+.rooms-outline-item:hover,
+.rooms-outline-item.is-highlighted {
+  background: var(--surface-2);
+}
+.rooms-outline-item[aria-current="location"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 650;
+}
+.rooms-outline-item[aria-current="location"].is-highlighted,
+.rooms-outline-item[aria-current="location"]:hover {
+  background: var(--active);
+}
+.rooms-outline-item[aria-current="location"]::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--edge);
+}
+.rooms-outline-item:focus-visible {
+  outline: 3px solid var(--edge);
+  outline-offset: -2px;
+}
+.rooms-outline-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.rooms-outline-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.rooms-outline-todo {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font: 650 .72rem/1.25 var(--font-ui);
+}
+.rooms-outline-here {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--active);
+  color: var(--accent-text);
+  font: 650 .72rem/1.2 var(--font-ui);
+}
+.rooms-outline-ctx {
+  color: var(--muted);
+  font: 450 .78rem/1.3 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.rooms-outline-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 24px 16px;
+  text-align: center;
+}
+.rooms-outline-empty p {
+  margin: 0;
+  color: var(--muted);
+  font: 500 .94rem/1.4 var(--font-ui);
+}
+:root[data-duo-mode] .rooms-outline-reset {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 16px;
+  border-radius: 999px;
+  color: var(--accent-text);
+  background: var(--surface-2);
+  font: 600 .9rem/1.2 var(--font-ui);
+}
+:root .rooms-outline-reset:hover {
+  background: var(--active);
+}
+
+/* Keep focus ring unobtrusive on programmatic heading jumps via pointer, clear on keyboard. */
+.page-body .md-block[tabindex="-1"]:focus:not(:focus-visible) {
+  outline: none;
+}
+
+@media (max-width: 360px) {
+  #app .rooms-outline-bar-btn {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+  .rooms-outline-head {
+    padding: 10px 10px 6px 12px;
+  }
+  .rooms-outline-search {
+    margin: 0 10px 8px;
+  }
+  .rooms-outline-nav {
+    padding: 4px 6px max(10px, env(safe-area-inset-bottom, 0px));
+  }
+  .rooms-outline-item {
+    padding: 8px 10px 8px calc(10px + min(var(--depth, 0), 4) * 10px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rooms-outline,
+  .rooms-outline *,
+  .rooms-outline-bar,
+  .rooms-outline-bar * {
+    transition: none;
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .rooms-outline-item[aria-current="location"] {
+    outline: 2px solid Highlight;
+  }
+}

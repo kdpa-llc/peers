@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kdpa-llc.github.io/peers/specs/space-task.schema.json",
+  "title": "Space task navigation",
+  "description": "Optional open-task request from the active opaque Space frame. A task can be shown only from a current, exact version in the reader's open task window. This offers no mutation or response to the frame.",
+  "type": "object", "additionalProperties": false,
+  "required": ["peers", "type", "task", "path", "location"],
+  "properties": {
+    "peers": { "const": 1 },
+    "type": { "const": "open" },
+    "task": { "const": true },
+    "path": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "location": { "$ref": "space-location.schema.json" }
+  }
+}

@@ -23,5 +23,5 @@ npm run build && npm run test:package
 python3 scripts/validate-schemas.py
 ```
 
-- [ ] These pass locally (and `npm run test:e2e` for UI changes)
+- [ ] These pass locally (and `npm run test:browser` for UI changes)
 - [ ] New behaviour has a test; a bug fix has a test that failed before it

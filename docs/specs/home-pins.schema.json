@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kdpa-llc.github.io/peers/specs/home-pins.schema.json",
+  "title": "Personal Home pins",
+  "description": "Set one pin in POST /api/home/pins or receive an ordered list of visible paths. The list also appears as home_pins in the Home response and in the state. The signed-in viewer supplies the identity.",
+  "oneOf": [
+    {
+      "type": "object", "required": ["path", "pinned"], "additionalProperties": false,
+      "properties": { "path": { "$ref": "#/$defs/path" }, "pinned": { "type": "boolean" } }
+    },
+    {
+      "type": "object", "required": ["home_pins"], "additionalProperties": false,
+      "properties": {
+        "home_pins": {
+          "type": "array", "uniqueItems": true, "maxItems": 8,
+          "items": { "$ref": "#/$defs/path" }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "path": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "^[^/\\\\\\x00-\\x1f\\x7f][^\\\\\\x00-\\x1f\\x7f]*$" }
+  }
+}

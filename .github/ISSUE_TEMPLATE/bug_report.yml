@@ -36,6 +36,7 @@ body:
       options:
         - Claude Code (on T3, in the container)
         - Codex (on T3, in the container)
+        - Antigravity (on T3, in the container)
         - Demo agents (--scripted, or npm test)
         - Not applicable / unsure
     validations:

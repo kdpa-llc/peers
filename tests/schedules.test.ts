@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { latestSlot, nextSlot } from "../src/vault/schedules.ts";
+import { SPACE_NOTES_PROMPT, SPACE_WEEKLY_PROMPT } from "../src/vault/spaces.ts";
+import { triggerThreadTitle } from "../src/vault/triggers.ts";
 import { botFor, makeVault } from "./helpers.ts";
 
 test("slot arithmetic in a time zone, across a daylight-saving change", () => {
@@ -44,6 +46,37 @@ test("a schedule fires once per slot, a missed slot once, into one conversation 
     assert.match(msgs[0]!.text, /Prepare the brief/);
     const coming = fx.app.triggers.coming();
     assert.equal(coming[0]!.bot_id, bot);
+  } finally {
+    await fx.close();
+  }
+});
+
+test("a schedule with fresh_thread starts a new unread conversation each run (#2)", async () => {
+  const fx = await makeVault({ start: "2026-11-06T07:00:00.000Z" });
+  try {
+    const bot = botFor(fx.app, "Projects/Alpha");
+    fx.app.updateSettings({ tz: "UTC" });
+    assert.throws(
+      () => fx.app.updateBot(bot, { triggers: [{ id: "bad", kind: "schedule", every: "day", prompt: "p", fresh_thread: "yes" as never }] }),
+      /invalid fresh_thread/,
+    );
+    fx.app.updateBot(bot, { triggers: [{ id: "weekly", kind: "schedule", every: "day", at: "08:00", fresh_thread: true, prompt: "Weekly review", enabled: true }] });
+    assert.equal(await fx.app.tick(), 0, "does not fire for a past slot");
+    fx.clock.advance!(60 * 60_000 + 1000); // 08:00:01
+    assert.equal(await fx.app.tick(), 1);
+    await fx.settle();
+    fx.clock.advance!(24 * 60 * 60_000); // next day 08:00:01
+    assert.equal(await fx.app.tick(), 1);
+    await fx.settle();
+    const threads = fx.app.conversations.list(bot);
+    assert.equal(threads.length, 2, "each run gets its own conversation");
+    for (const t of threads) {
+      assert.equal(t.origin, "trigger");
+      assert.equal(t.unread, true);
+      const msgs = await fx.app.conversations.messages(t.id);
+      assert.deepEqual(msgs.map((m) => m.role), ["trigger", "bot"]);
+      assert.match(msgs[0]!.text, /Weekly review/);
+    }
   } finally {
     await fx.close();
   }
@@ -127,6 +160,38 @@ test("an agent definition from before ADR 0005 (.bot.json in the folder) moves i
     assert.equal(bot.path, "Projects/Alpha");
     assert.ok(!existsSync(join(fx.root, "Projects/Alpha/.bot.json")));
     assert.match(fx.app.memory(bot.def.id).text, /likes short notes/);
+  } finally {
+    await fx.close();
+  }
+});
+
+test("triggerThreadTitle uses short labels for space triggers and avoids mid-word truncation", () => {
+  assert.equal(triggerThreadTitle("schedule", SPACE_WEEKLY_PROMPT), "Weekly space check");
+  assert.equal(triggerThreadTitle("file_change", SPACE_NOTES_PROMPT), "Space updated from notes");
+  assert.equal(triggerThreadTitle("schedule", "Check open tasks"), "Schedule: Check open tasks");
+  const long = triggerThreadTitle("schedule", "Review every open invoice across all folders and summarize any discrepancies clearly for the weekly review");
+  assert.ok(long.startsWith("Schedule: ") && long.endsWith("…") && long.length <= 84);
+  assert.ok(!long.endsWith("discre…"), "trims at a word boundary");
+});
+
+test("routine background trigger completions do not appear in needs_you.replies", async () => {
+  const fx = await makeVault({ files: { "Projects/Alpha/Plan.md": "# Plan\n" } });
+  try {
+    const alpha = botFor(fx.app, "Projects/Alpha");
+    fx.app.updateBot(alpha, {
+      triggers: [{ id: "weekly", kind: "schedule", every: "hours", prompt: SPACE_WEEKLY_PROMPT, enabled: true }],
+    });
+    await fx.app.tick();
+    fx.clock.advance(3_600_000);
+    assert.equal(await fx.app.tick(), 1);
+    await fx.settle();
+    const threads = fx.app.conversations.list(alpha);
+    assert.equal(threads.length, 1);
+    assert.equal(threads[0]!.origin, "trigger");
+    assert.equal(threads[0]!.title, "Weekly space check");
+    assert.equal(threads[0]!.unread, true);
+    const today = fx.app.today() as { needs_you: { replies: { thread_id: string }[] } };
+    assert.equal(today.needs_you.replies.length, 0, "silent trigger run stays out of Needs you replies");
   } finally {
     await fx.close();
   }

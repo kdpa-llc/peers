@@ -1,0 +1,10 @@
+date,merchant,category,amount,status
+2026-11-01,Oakwood Apartments,Housing,2100.00,cleared
+2026-11-01,High-Yield Savings Transfer,Savings,1500.00,cleared
+2026-11-01,Kitchen Fund Transfer,Home projects,1000.00,cleared
+2026-11-02,Metro Transit Pass,Transport,120.00,cleared
+2026-11-03,Greenfield Market,Food,245.00,cleared
+2026-11-10,Corner Bistro,Food,115.00,cleared
+2026-11-14,Greenfield Market,Food,260.00,cleared
+2026-11-16,City Bike & Rail,Transport,45.00,cleared
+2026-11-21,Harbor Grocer,Food,190.00,cleared

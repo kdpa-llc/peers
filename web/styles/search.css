@@ -1,0 +1,329 @@
+/* Search. Rows are two lines: the name with the query in bold, then the owner's face and the real folder. */
+
+.palette.command-bar.rs-bar {
+  width: 680px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 24px 60px rgba(16, 24, 43, .18), 0 2px 8px rgba(16, 24, 43, .08);
+}
+:root[data-theme="night"] .palette.command-bar.rs-bar {
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .35);
+}
+.rs-bar .cb-field {
+  height: 52px;
+  border: 0;
+  border-radius: 17px;
+  background: var(--bg);
+  color: var(--text);
+}
+.rs-bar .cb-field:focus-within {
+  outline: 0;
+  box-shadow: inset 0 0 0 1.5px var(--edge), 0 0 0 3px var(--accent-soft);
+}
+:root .rs-bar .cb-field > .icon { color: var(--text); }
+:root .rs-bar .cb-input { font-size: 1.08rem; color: var(--text); }
+.rs-bar .cb-input::placeholder { color: var(--muted); }
+.rs-bar .cb-modes { border-bottom: 0; }
+.rs-bar .cb-modes .chip {
+  height: auto; min-height: 44px;
+  padding: .29em .9em;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: 600 .95rem/1 var(--font-ui);
+}
+.rs-bar .cb-modes .chip[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+.rs-bar .cb-foot { border-top: 1px solid var(--line); color: var(--muted); }
+
+/* Groups and rows */
+.rs-bar .results { padding: var(--sp-1) var(--sp-3) var(--sp-3); }
+.rs-bar .results > .group {
+  padding: var(--sp-4) var(--sp-3) var(--sp-1);
+  font: 690 1.04rem/1.3 var(--font-display);
+  letter-spacing: -.014em;
+}
+.rs-bar .results > .group:first-child { padding-top: var(--sp-2); }
+.rs-bar .item {
+  min-height: 48px;
+  gap: 14px;
+  border-radius: 14px;
+  color: var(--text);
+}
+:root[data-duo-mode] .rs-bar .item:hover { background: color-mix(in srgb, var(--surface-2) 60%, transparent); }
+:root[data-duo-mode] .rs-bar .item.active,
+:root .rs-bar .item.active:hover { background: var(--active); }
+.rs-bar .item:focus-visible { outline: 3px solid var(--edge); outline-offset: 1px; }
+.rs-bar .item .sub { color: var(--muted); }
+.rs-bar .item strong { color: var(--text); font-weight: 750; }
+
+.rs-bar .rs-row { padding: 10px 12px; align-items: center; }
+.rs-bar .rs-row > span:not(.icon):not(.crew):not(.sub):not(.room-file-symbol) {
+  flex: 1;
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
+}
+.rs-text { display: flex; flex-direction: column; min-width: 0; }
+.rs-title {
+  font: 500 1rem/1.3 var(--font-ui);
+  color: var(--text);
+}
+.rs-dup { color: var(--muted); font-weight: 500; }
+.rs-dup::before { content: " · "; }
+.rs-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font: 400 .86rem/1.3 var(--font-ui);
+}
+.rs-meta > .crew { flex: none; }
+.rs-meta:empty { display: none; }
+/* The folder is the fact that tells results apart: it keeps its room, the excerpt gives way. */
+.rs-path { flex: 0 1 auto; max-width: 62%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rs-meta:not(:has(.rs-excerpt)) .rs-path { max-width: 100%; }
+.rs-excerpt { flex: 1 1 0; min-width: 3em; overflow: hidden; text-overflow: ellipsis; }
+.rs-excerpt::before,
+.rs-count::before { content: "· "; }
+.rs-count { flex: none; }
+
+/* A best match and an exact command lead in a soft card. */
+:root[data-duo-mode] .rs-bar .rs-best { min-height: 60px; padding: 12px 14px; background: var(--surface-2); }
+.rs-bar .rs-best .rs-title { font-weight: 600; font-size: 1.06rem; }
+:root[data-duo-mode] .rs-bar .rs-best.active { background: var(--active); }
+
+/* Changed since the search: say so in the row, in words. */
+.rs-text.is-missing .rs-meta,
+.rs-text.is-changed .rs-meta,
+.rs-text.is-deleted .rs-meta { color: var(--warning-ink); }
+.rs-text.is-elsewhere .rs-meta { color: var(--accent-text); }
+/* A status is read whole: it wraps instead of losing the folder it names. */
+.rs-text:is(.is-elsewhere, .is-changed, .is-missing, .is-deleted) .rs-meta { flex-wrap: wrap; }
+.rs-text:is(.is-elsewhere, .is-changed, .is-missing, .is-deleted) .rs-path { max-width: 100%; }
+.rs-text.is-checking .rs-meta { font-style: italic; }
+.rs-text:is(.is-missing, .is-deleted, .is-changed) .rs-meta {
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--warning);
+}
+
+/* Desktop: the Enter target is marked on the right. */
+@media (min-width: 761px) {
+  .rs-bar:not(.is-phone-search) .item.active::after {
+    content: "↵";
+    flex: none;
+    margin-left: auto;
+    color: var(--muted);
+    font: 500 1rem/1 var(--font-ui);
+  }
+}
+
+/* Empty and waiting states */
+.rs-hint {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  color: var(--muted);
+  font: 400 .92rem/1.4 var(--font-ui);
+}
+.rs-searching { padding-top: var(--sp-3); font-style: italic; }
+.rs-empty {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: var(--sp-7) var(--sp-5) var(--sp-5);
+  text-align: center;
+}
+.rs-empty-mark {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin-bottom: var(--sp-2);
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--text);
+}
+.rs-empty-title { margin: 0; color: var(--text); font: 700 1.2rem/1.3 var(--font-ui); overflow-wrap: anywhere; }
+.rs-empty-sub { margin: 0; color: var(--muted); font: 400 .95rem/1.4 var(--font-ui); }
+
+/* Phone: the full-screen form. */
+:root .palette.command-bar.rs-bar.is-phone-search {
+  width: auto;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--surface);
+}
+:root .rs-bar.is-phone-search .palette-head {
+  gap: var(--sp-2);
+  padding: calc(var(--sp-3) + env(safe-area-inset-top, 0px)) var(--sp-2) var(--sp-2) var(--sp-4);
+  border-bottom: 0;
+}
+.rs-bar.is-phone-search .cb-field { height: 50px; }
+.rs-bar.is-phone-search .palette-cancel {
+  color: var(--text);
+  font: 600 1.02rem/1 var(--font-ui);
+}
+:root .rs-bar .rs-filters {
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 5px 14px 9px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.rs-bar .rs-filters::-webkit-scrollbar { display: none; }
+.rs-bar .rs-filters .chip { justify-content: center; flex: none; min-width: 44px; min-height: 44px; padding: 0 16px; }
+:root[data-duo-mode] .rs-bar.is-phone-search .rs-filters .chip {
+  min-width: 44px; flex: 1 0 auto; font-size: .92rem; padding: 0 7px; border-radius: 15px;
+}
+.rs-bar .rs-filters { border-bottom: 1px solid var(--line); }
+:root .rs-bar:not(.is-phone-search) .cb-modes:not(.rs-filters) { gap: 18px; padding-block: 0; }
+:root .rs-bar:not(.is-phone-search) .cb-modes:not(.rs-filters) .chip {
+  background: transparent; border-radius: 0; padding-inline: 3px; color: var(--muted); border-bottom: 3px solid transparent;
+}
+.rs-bar:not(.is-phone-search) .cb-modes:not(.rs-filters) .chip[aria-pressed="true"] {
+  color: var(--accent-text); border-color: var(--accent-text);
+}
+.palette.command-bar.rs-bar .rs-row > span.room-file-symbol {
+  display: grid; place-items: center; color: var(--accent-text); background: var(--accent-soft);
+  width: 32px; height: 35px; border-radius: 11px; flex: none;
+}
+.rs-bar .rs-row > .icon { opacity: 1; color: var(--accent-text); }
+.rs-bar .rs-row[data-key^="task:"] > .icon { box-sizing: content-box; padding-inline: 5px; }
+.palette.command-bar.rs-bar .rs-row.active .room-file-symbol { background: var(--surface); }
+.palette.command-bar.rs-bar .item.rs-row .rs-text .rs-title { text-wrap: pretty; white-space: normal; overflow-wrap: anywhere; }
+.rs-bar .rs-row .rs-text { gap: 4px; }
+.rs-bar .rs-row .rs-meta:has(.rs-task-where) { flex-wrap: wrap; row-gap: 3px; }
+.rs-bar .rs-row .rs-task-where { max-width: 100%; }
+.rs-bar .rs-row .rs-task-where + .rs-path { flex-shrink: 0; }
+.rs-bar .rs-row .rs-task-state { background: var(--accent-soft); color: var(--accent-text); }
+.rs-bar .rs-best .rs-title { color: var(--text); }
+.rs-bar .rs-row .rs-title strong { color: var(--accent-text); }
+.rs-bar .results .group { color: var(--text); }
+@media (max-width: 374px) {
+  :root[data-duo-mode] .rs-bar.is-phone-search .rs-filters { gap: 3px; padding-inline: 10px; }
+  :root[data-duo-mode] .rs-bar.is-phone-search .rs-filters .chip { font-size: .86rem; padding-inline: 4px; }
+  :root .rs-bar.is-phone-search .palette-head { padding-inline: 11px 6px; gap: 5px; }
+  :root .rs-bar.is-phone-search .cb-field { padding-inline: 10px; gap: 5px; }
+  .rs-bar.is-phone-search .cb-input { font-size: 1rem; }
+  :root .rs-bar.is-phone-search .rs-row { gap: 11px; padding-inline: 8px; }
+}
+:root[data-duo-mode] .rs-bar.is-phone-search .results { padding: 0 var(--sp-3) calc(var(--sp-6) + env(safe-area-inset-bottom, 0px)); }
+:root .rs-bar.is-phone-search .item { min-height: 56px; }
+.rs-bar.is-phone-search .rs-row > .icon { width: 22px; height: 22px; }
+
+/* The trail on a page opened from search: back to the list, and the next result. */
+.rs-trail:not(.hidden) {
+  position: fixed;
+  z-index: 60;
+  left: var(--rs-trail-x, 50%);
+  /* Set from the reading pane's visible box (search.ts placeTrail). */
+  bottom: var(--rs-trail-bottom, calc(20px + env(safe-area-inset-bottom, 0px)));
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: min(var(--rs-trail-max, 100vw), calc(100vw - 24px));
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 10px 30px rgba(16, 24, 43, .16), 0 1px 3px rgba(16, 24, 43, .08);
+  font: 500 .92rem/1 var(--font-ui);
+}
+:root[data-theme="night"] .rs-trail:not(.hidden) { box-shadow: 0 10px 30px rgba(0, 0, 0, .5); }
+.rs-trail button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 14px;
+  border-radius: 999px;
+  color: var(--text);
+  white-space: nowrap;
+}
+.rs-trail button:hover { background: var(--surface-2); }
+.rs-trail button:focus-visible { outline: 3px solid var(--edge); outline-offset: 1px; }
+.rs-trail-back { background: var(--surface-2); }
+.rs-trail-q { font-weight: 650; max-width: 12em; overflow: hidden; text-overflow: ellipsis; }
+.rs-trail-pos { color: var(--muted); }
+.rs-trail-prev { justify-content: center; font-size: 1.2rem; }
+.rs-trail-label { font-weight: 650; }
+.rs-trail-title { min-width: 0; max-width: 14em; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.rs-trail-end { padding: 0 14px; color: var(--muted); white-space: nowrap; }
+.rs-trail-close { justify-content: center; }
+@media (max-width: 760px) {
+  .rs-trail-title { display: none; }
+  .rs-trail-q { max-width: 7em; }
+}
+/* The trail never shrinks below its controls: with too little pane, it waits. */
+.rs-trail.is-cramped { display: none; }
+.rs-trail button { flex: none; }
+.rs-trail .rs-trail-back,
+.rs-trail .rs-trail-next { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+/* Room at the end of the reading pane, so the last line and its controls scroll clear of the trail. */
+:root[data-rs-trail] .page-pane .page-scroll::after {
+  content: "";
+  display: block;
+  flex: none;
+  height: var(--rs-trail-room, 0px);
+  pointer-events: none;
+}
+
+/* Task hits: their optional short reference, state, file and line, and the scope line when not all tasks were searched. */
+.rs-task-ref {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: 600 .78rem/1.4 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.rs-bar .rs-row.active .rs-task-ref {
+  background: var(--surface);
+}
+.rs-task-state {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font: 650 .78rem/1.4 var(--font-ui);
+}
+.rs-task-closed {
+  flex: 0 1 auto;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--warning-ink) 35%, transparent);
+  border-radius: 6px;
+  background: var(--warning);
+  color: var(--warning-ink);
+  font: 650 .78rem/1.4 var(--font-ui);
+}
+.rs-task-where { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rs-scope { padding-top: var(--sp-1); font-style: italic; }
+
+@media (forced-colors: active) {
+  .rs-bar .item.active { outline: 2px solid Highlight; }
+  .rs-trail:not(.hidden) { border-color: CanvasText; }
+  .rs-task-closed { border-color: CanvasText; }
+}

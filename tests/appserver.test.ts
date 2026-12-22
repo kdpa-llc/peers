@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { VaultServer } from "../src/vault/server.ts";
 import { bwrapArgs, serverCommand } from "../src/vault/appserver.ts";
 import { BASE_FILES, makeVault, writeFiles, type Fixture } from "./helpers.ts";
+import { waitUntil } from "./timing.ts";
 import type { SandboxMode } from "../src/vault/appserver.ts";
 
 type Res = { status: number; headers: Record<string, string | string[] | undefined>; body: string };
@@ -193,7 +194,7 @@ test("#9 idle servers stop; crashes are counted; taking the grant back stops it 
       await get(c, `${base}_api/pid`);
       const crash = await call(c.port, `${base}_api/crash`);
       assert.equal(crash.status, 502);
-      await new Promise((ok) => setTimeout(ok, 50));
+      await waitUntil(() => c.fx.app.appServers.status("Tools/Echo").state === "crashed", "app server exit was not recorded");
     }
     assert.equal(c.fx.app.appServers.status("Tools/Echo").state, "crashed");
     const refused = await call(c.port, `${base}_api/pid`);

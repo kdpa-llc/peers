@@ -34,3 +34,11 @@ test("index.html has no inline script or style", () => {
   assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/);
   assert.doesNotMatch(html, /<style\b|style=/);
 });
+
+test("responsive.css carries no dead .chat-expand-inline selector and TECHNICAL.md documents Duo headers & menus", () => {
+  const responsive = readFileSync(join(WEB, "styles", "responsive.css"), "utf8");
+  assert.doesNotMatch(responsive, /\.chat-expand-inline\b/);
+  const technical = readFileSync(join(WEB, "..", "docs", "design", "TECHNICAL.md"), "utf8");
+  assert.match(technical, /pageHeaderFor\(mode,\s*coverRailOwned\)/);
+  assert.match(technical, /placeOverlayInDuo/);
+});

@@ -21,7 +21,7 @@ export type MdInline =
   | { t: "text"; v: string }
   | { t: "code"; v: string }
   | { t: "em" | "strong" | "del" | "mark"; c: MdInline[] }
-  | { t: "link"; href: string; kind: LinkKind; c: MdInline[] }
+  | { t: "link"; href: string; kind: LinkKind; heading?: string; c: MdInline[] }
   | { t: "wikilink"; target: string; heading?: string; label: string }
   | { t: "img"; src: string; kind: LinkKind; alt: string }
   | { t: "embed"; target: string; label?: string }
@@ -35,7 +35,7 @@ export type MdListItem = { task: boolean | null; c: MdBlock[]; line: Lines };
 
 export type MdBlock =
   /** `todo`, `priority` and `tags` come from Org headings (`* NEXT [#A] Call the bank :admin:`). */
-  | { t: "heading"; level: number; c: MdInline[]; id: string; line: Lines; todo?: string; done?: boolean; priority?: string; tags?: string[] }
+  | { t: "heading"; level: number; orgDepth?: number; c: MdInline[]; id: string; line: Lines; todo?: string; done?: boolean; priority?: string; tags?: string[] }
   | { t: "para"; c: MdInline[]; line: Lines }
   | { t: "code"; lang: string; v: string; line: Lines }
   | { t: "quote"; c: MdBlock[]; line: Lines }
@@ -46,6 +46,8 @@ export type MdBlock =
       align: ("left" | "center" | "right" | null)[];
       head: MdInline[][];
       rows: MdInline[][][];
+      headLine?: number;
+      rowLines: number[];
       line: Lines;
     }
   | { t: "hr"; line: Lines }
@@ -280,6 +282,7 @@ function parseBlocks(lines: string[], firstLine: number, allowFrontmatter: boole
         }
         blocks.push({
           t: "table", align, head: head.map((cell) => parseInline(cell.trim())), rows,
+          headLine: ln(i), rowLines: rows.map((_, k) => ln(i + 2 + k)),
           line: [ln(i), ln(j - 1)],
         });
         i = j;

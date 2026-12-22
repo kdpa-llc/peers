@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kdpa-llc.github.io/peers/specs/assistant-bridge.schema.json",
+  "title": "Assistant bridge public configuration",
+  "description": "Optional assistant-bridge.json in the private state of a separately provisioned exchange. Ordinary vaults always ignore this file. The public issuer uses HTTPS on port 443 and a different host from the owner interface. The relay uses a dedicated Ed25519 key to sign requests. The matching public key uses base64 DER SPKI. Never put the signing key or configuration in a note.",
+  "type": "object", "required": ["origin","public_key"], "additionalProperties": false,
+  "properties": {
+    "origin": { "type": "string", "maxLength": 255, "pattern": "^https://[a-z0-9.-]+$" },
+    "public_key": { "type": "string", "pattern": "^[A-Za-z0-9+/]{59}=$" }
+  }
+}

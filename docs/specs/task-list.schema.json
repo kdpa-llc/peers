@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kdpa-llc.github.io/peers/specs/task-list.schema.json",
+  "title": "Open task list",
+  "description": "GET /api/tasks and the list returned after a task action. The optional file limit is present only if older eligible files were omitted. Total counts open tasks found before the row limit.",
+  "type": "object",
+  "required": ["tasks", "total", "truncated"],
+  "properties": {
+    "tasks": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "required": ["path", "line", "title", "done", "bot_id", "bot"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "line": { "type": "integer", "minimum": 1 },
+          "title": { "type": "string" },
+          "done": { "const": false },
+          "bot_id": { "type": "string" },
+          "bot": { "type": "string" },
+          "open_keywords": {
+            "description": "Choices for an Org heading whose page declares a task workflow. Defaults apply when omitted.",
+            "type": "array", "uniqueItems": true, "maxItems": 64,
+            "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^\\S+$" }
+          },
+          "source_hash": {
+            "description": "SHA-256 of the same page bytes from which this row was parsed. Older servers may omit it.",
+            "type": "string", "pattern": "^[0-9a-f]{64}$"
+          },
+          "duplicate_title": {
+            "description": "Another task in this file, including a completed one, has the same display title. Never follow a title-only move in this case.",
+            "const": true
+          },
+          "closed_heading": {
+            "description": "For a checkbox only, the actual closed keyword of the nearest containing Org task heading. Context only. No state or date is inherited.",
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^\\S+$"
+          }
+        },
+        "if": { "required": ["closed_heading"] },
+        "then": { "not": { "anyOf": [{ "required": ["todo"] }, { "required": ["level"] }] } }
+      }
+    },
+    "total": { "type": "integer", "minimum": 0 },
+    "truncated": { "type": "boolean" },
+    "task_file_limit": { "type": "integer", "minimum": 1 }
+  },
+  "if": { "required": ["task_file_limit"] },
+  "then": { "properties": { "truncated": { "const": true } } }
+}
