@@ -358,6 +358,12 @@ test("#33 A hidden character or a split tag cannot carry HTML or a link through 
       assert.ok(seen.includes("two"), `${path}: visible words stay for ${JSON.stringify(line)}`);
       assert.doesNotMatch(seen, /<|script|:\/\/|hidden|\u202A/, `${path}: ${JSON.stringify(line)}`);
     }
+    // A tag that ends on a later line, or never, is left as a plain "<" that no HTML reader takes for a tag.
+    for (const line of ["one <scr\u202Aipt\n src=x>two", "one <\u202Ascript two", "one <\u202A!-- two", "one <a\u202A<b\u202A>c> two"]) {
+      const seen = assistantView(path, `${title}\n${line}\n`).lines.map((l) => l.text).join("\n");
+      assert.ok(seen.includes("two"), `${path}: visible words stay for ${JSON.stringify(line)}`);
+      assert.doesNotMatch(seen, /<[A-Za-z/!?]|\u202A/, `${path}: ${JSON.stringify(line)}`);
+    }
   }
 });
 

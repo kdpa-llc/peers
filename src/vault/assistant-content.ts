@@ -2334,18 +2334,13 @@ function finalizeCleanLine(line: string, isOrg: boolean): string {
   const nodes = isOrg ? parseOrgInline(line) : parseInline(line);
   // Strip invisible control/bidi characters first: inside a tag or URL they would hide it from the checks below.
   let text = safeInlinePlain(nodes).replace(/[\u0000-\u001f\u007f\u202A-\u202E\u2066-\u2069]/g, "");
-  // Final defense-in-depth strip for any residual URLs or HTML tags after unescaping. Removing one part can
-  // join the text around it into a new tag or URL, so repeat until nothing changes.
-  let before: string;
-  let pass = 0;
-  do {
-    before = text;
-    // Deep nesting is never real writing: drop the brackets instead of peeling one layer per pass.
-    if (++pass > 8) text = text.replace(/[<>]/g, "");
-    text = text.replace(/(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|(?:mailto|file|javascript|vbscript|data):)[^\s<>)\]]+/gi, "");
-    text = text.replace(/\bwww\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:\/[^\s<>)\]]*)?/gi, "");
-    text = text.replace(/<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>/g, "");
-  } while (text !== before);
+  // Final defense-in-depth strip for any residual URLs or HTML tags after unescaping.
+  text = text.replace(/(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|(?:mailto|file|javascript|vbscript|data):)[^\s<>)\]]+/gi, "");
+  text = text.replace(/\bwww\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:\/[^\s<>)\]]*)?/gi, "");
+  // A tag leaves a space, so the text around it cannot join into a new tag or URL.
+  text = text.replace(/<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>/g, " ");
+  // Whatever still looks like the start of a tag or comment (it may end on a later line) becomes a plain "<".
+  text = text.replace(/<(?=[A-Za-z/!?])/g, "< ");
   return text.replace(/[ \t]+/g, " ").trim();
 }
 
