@@ -37,6 +37,8 @@
     "dist/",
     "docs/specs/",
     "docs/ASSISTANTS.md",
+    "docs/CONFIGURATION.md",
+    "docs/GUIDE.md",
     "docs/assistant-edge.conf",
     "web/",
     "examples/vault/",

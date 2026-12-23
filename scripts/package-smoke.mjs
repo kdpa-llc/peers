@@ -93,6 +93,9 @@ try {
     "container/Containerfile",
     "docs/specs/layout.schema.json",
     "docs/specs/task-list.schema.json",
+    "docs/ASSISTANTS.md",
+    "docs/CONFIGURATION.md",
+    "docs/GUIDE.md",
     "LICENSE",
     "README.md",
   ]) {

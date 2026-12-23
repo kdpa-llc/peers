@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The README is shorter and opens with a picture of the app. The how-to parts moved to a
+  [guide](docs/GUIDE.md) and a [configuration page](docs/CONFIGURATION.md), which the package now
+  includes. The [documentation index](docs/README.md) lists every decision record by subject.
+
 ## [0.2.0] - 2026-12-22
 
 A new interface called Rooms, several people in one vault, page history with restore, indexed

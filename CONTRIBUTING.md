@@ -68,7 +68,8 @@ suggest a layout.
 **Agents are reached only through `BotEngine`** (ADR 0003). The T3 engine and the demo engine
 implement it; app code never talks to T3 directly.
 
-**Decisions get an ADR** in `docs/adr/`, numbered in sequence.
+**Decisions get an ADR** in `docs/adr/`, numbered in sequence, and a line in
+[`docs/README.md`](docs/README.md). `npm test` checks that list and the links between the documents.
 
 ## Releasing
 
