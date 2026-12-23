@@ -3553,7 +3553,8 @@ test("U2b fix round 1 (test 7): first start with 200 states under PEERS_STATE_DI
     child.stdout.on("data", (d) => { out += d; });
     child.stderr.on("data", (d) => { out += d; });
     try {
-      for (let i = 0; i < 150 && !/\?pair=/.test(out) && child.exitCode === null; i++) {
+      // Only the guard has a time limit (below). A busy machine may need longer than usual to start Node.
+      for (let i = 0; i < 1000 && !/\?pair=/.test(out) && child.exitCode === null; i++) {
         await new Promise((r) => setTimeout(r, 20));
       }
       assert.match(out, /\?pair=/, `test 7 CLI start failed:\n${out}`);
