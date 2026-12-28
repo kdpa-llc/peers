@@ -8,18 +8,44 @@ Rules that JSON Schema cannot express. Each has a number; the tests that enforce
    `tests/server.test.ts`)
 2. **A schedule fires at most once per slot.** The slot is recorded before its run is sent; a
    new schedule does not fire for slots before it existed; after time off, one catch-up run
-   fires, not one per missed slot. (`tests/schedules.test.ts`)
+   fires, not one per missed slot. Each enabled schedule shows its own next
+   slot in the vault's time zone, including agents outside the first 50 slots.
+   Home and settings use the same zone. Links identify both agent and trigger.
+   A skipped wall-clock time moves forward by the size of the clock change.
+   A repeated time gives one slot. The next slot is strictly in the future.
+   Hourly intervals restart at local midnight. A stored interval above
+   24 hours is displayed as daily. The editor explains the hourly limit.
+   A trigger opens its newest unarchived conversation visible to this reader.
+   Match the agent and trigger IDs. An update to an older conversation cannot
+   redirect a link for a newer run.
+   Paused, archived and unconfirmed agents have no upcoming runs.
+   A run or time zone change updates an open trigger without moving focus
+   out of its form. Following a handoff keeps the original agent's history.
+   (`tests/schedules.test.ts`, `scripts/checks/triggers.mjs`, `scripts/checks/trigger-live.mjs`)
 3. **The web client never parses vault content as HTML.** No file under `web/` uses
    `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `DOMParser`, `createContextualFragment`,
    `srcdoc`, `document.write`, `eval` or `new Function`. (`tests/client-static.test.ts`,
    `tests/markdown.test.ts`)
 4. **Triggers cannot wake each other forever.** A file change made by a run a trigger started
    never fires a file trigger; a trigger ignores its own agent's changes, waits while its
-   conversation is working, and runs at most four times an hour. (`tests/schedules.test.ts`)
+   conversation is working, and runs at most four times an hour. A trailing slash
+   makes no difference to the watched folder. A file that changes while another
+   trigger is being sent still reaches its own agent. (`tests/schedules.test.ts`)
 5. **Automation a definition gains outside the app waits for the owner.** An agent definition
    (`.peers/agents/<id>.json`) with an unseen id that carries enabled triggers or a wide write
    scope, or a known one changed on disk to add them, is marked `needs_review`, and its
-   triggers do not fire until the owner confirms it. (`tests/schedules.test.ts`)
+   triggers do not fire until the owner confirms it. Importing the same definition
+   again or finding its moved folder by name cannot count as approval. Confirmation refers to the version
+   shown to that owner, including the assignment, pause state and vault time zone. A
+   changed or unreadable definition must stay untouched when a stale confirmation arrives.
+   If the definition changes while a trigger starts, the dispatcher must check
+   the latest settings before starting another trigger for that agent. Replacing
+   triggers or instructions through the API requires the current version. A
+   settings refresh keeps an owner's instructions draft and shows any conflicting
+   saved text before replacement. A delayed save response cannot hide a later
+   edit. No settings patch may overwrite a file change the watcher has yet to
+   process. (`tests/schedules.test.ts`, `tests/server.test.ts`,
+   `scripts/checks/review-surface.mjs`, `scripts/checks/agent-edits.mjs`)
 6. **An app runs in an opaque origin that cannot act as the owner** (ADR 0006). App files are
    served only under `/apps/<token>/`, never from a session; every response there carries a
    CSP with `sandbox` and without `allow-same-origin`, `frame-ancestors` limited to Peers' own
@@ -49,7 +75,23 @@ Rules that JSON Schema cannot express. Each has a number; the tests that enforce
     visible only to their author, and editing or deleting another user's draft returns `403`.
     Members cannot call owner-only administration routes (`403`). This includes direct changes to
     agent definitions and memory (ADR 0042). A member may choose a model for an idle conversation.
-    The last active owner cannot be disabled or demoted (`409`). (`tests/multiuser.test.ts`)
+    A person's reply in a trigger conversation keeps its author and attachments.
+    If an approval belongs to another conversation, its shortcut may open
+    only a visible, waiting conversation of the same agent. Multiple waits
+    open the list. Following a shortcut preserves the current chat draft
+    and cannot approve a request. Files, including uploads still in progress
+    and failed sends, belong to their originating draft even if it has no
+    text. Only files shown in the selected chat can be sent.
+    (`tests/chat-lib.test.ts`, `scripts/checks/waiting-chat.mjs`)
+    A different pairing in another tab must not inherit the previous
+    reader's unsent work. Refuse a request if its expected vault or reader
+    differs from the active session. Clear the old view before switching
+    readers. A role change for the same person keeps their drafts.
+    (`tests/multiuser.test.ts`, `scripts/checks/reader-change.mjs`)
+    A trigger prompt cannot supply a speaker marker. The last active owner cannot
+    be disabled or demoted (`409`). A new role update must survive an older
+    state response. The draft notice keeps focus after the settings view reloads.
+    (`tests/multiuser.test.ts`, `tests/conversations.test.ts`, `scripts/checks/trigger-live.mjs`)
 12. **One morning brief per vault date** (LAYOUT §18). Only an owner enables or starts it.
     The date is claimed before dispatch, catch-up stays within the same local date, and the
     private conversation never adds to unread or Needs you. (`tests/morning-brief.test.ts`,
@@ -238,3 +280,34 @@ Rules that JSON Schema cannot express. Each has a number; the tests that enforce
     startup link. The launcher accepts either form and only repeats the
     expected loopback address. (`tests/box.test.ts`, `scripts/package-smoke.mjs`,
     `scripts/assistant-isolation-check.mjs`)
+37. **The app badge counts the decisions on this reader's Home** (ADR 0062).
+    Count each actionable event once, including reviews beyond the first page.
+    Approvals require owner access to T3. Private reviews belong only to the
+    owner who can see them. Replies and waits the reader cannot approve can
+    still notify, including after quiet hours, without adding to the badge.
+    Reuse the conversation views already built for delivery. Catch changes
+    between the initial state read and the first live connection.
+    (`tests/push.test.ts`, `scripts/checks/home-badge.mjs`)
+38. **An owner editing memory sees intervening changes before replacing them**
+    (ADR 0065). A memory save needs the version of that agent's file on disk.
+    A missing or stale version, including one from before a deletion or a new
+    fact added in chat, leaves the file untouched. A member can read memory
+    but cannot edit it. A conflict keeps both the saved text and the local
+    draft available. Including new lines in a draft requires a separate Save.
+    (`tests/server.test.ts`, `scripts/checks/agent-edits.mjs`)
+39. **Wiki links follow the vault file list** (ADR 0066). A late or updated
+    list must refresh links in open notes and messages without replacing
+    the surrounding text. A click and a source citation must resolve the
+    same target given the same paths. Preserve exact and Markdown matches
+    before trying an extensionless target as an Org or long-form Markdown
+    filename. A missing target cannot redirect to an unrelated folder.
+    (`tests/citations.test.ts`, `scripts/checks/wiki-links.mjs`)
+40. **Quiet hours follow the reader's saved time zone** (ADR 0068).
+    Show the zone used for delivery, including when another paired device
+    is in a different zone. Editing a time alone preserves the saved zone.
+    Switching to the device zone requires a separate action. Save successive
+    changes to each preference in order across visits to Settings. If the
+    last change fails, restore the last confirmed value. Compare the window
+    the editor saw before applying a change. A stale edit cannot undo a
+    different device's change. (`tests/server.test.ts`,
+    `scripts/checks/notification-prefs.mjs`)

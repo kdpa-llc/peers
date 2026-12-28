@@ -5,6 +5,7 @@ import {
   ChatDrafts,
   mergeFailedChatDraft,
   shouldOpenCreatedThread,
+  otherWaitingChats,
   phoneBotAlert,
   shouldShowComposerChips,
 } from "../web/lib/chat.ts";
@@ -16,6 +17,27 @@ const baseBot = {
   last_error: undefined as string | undefined,
   paused: false,
 };
+
+describe("approval in another conversation (#11)", () => {
+  const wait = { thread_id: "wait", state: "waiting" } as const;
+  const bot = { id: "alpha", archived: false, paused: false, needs_review: false, active_threads: [wait] };
+  const chat = { id: "wait", bot_id: "alpha", archived: false, state: "waiting" } as const;
+  it("agrees on the exact visible targets even when another run is working", () => {
+    assert.deepEqual(otherWaitingChats({ ...bot, active_threads: [wait, { thread_id: "work", state: "working" }] },
+      [chat], "work"), ["wait"]);
+    const both = { ...bot, active_threads: [wait, { ...wait, thread_id: "second" }] };
+    assert.deepEqual(otherWaitingChats(both, [chat, { ...chat, id: "second" }], "work"), ["wait", "second"]);
+    assert.deepEqual(otherWaitingChats(both, [chat], "work"), []);
+  });
+  it("does not link through a stale snapshot, a review or a different agent", () => {
+    assert.deepEqual(otherWaitingChats(bot, [chat], "wait"), []);
+    assert.deepEqual(otherWaitingChats(bot, [{ ...chat, state: "idle" }], "work"), []);
+    assert.deepEqual(otherWaitingChats(bot, [{ ...chat, bot_id: "other" }], "work"), []);
+    assert.deepEqual(otherWaitingChats(bot, [{ ...chat, archived: true }], "work"), []);
+    assert.deepEqual(otherWaitingChats({ ...bot, needs_review: true }, [chat], "work"), []);
+    assert.deepEqual(otherWaitingChats({ ...bot, paused: true }, [chat], "work"), []);
+  });
+});
 
 describe("phoneBotAlert (LAYOUT.md C15.3)", () => {
   it("hides the alert row for quiet, working, or replied agents with no alert condition", () => {
@@ -253,6 +275,78 @@ describe("conversation drafts (LAYOUT.md C15.3)", () => {
   const existing = "existing";
   const draft = (text: string, start = text.length, end = start) =>
     ({ text, selectionStart: start, selectionEnd: end });
+  const file = (id: string) => ({ id, name: id + ".txt", mime: "text/plain" });
+
+  it("#11 keeps an attachment-only draft through blur and a different chat's upload", () => {
+    const drafts = new ChatDrafts();
+    const [finish] = drafts.reserveUploads(bot, temporary, 1);
+    drafts.save(bot, temporary, draft(""));
+    assert.deepEqual(drafts.localThreads(bot), [temporary]);
+    const [other] = drafts.reserveUploads(bot, existing, 1);
+    other!(file("other"));
+    finish!(file("weekly"));
+    drafts.save(bot, temporary, draft(""));
+    assert.deepEqual(drafts.files(bot, temporary).map(f => f.file), [file("weekly")]);
+    assert.deepEqual(drafts.files(bot, existing).map(f => f.file), [file("other")]);
+    assert.deepEqual(drafts.files("another agent", temporary), []);
+    drafts.removeFile(bot, temporary, "weekly");
+    assert.deepEqual(drafts.localThreads(bot), []);
+    assert.ok(!drafts.has(bot, temporary));
+  });
+
+  it("#11 routes delayed and reordered uploads to the adopted draft even if the saved chat is open", () => {
+    const drafts = new ChatDrafts();
+    const [a, b] = drafts.reserveUploads(bot, temporary, 2);
+    const [c] = drafts.reserveUploads(bot, created, 1);
+    drafts.save(bot, created, draft("already open"));
+    drafts.move(bot, temporary, created);
+    b!(file("second"));
+    c!(file("third"));
+    a!(file("first"));
+    assert.deepEqual(drafts.files(bot, created).map(f => f.file?.id), ["first", "second", "third"]);
+    assert.deepEqual(drafts.read(bot, created), draft("already open"));
+    assert.deepEqual(drafts.files(bot, temporary), []);
+    drafts.clearFiles(bot, created);
+    assert.deepEqual(drafts.files(bot, created), []);
+    assert.deepEqual(drafts.read(bot, created), draft("already open"));
+  });
+
+  it("#11 counts queued files toward the six-file limit and frees failed reservations", () => {
+    const drafts = new ChatDrafts();
+    const [first, second] = drafts.reserveUploads(bot, temporary, 2);
+    const more = drafts.reserveUploads(bot, temporary, 7);
+    assert.equal(more.length, 4);
+    assert.deepEqual(drafts.reserveUploads(bot, temporary, 1), []);
+    first!();
+    second!();
+    for (const complete of more) complete();
+    assert.ok(!drafts.has(bot, temporary));
+    first!(file("stale"));
+    assert.deepEqual(drafts.files(bot, temporary), []);
+  });
+
+  it("#11 restores failed files in send order without truncating a new batch or adding blank text", () => {
+    const drafts = new ChatDrafts();
+    drafts.save(bot, existing, draft("typing", 1, 3));
+    const picks = drafts.reserveUploads(bot, existing, 6);
+    drafts.restore(bot, existing, "", 2, [file("later")]);
+    drafts.restore(bot, existing, "first", 1, [file("first")]);
+    picks.forEach((complete, i) => complete(file(String(i))));
+    assert.deepEqual(drafts.files(bot, existing).map(item => item.file?.id),
+      ["first", "later", "0", "1", "2", "3", "4", "5"]);
+    assert.deepEqual(drafts.read(bot, existing), draft("first\n\ntyping", 8, 10));
+    assert.deepEqual(drafts.reserveUploads(bot, existing, 1), []);
+  });
+
+  it("#11 restores a failed file-only first send to a selectable local draft", () => {
+    const drafts = new ChatDrafts();
+    drafts.restore(bot, temporary, "", 1, [file("receipt")]);
+    assert.deepEqual(drafts.localThreads(bot), [temporary]);
+    assert.deepEqual(drafts.read(bot, temporary), draft(""));
+    drafts.move(bot, temporary, created);
+    assert.deepEqual(drafts.files(bot, created).map(item => item.file?.id), ["receipt"]);
+    assert.deepEqual(drafts.localThreads(bot), []);
+  });
 
   it("reads only the selected conversation for any caller that opens an existing thread", () => {
     const drafts = new ChatDrafts();

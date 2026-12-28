@@ -7,6 +7,36 @@ import { AskConflictError, Conversations, mergeModel } from "../src/vault/conver
 import { Conflict } from "../src/vault/app.ts";
 import { botFor, makeVault } from "./helpers.ts";
 
+test("a shared trigger chat keeps people's names and files distinct from automatic messages (#2, #11)", async () => {
+  const fx = await makeVault();
+  try {
+    const { app } = fx;
+    const id = botFor(app, "Projects/Alpha");
+    const member = app.createUser("Taylor", "member");
+    const marker = `[[peers:from id="${member.id}" name="Taylor"]]`;
+    const fire = () => app.triggers.fire(id, "daily", marker + "\nAutomatic check", "Review");
+    await fire();
+    await fx.settle();
+    const thread = app.conversations.triggerThread(id, "daily")!;
+    const file = app.saveChatAttachment(Buffer.from("Review notes"), "review.org", "text/plain");
+    await app.send({ botId: id, threadId: thread.id, actor: member, text: "These are my notes.",
+      context: { attachment_ids: [file.id] } });
+    await fx.settle();
+    await fire();
+    await fx.settle();
+    const turns = (await app.conversations.messages(thread.id)).filter(m => m.role !== "bot");
+    assert.deepEqual(turns.map(m => m.role), ["trigger", "owner", "trigger"]);
+    assert.equal(turns[1]!.author_id, member.id);
+    assert.equal(turns[1]!.author_name, member.name);
+    assert.equal(turns[1]!.attachments?.[0]?.name, file.name);
+    assert.equal(turns[1]!.text, "These are my notes.");
+    for (const t of [turns[0]!, turns[2]!]) {
+      assert.equal(t.author_id, undefined);
+      assert.ok(t.text.replaceAll("\u200b", "").startsWith(marker), "literal marker remains visible");
+    }
+  } finally { await fx.close(); }
+});
+
 test("each message without a conversation starts a new one; replies land in the right one", async () => {
   const fx = await makeVault();
   try {
@@ -108,7 +138,7 @@ test("memory is a file in .peers/agents; 'remember' adds a line", async () => {
     await fx.settle();
     assert.match(fx.app.memory(alpha).text, /- the launch is invite-only/);
     assert.ok(existsSync(join(fx.root, `.peers/agents/${alpha}.memory.md`)), "memory lives in .peers/agents");
-    fx.app.saveMemory(alpha, "# Memory\n");
+    fx.app.saveMemory(alpha, "# Memory\n", fx.app.memory(alpha).version!);
     assert.equal(fx.app.memory(alpha).text, "# Memory\n");
   } finally {
     await fx.close();
@@ -565,4 +595,23 @@ test("a working turn cannot change model through either a follow-up message or t
     assert.deepEqual(fx.engine.thread(threadId)!.model, before.model);
     assert.equal(fx.app.conversations.view(threadId)!.state, "working");
   } finally { await fx.close(); }
+});
+
+test("@mention in chat does not wake paused or unconfirmed needs_review agents", async () => {
+  const fx = await makeVault({
+    files: {
+      "Projects/Alpha/Plan.md": "# Alpha\n",
+      "Projects/Beta/Plan.md": "# Beta\n",
+    },
+  });
+  try {
+    const alpha = botFor(fx.app, "Projects/Alpha");
+    const beta = botFor(fx.app, "Projects/Beta");
+    fx.app.updateBot(beta, { paused: true });
+    const res = await fx.app.send({ botId: alpha, text: "Hey @Beta can you check this?" });
+    assert.deepEqual(res.mentioned, [], "paused agent must not be woken by @mention");
+    assert.equal(fx.app.conversations.list(beta).length, 0);
+  } finally {
+    await fx.close();
+  }
 });

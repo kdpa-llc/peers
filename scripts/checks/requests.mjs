@@ -179,26 +179,29 @@ try {
       const origSend = fx.engine.send.bind(fx.engine);
       fx.engine.send = async (...args) => { engineDispatches++; return origSend(...args); };
 
-      // Sever SSE briefly so the card is still displayed when another device answers.
+      // Let the other answer win after this reader clicks, before the request
+      // reaches the server. Disconnecting live updates instead could take the
+      // client offline or let a pending read retire the card before the click.
       const otherUser = fx.app.createUser("Jo", "member");
-      await page.route("**/api/events*", (r) => r.fulfill({ status: 503, body: "" }));
-      for (const entry of [...fx.server.sse]) entry.close();
-      await fx.app.send({
-        botId: healthAsk.bot_id,
-        threadId: healthAsk.thread_id,
-        text: healthAsk.answers[1],
-        askMessageId: healthAsk.message_id,
-        clientKey: "other-device-chat",
-        actor: otherUser,
-      });
-      await fx.engine.idle();
-      assert.equal(engineDispatches, 1, "other device answer should dispatch once");
+      await page.route("**/api/bots/*/messages", async route => {
+        await fx.app.send({
+          botId: healthAsk.bot_id,
+          threadId: healthAsk.thread_id,
+          text: healthAsk.answers[1],
+          askMessageId: healthAsk.message_id,
+          clientKey: "other-device-chat",
+          actor: otherUser,
+        });
+        await fx.engine.idle();
+        assert.equal(engineDispatches, 1, "other device answer should dispatch once");
+        await route.continue();
+      }, { times: 1 });
 
-      // Now this client clicks the stale card: server rejects (409), toast reports Already answered,
-      // the thread refreshes to show the other device's answer, and the engine never dispatches twice.
-      const staleRes = page.waitForResponse("**/api/bots/*/messages", { timeout: STEP });
-      await choices.first().click();
-      assert.equal((await staleRes).status(), 409, "stale answer on an already-answered request must return 409");
+      const [staleRes] = await Promise.all([
+        page.waitForResponse("**/api/bots/*/messages", { timeout: STEP }),
+        choices.first().click(),
+      ]);
+      assert.equal(staleRes.status(), 409, "stale answer on an already-answered request must return 409");
       await choices.first().waitFor({ state: "detached", timeout: STEP });
       await page.locator(".toast").getByText(/Already answered/i).first().waitFor({ timeout: STEP });
       await page.locator(".bot-pane .thread").getByText(healthAsk.answers[1], { exact: false }).first().waitFor({ timeout: STEP });

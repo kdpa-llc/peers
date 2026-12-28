@@ -25,6 +25,24 @@ function call(port: number, path: string, opts: { method?: string; headers?: Rec
   });
 }
 
+test("#39 wiki links share the reader's lookup and only fall back to Org and .markdown after existing matches", () => {
+  const from = "Projects/Alpha/Plan.md";
+  const files = ["One.md", "Projects/Alpha/One.org", "Projects/Alpha/Two.org", "Two.markdown",
+    "Sources/Three.markdown", "Three.org", "Other/Four.md", "A/Notes.org", "B/Notes.org"];
+  const resolve = wikiResolver(files, from);
+  assert.equal(resolve("One"), "One.md");
+  assert.equal(resolve("Two"), "Projects/Alpha/Two.org");
+  assert.equal(resolve("Two.markdown"), "Two.markdown");
+  assert.equal(resolve("Three"), "Three.org");
+  assert.equal(resolve("Sources/three"), "Sources/Three.markdown");
+  assert.equal(resolve("Unknown/Four"), undefined);
+  assert.equal(resolve("Missing/Notes"), undefined);
+  assert.equal(resolve("Notes"), "A/Notes.org");
+  assert.equal(resolve("Notes.md"), undefined);
+  assert.deepEqual(citesOf(from, "[[Two|Project]] [[Sources/Three]] [[Unknown/Four]]", resolve).map(c => c.target),
+    ["Projects/Alpha/Two.org", "Sources/Three.markdown"]);
+});
+
 test("citesOf resolves Markdown, relative, vault-root, wikilink, and Org links and skips web/unsafe targets", () => {
   const files = [
     "Projects/Alpha/Plan.md",

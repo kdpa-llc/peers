@@ -16,7 +16,8 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Schedule } from "./schedules.ts";
 import type { BotModel, Provider, Thinking } from "./engine.ts";
 import { writeJsonAtomic, type VaultSettings } from "./state.ts";
-import { frontPage, isFrontPage, isPagePattern, matches, PAGE_EXT, within, type Layout } from "./layout.ts";
+import { frontPage, frontPageFromNames, isFrontPage, isPagePattern, matches, PAGE_EXT, within, type Layout } from "./layout.ts";
+import { isOrgPath } from "./org.ts";
 import type { TreeNode, Vault } from "./vault.ts";
 
 /** The vault agent at the root, an agent for a folder, or one for a single page. */
@@ -207,8 +208,9 @@ function validateTrigger(raw: unknown, i: number): BotTrigger {
     return out;
   }
   if (t.kind === "file_change") {
-    const path = typeof t.path === "string" ? t.path : "";
-    if (path.includes("..") || path.startsWith("/")) throw new Error(`trigger ${i}: invalid path`);
+    const rawPath = typeof t.path === "string" ? t.path : "";
+    if (rawPath.includes("..") || rawPath.startsWith("/")) throw new Error(`trigger ${i}: invalid path`);
+    const path = rawPath.replace(/\/+$/, "");
     return { id: t.id, kind: "file_change", path, prompt: t.prompt.trim(), ...(enabled !== undefined ? { enabled } : {}) };
   }
   throw new Error(`trigger ${i}: unknown kind`);
@@ -223,7 +225,9 @@ export function displayName(root: string, path: string, front?: string): string 
   if (front) {
     try {
       const head = readFileSync(join(root, front), "utf8").slice(0, 4000);
-      const t = /^#\+TITLE:\s*(.+)$/mi.exec(head)?.[1] ?? /^title:\s*["']?(.+?)["']?\s*$/mi.exec(head)?.[1] ?? /^#\s+(.+)$/m.exec(head)?.[1];
+      const t = isOrgPath(front)
+        ? /^[ \t]*#\+TITLE:\s*(.+)$/mi.exec(head)?.[1]
+        : /^[ \t]*#\+TITLE:\s*(.+)$/mi.exec(head)?.[1] ?? /^title:\s*["']?(.+?)["']?\s*$/mi.exec(head)?.[1] ?? /^#\s+(.+)$/m.exec(head)?.[1];
       // A very long title ("Kitchen Remodel / Contractor Shortlist (compare-three-quotes)") makes a
       // poor name to @mention; the file or folder name is better then.
       if (t && t.trim().length <= 48) return t.trim();
@@ -238,6 +242,11 @@ export class BotRegistry {
   private readonly settings: () => VaultSettings;
   private readonly layout: () => Layout;
   private bots = new Map<string, Bot>();
+  private botsByPath = new Map<string, Bot>();
+  private companionsByDir = new Map<string, Bot>();
+  private activeByName = new Map<string, Bot>();
+  private vaultBotRef: Bot | undefined;
+  private versionCounter = 0;
   /** Definitions that could not be read, by file, with the reason. */
   readonly invalid = new Map<string, string>();
   /** Agents whose folder or page is gone and could not be found again. */
@@ -250,15 +259,32 @@ export class BotRegistry {
     this.layout = args.layout;
   }
 
+  private rebuildIndexes(): void {
+    this.versionCounter++;
+    this.botsByPath.clear();
+    this.companionsByDir.clear();
+    this.activeByName.clear();
+    this.vaultBotRef = undefined;
+    for (const b of this.bots.values()) {
+      if (!this.botsByPath.has(b.path)) this.botsByPath.set(b.path, b);
+      if (b.kind === "vault") this.vaultBotRef = b;
+      if (b.kind === "page" && b.path) this.companionsByDir.set(b.path.replace(PAGE_EXT, ""), b);
+      if (!b.archived) {
+        const lower = b.def.name.toLowerCase();
+        if (!this.activeByName.has(lower)) this.activeByName.set(lower, b);
+      }
+    }
+  }
+
   get agentsDir(): string { return join(this.vault.root, ".peers", "agents"); }
+  get version(): number { return this.versionCounter; }
 
   list(): Bot[] { return [...this.bots.values()]; }
   get(id: string): Bot | undefined { return this.bots.get(id); }
-  byPath(path: string): Bot | undefined { return this.list().find((b) => b.path === path); }
-  vaultBot(): Bot { return this.list().find((b) => b.kind === "vault")!; }
+  byPath(path: string): Bot | undefined { return this.botsByPath.get(path); }
+  vaultBot(): Bot { return this.vaultBotRef!; }
   byName(name: string): Bot | undefined {
-    const n = name.trim().toLowerCase();
-    return this.list().find((b) => !b.archived && b.def.name.toLowerCase() === n);
+    return this.activeByName.get(name.trim().toLowerCase());
   }
 
   /** Resolve an active bot by exact name, id, or path (case-insensitive). */
@@ -266,31 +292,27 @@ export class BotRegistry {
     const clean = query.trim().replace(/\/+$/, "");
     if (!clean) return undefined;
     const low = clean.toLowerCase();
+    const byNameHit = this.activeByName.get(low);
+    if (byNameHit) return byNameHit;
     const active = this.list().filter((b) => !b.archived);
-    return active.find((b) => b.def.name.toLowerCase() === low)
-      ?? active.find((b) => b.def.id.toLowerCase() === low)
+    return active.find((b) => b.def.id.toLowerCase() === low)
       ?? active.find((b) => b.path && b.path.toLowerCase() === low);
   }
 
   /** The agent that answers for a path: the page's own agent, or the deepest matching folder or page-companion ancestor. */
   ownerOf(rel: string): Bot {
-    const direct = this.byPath(rel);
+    const direct = this.botsByPath.get(rel);
     if (direct && (direct.kind === "page" || direct.kind === "folder")) {
-      return direct.archived ? this.vaultBot() : direct;
+      return direct.archived ? this.vaultBotRef! : direct;
     }
-    const companions = new Map<string, Bot>();
-    for (const b of this.bots.values()) {
-      if (b.kind === "page" && b.path) companions.set(b.path.replace(PAGE_EXT, ""), b);
+    for (let end = rel.lastIndexOf("/"); end > 0; end = rel.lastIndexOf("/", end - 1)) {
+      const prefix = rel.slice(0, end);
+      const folder = this.botsByPath.get(prefix);
+      if (folder && folder.kind === "folder") return folder.archived ? this.vaultBotRef! : folder;
+      const companion = this.companionsByDir.get(prefix);
+      if (companion) return companion.archived ? this.vaultBotRef! : companion;
     }
-    const parts = rel.split("/");
-    for (let i = parts.length - 1; i > 0; i--) {
-      const prefix = parts.slice(0, i).join("/");
-      const folder = this.byPath(prefix);
-      if (folder && folder.kind === "folder") return folder.archived ? this.vaultBot() : folder;
-      const companion = companions.get(prefix);
-      if (companion) return companion.archived ? this.vaultBot() : companion;
-    }
-    return this.vaultBot();
+    return this.vaultBotRef!;
   }
 
   defFile(id: string): string {
@@ -332,16 +354,13 @@ export class BotRegistry {
     return true;
   }
 
-  /** The folder an id was last bound to, if this vault has seen it. */
-  private boundFolder(id: string): string | undefined {
-    const row = this.db.prepare("SELECT folder FROM vault_bots WHERE bot_id = ?").get(id) as { folder?: string } | undefined;
-    return row?.folder ?? undefined;
-  }
-
-  /** The definition as Peers last wrote or accepted it. */
+  /** Older vaults could store a first import here even while it awaited approval. */
   private storedDef(id: string): BotDef | undefined {
     const row = this.db.prepare("SELECT def_json FROM vault_bots WHERE bot_id = ?").get(id) as { def_json?: string | null } | undefined;
-    try { return row?.def_json ? JSON.parse(row.def_json) as BotDef : undefined; } catch { return undefined; }
+    try {
+      const def = row?.def_json ? validateDef(JSON.parse(row.def_json)) : undefined;
+      return def?.id === id && !def.needs_review ? def : undefined;
+    } catch { return undefined; }
   }
 
   /** Every folder and page the layout gives an agent, besides the root. */
@@ -416,6 +435,17 @@ export class BotRegistry {
     this.invalid.clear();
     this.lost.clear();
     const tree = this.vault.tree();
+    const dirFileNames = new Map<string, string[]>();
+    const indexTreeDirs = (node: TreeNode): void => {
+      if (node.type !== "dir") return;
+      const files: string[] = [];
+      for (const child of node.children ?? []) {
+        if (child.type === "file") files.push(child.name);
+        else indexTreeDirs(child);
+      }
+      dirFileNames.set(node.path, files);
+    };
+    indexTreeDirs(tree);
     const layout = this.layout();
     const homes = this.homes(tree);
     this.migrateLegacy(homes);
@@ -435,7 +465,7 @@ export class BotRegistry {
     const next = new Map<string, Bot>();
     const place = (path: string, kind: BotKind): void => {
       let def = byPath.get(path);
-      let created = false;
+      let writeDef = false;
       if (!def) {
         // A definition whose folder moved: the same name, unclaimed, is the same agent.
         const base = path.split("/").pop() ?? "";
@@ -443,29 +473,29 @@ export class BotRegistry {
         if (idx >= 0) {
           def = { ...unplaced[idx]!, path };
           unplaced.splice(idx, 1);
-          created = true;
+          writeDef = true;
         }
       }
-      const front = kind === "page" ? path : frontPage(this.vault.root, path);
+      const cachedFiles = dirFileNames.get(path);
+      const front = kind === "page" ? path : (cachedFiles ? frontPageFromNames(path, cachedFiles) : frontPage(this.vault.root, path));
       if (!def) {
         const name = kind === "vault" ? titleCase(this.settings().name) : displayName(this.vault.root, path, front);
         def = { id: newBotId(name), name, path, color: pickDistinctColor(path || name, usedColors), triggers: [] };
-        created = true;
+        writeDef = true;
       } else if (def.color) {
         usedColors.add(def.color);
       }
       // A definition nobody here created, or one changed on disk (a sync, an editor, a bot)
       // to add automation or widen its scope, waits for the owner's review.
-      const known = this.boundFolder(def.id) !== undefined;
       const automated = (d: BotDef): string => JSON.stringify([(d.triggers ?? []).filter((t) => t.enabled), d.write_scope ?? "folder"]);
       const risky = (def.triggers ?? []).some((t) => t.enabled) || (def.write_scope && def.write_scope !== "folder");
-      const stored = known ? this.storedDef(def.id) : undefined;
-      if (!created && !def.needs_review && risky && (!known || (!!stored && automated(stored) !== automated(def)))) {
+      const stored = risky && !def.needs_review ? this.storedDef(def.id) : undefined;
+      if (!def.needs_review && risky && (!stored || automated(stored) !== automated(def))) {
         def = { ...def, needs_review: true };
-        created = true;
+        writeDef = true;
       }
-      if (def.path !== path) { def = { ...def, path }; created = true; }
-      if (created) {
+      if (def.path !== path) { def = { ...def, path }; writeDef = true; }
+      if (writeDef) {
         mkdirSync(this.agentsDir, { recursive: true });
         writeJsonAtomic(this.defFile(def.id), def);
       }
@@ -477,15 +507,23 @@ export class BotRegistry {
       if (!next.has(d.id) && !this.isUntouchedDef(d)) this.lost.set(d.id, d);
     }
     this.bots = next;
-    const bind = this.db.prepare(
-      `INSERT INTO vault_bots (bot_id, folder, retired, def_json) VALUES (?, ?, 0, ?)
-       ON CONFLICT(bot_id) DO UPDATE SET folder = excluded.folder, retired = 0,
-         def_json = CASE WHEN ? THEN excluded.def_json ELSE vault_bots.def_json END`,
-    );
-    // A definition waiting for review is not accepted yet: keep the last accepted one.
-    for (const bot of next.values()) bind.run(bot.def.id, bot.path, JSON.stringify(bot.def), bot.def.needs_review ? 0 : 1);
-    const ids = [...next.keys()];
-    this.db.prepare(`UPDATE vault_bots SET retired = 1 WHERE bot_id NOT IN (${ids.map(() => "?").join(",") || "''"})`).run(...ids);
+    this.rebuildIndexes();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const bind = this.db.prepare(
+        `INSERT INTO vault_bots (bot_id, folder, retired, def_json) VALUES (?, ?, 0, ?)
+         ON CONFLICT(bot_id) DO UPDATE SET folder = excluded.folder, retired = 0,
+           def_json = COALESCE(excluded.def_json, vault_bots.def_json)`,
+      );
+      // A definition waiting for review is not accepted yet: keep the last accepted one.
+      for (const bot of next.values()) bind.run(bot.def.id, bot.path, bot.def.needs_review ? null : JSON.stringify(bot.def));
+      const ids = [...next.keys()];
+      this.db.prepare(`UPDATE vault_bots SET retired = 1 WHERE bot_id NOT IN (${ids.map(() => "?").join(",") || "''"})`).run(...ids);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try { this.db.exec("ROLLBACK"); } catch { /* already rolled back */ }
+      throw err;
+    }
     return this.list();
   }
 
@@ -498,6 +536,7 @@ export class BotRegistry {
     if (!def.needs_review) this.db.prepare("UPDATE vault_bots SET def_json = ? WHERE bot_id = ?").run(JSON.stringify(def), id);
     const updated = { ...bot, def };
     this.bots.set(id, updated);
+    this.rebuildIndexes();
     return updated;
   }
 
@@ -554,8 +593,25 @@ export class BotRegistry {
 
   /** Where a file trigger of this agent watches. */
   triggerScope(bot: Bot, t: FileTrigger): string {
-    if (bot.kind === "page") return bot.path;
+    if (bot.kind === "page") {
+      const companion = bot.path.replace(PAGE_EXT, "");
+      return t.path ? `${companion}/${t.path}` : bot.path;
+    }
     return [bot.path, t.path].filter(Boolean).join("/");
+  }
+
+  /** Whether a changed path falls inside a file trigger's watched scope. */
+  matchesTriggerScope(bot: Bot, t: FileTrigger, path: string): boolean {
+    if (bot.kind === "page") {
+      const companion = bot.path.replace(PAGE_EXT, "");
+      if (t.path) {
+        const sub = `${companion}/${t.path}`;
+        return path === sub || path.startsWith(`${sub}/`);
+      }
+      return path === bot.path || path.startsWith(`${companion}/`);
+    }
+    const prefix = this.triggerScope(bot, t);
+    return !prefix || path === prefix || path.startsWith(`${prefix}/`);
   }
 }
 

@@ -3,26 +3,26 @@
  * bots, the engine they run on (an embedded headless T3, or the demo engine), and the
  * services the HTTP server and the CLI use.
  */
-import { chmodSync, closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { BadRequest, Conflict, Forbidden, HttpError, NotFound } from "./http-errors.ts";
 import { T3Refusal } from "./t3/client.ts";
 import { AnnotationForbiddenError, Notes } from "./annotations.ts";
-import { BotRegistry, type Bot, type BotDef, type BotTrigger } from "./bots.ts";
+import { BotRegistry, validateDef, type Bot, type BotDef, type BotTrigger } from "./bots.ts";
 import { Assistants } from "./assistants.ts";
 import { prepareExchange } from "./assistant-exchange.ts";
 import { Captures } from "./capture.ts";
-import { AskConflictError, Conversations, type DisplayMessage, type ThreadView } from "./conversations.ts";
+import { AskConflictError, Conversations, type DisplayMessage, type OpenAsk, type ThreadView } from "./conversations.ts";
 import { DemoEngine, parseDemoStates, T3Engine, type BotEngine, type BotModel, type EngineThread, type T3OpenLinks } from "./engine.ts";
-import { FileTracker, sha256, type Attribution, type FileChange, type FileRow } from "./files.ts";
+import { FileTracker, sha256, type Attribution, type FileChange, type FileRow, type HomeFileRow } from "./files.ts";
 import { DeletedPageConflictError, PageHistory, type PageVersionInfo } from "./history.ts";
 import { pairRunsToMessages, RunRecorder, type BotUsageReport, type LiveWork, type StoredRun, type StoredRunStep, type VaultUsageReport } from "./runs.ts";
 import { scanSearch, SEARCH_MAX_RESULTS, SearchIndex, type SearchResult } from "./search.ts";
 import { AppError, appListing, AppGrants, AppSessions, canRead, effectiveGrant, findApp, KIT_ROOT, MANIFEST, readManifest, type AppInfo } from "./apps.ts";
 import { AppServers, type SandboxMode } from "./appserver.ts";
-import { emptyLayout, frontPage, layoutFile, PAGE_EXT, PARA_FOLDERS, paraLayout, readLayout, suggestLayout, validateLayout, within, type Layout } from "./layout.ts";
+import { emptyLayout, frontPage, frontPageFromNames, layoutFile, PAGE_EXT, PARA_FOLDERS, paraLayout, readLayout, suggestLayout, validateLayout, within, type Layout } from "./layout.ts";
 import { checkRead, extname, normalize, PolicyError, readVaultFileNoFollow, visibleName } from "./paths.ts";
 import { briefFactGroup, BriefWriter, type MorningBrief } from "./morning-brief.ts";
 import { PushManager } from "./push.ts";
@@ -347,12 +347,16 @@ export class VaultApp {
     });
     this.taskIndex = new TaskIndex({
       root: this.root,
-      listFiles: () => this.vault.files({ skipDir: (rel) => this.isTaskSkipped(rel) }).filter((f) => kindOf(f.path) === "page"),
+      listFiles: () => this.vault.files({
+        skipDir: (rel) => this.isTaskSkipped(rel),
+        fileFilter: (name) => PAGE_EXT.test(name),
+      }),
       skip: (rel) => this.isTaskSkipped(rel),
       ownerOf: (rel) => {
         const bot = this.registry.ownerOf(rel);
         return { id: bot.def.id, name: bot.def.name };
       },
+      ownerVersion: () => this.registry.version,
     });
     this.captures = new Captures({
       vault: this.vault, db: this.db, layout: () => this.layoutValue, now: () => now().toISOString(),
@@ -389,9 +393,8 @@ export class VaultApp {
       db: this.db,
       now,
       origin: () => this.settingsValue.origin,
-      today: (userId) => this.today(userId),
-      otherNeedsCount: (userId) => this.nonThreadNeedsCount(userId),
-      threads: (userId) => this.conversations.all(userId).filter((t) => t.origin !== "brief" || t.state === "waiting"),
+      counts: (userId, threads, asks, nowMs) => this.pushCounts(userId, threads, asks, nowMs),
+      threads: (userId) => this.homeThreads(userId),
       openAsks: (threads) => this.conversations.openAsks(threads),
       brief: (userId) => this.settingsValue.brief?.enabled && this.getUser(userId)?.role === "owner"
         ? this.morningBrief.forPush() : undefined,
@@ -411,15 +414,18 @@ export class VaultApp {
     app.assistants.proposals.recoverAll();
     if (app.files.lastScanReadRoot) {
       rememberVaultRoot(app.db, app.root);
-      app.history.pruneUntracked();
-      if (!wasBaseline || app.files.isEmpty()) {
+      if (!wasBaseline) {
+        app.history.pruneUntracked();
+        app.history.seedMissing();
+        app.searchIndex.sync();
+        const expired = app.pruneExpiredDeletedBatch();
+        app.historyPrunePending = expired.more;
+        app.history.pruneOrphans();
+        app.files.pruneOrphanSeenBlobs();
+      } else if (app.files.isEmpty()) {
         app.history.seedMissing();
         app.searchIndex.sync();
       }
-      const expired = app.pruneExpiredDeletedBatch();
-      app.historyPrunePending = expired.more;
-      app.history.pruneOrphans();
-      app.files.pruneOrphanSeenBlobs();
     }
     app.lastHistoryPruneAt = app.clock.now().getTime();
     for (const bot of app.registry.list()) {
@@ -448,7 +454,8 @@ export class VaultApp {
     const next: VaultSettings = { ...this.settingsValue, ...patch };
     const previousBrief = this.settingsValue.brief;
     const briefChanged = patch.brief && (patch.brief.enabled !== previousBrief?.enabled || patch.brief.at !== previousBrief?.at);
-    if (briefChanged || (patch.tz && patch.tz !== this.settingsValue.tz && next.brief?.enabled)) {
+    const zoneChanged = next.tz !== this.settingsValue.tz;
+    if (briefChanged || (zoneChanged && next.brief?.enabled)) {
       next.brief_schedule_since = this.clock.now().toISOString();
     }
     if ("origin" in patch && patch.origin === undefined) delete next.origin;
@@ -461,7 +468,8 @@ export class VaultApp {
     }
     this.registry.sync();
     this.bus.publish("state.changed");
-    if (briefChanged) this.bus.publish("today.changed", {}, { ownersOnly: true });
+    if (zoneChanged) this.bus.publish("today.changed");
+    else if (briefChanged) this.bus.publish("today.changed", {}, { ownersOnly: true });
     return this.settingsValue;
   }
 
@@ -745,6 +753,7 @@ export class VaultApp {
     const updated = additions.length
       ? this.registry.update(latest.def.id, { triggers: [...existing, ...additions] })
       : latest;
+    if (additions.length) this.assistants.revalidate();
     this.bus.publish("tree.changed");
     this.bus.publish("bots.changed", { bot_id: updated.def.id });
     this.bus.publish("today.changed");
@@ -816,12 +825,14 @@ export class VaultApp {
 
   private onEngineActivity(threadId: string, activity: string | undefined): void {
     if (this.liveSteps.get(threadId) === activity) return;
-    const thread = this.conversations.view(threadId);
+    const meta = this.conversations.metaOf(threadId);
     this.liveSteps.delete(threadId);
-    if (!thread || (activity && (thread.archived || thread.state !== "working"))) return;
+    if (!meta) return;
+    const engineThread = this.engine.thread(threadId);
+    if (activity && (engineThread?.archived || (engineThread?.state ?? "idle") !== "working")) return;
     if (activity) this.liveSteps.set(threadId, activity);
-    const scope = thread.origin === "brief" ? { ownersOnly: true } as const : undefined;
-    this.bus.publish("bot.activity", { bot_id: thread.bot_id, thread_id: threadId, activity: activity ?? null }, scope);
+    const scope = meta.origin === "brief" ? { ownersOnly: true } as const : undefined;
+    this.bus.publish("bot.activity", { bot_id: meta.bot_id, thread_id: threadId, activity: activity ?? null }, scope);
   }
 
   private clearStreamTimer(threadId: string): void {
@@ -833,14 +844,15 @@ export class VaultApp {
   }
 
   private onEngineLiveWork(threadId: string, work: LiveWork | undefined): void {
-    const thread = this.conversations.view(threadId);
-    if (!work || !thread || thread.archived || thread.state !== "working") {
+    const meta = this.conversations.metaOf(threadId);
+    const engineThread = meta ? this.engine.thread(threadId) : undefined;
+    if (!work || !meta || engineThread?.archived || (engineThread?.state ?? "idle") !== "working") {
       this.clearStreamTimer(threadId);
       this.streamLastSent.delete(threadId);
       const had = this.liveWorkMap.delete(threadId);
-      if (had && thread) {
-        const scope = thread.origin === "brief" ? { ownersOnly: true } as const : undefined;
-        this.bus.publish("bot.stream", { bot_id: thread.bot_id, thread_id: threadId, live: null }, scope);
+      if (had && meta) {
+        const scope = meta.origin === "brief" ? { ownersOnly: true } as const : undefined;
+        this.bus.publish("bot.stream", { bot_id: meta.bot_id, thread_id: threadId, live: null }, scope);
       }
       return;
     }
@@ -852,33 +864,34 @@ export class VaultApp {
         return !next || s.id !== next.id || s.status !== next.status || s.summary !== next.summary;
       });
     this.liveWorkMap.set(threadId, work);
-    const scope = thread.origin === "brief" ? { ownersOnly: true } as const : undefined;
+    const scope = meta.origin === "brief" ? { ownersOnly: true } as const : undefined;
     const now = Date.now();
     const elapsed = now - (this.streamLastSent.get(threadId) ?? 0);
     const STREAM_THROTTLE_MS = 120;
     if (stepsChanged || elapsed >= STREAM_THROTTLE_MS) {
       this.clearStreamTimer(threadId);
       this.streamLastSent.set(threadId, now);
-      this.bus.publish("bot.stream", { bot_id: thread.bot_id, thread_id: threadId, live: work }, scope);
+      this.bus.publish("bot.stream", { bot_id: meta.bot_id, thread_id: threadId, live: work }, scope);
       return;
     }
     if (!this.streamTimers.has(threadId)) {
       const timer = setTimeout(() => {
         this.streamTimers.delete(threadId);
         const latest = this.liveWorkMap.get(threadId);
-        const cur = this.conversations.view(threadId);
-        if (!latest || !cur || cur.archived || cur.state !== "working") return;
+        const curMeta = this.conversations.metaOf(threadId);
+        const curEng = curMeta ? this.engine.thread(threadId) : undefined;
+        if (!latest || !curMeta || curEng?.archived || (curEng?.state ?? "idle") !== "working") return;
         this.streamLastSent.set(threadId, Date.now());
-        const curScope = cur.origin === "brief" ? { ownersOnly: true } as const : undefined;
-        this.bus.publish("bot.stream", { bot_id: cur.bot_id, thread_id: threadId, live: latest }, curScope);
+        const curScope = curMeta.origin === "brief" ? { ownersOnly: true } as const : undefined;
+        this.bus.publish("bot.stream", { bot_id: curMeta.bot_id, thread_id: threadId, live: latest }, curScope);
       }, Math.max(10, STREAM_THROTTLE_MS - elapsed));
       timer.unref();
       this.streamTimers.set(threadId, timer);
     }
   }
 
-  liveWorkFor(threadId: string, user?: VaultUser): LiveWork | undefined {
-    const thread = this.conversations.view(threadId, user?.id);
+  liveWorkFor(threadId: string, user?: VaultUser, preloaded?: ThreadView): LiveWork | undefined {
+    const thread = preloaded ?? this.conversations.view(threadId, user?.id);
     if (!thread || thread.archived || thread.state !== "working") return undefined;
     if (thread.origin === "brief" && user && user.role !== "owner") return undefined;
     return this.liveWorkMap.get(threadId) ?? this.engine.liveWork?.(threadId);
@@ -962,10 +975,11 @@ export class VaultApp {
   /** Reconcile the disk with what Peers knows: outside edits, new and deleted files. */
   scan(): number {
     const baseline = this.files.isBaseline();
-    const changes = this.files.scan();
+    const collected = baseline ? new Map<string, { data: Buffer; hash: string }>() : undefined;
+    const changes = this.files.scan(collected ? { collectBaseline: collected } : undefined);
     if (baseline && !this.files.isEmpty()) {
-      this.history.seedMissing();
-      this.searchIndex.sync();
+      this.history.seedMissing(collected);
+      this.searchIndex.sync(collected);
     }
     for (const c of changes) this.onFileChange(c);
     if (changes.length) this.bus.publish("tree.changed");
@@ -988,7 +1002,10 @@ export class VaultApp {
   private onWatch(rel: string): void {
     if (rel.startsWith(".peers/") || rel.endsWith(".bot.json")) {
       // The layout or an agent definition changed on disk (an editor, a sync, a bot).
-      if (rel === ".peers/layout.json") this.layoutValue = this.loadLayout();
+      if (rel === ".peers/layout.json") {
+        this.layoutValue = this.loadLayout();
+        this.searchIndex.sync();
+      }
       if (!this.syncRegistryOnWatch()) return;
       this.assistants.revalidate();
       this.bus.publish("bots.changed");
@@ -1088,15 +1105,31 @@ export class VaultApp {
 
   // ------------------------------------------------------------------ bots
 
-  botStatus(bot: Bot, userId = this.primaryOwnerId, coming?: ReturnType<Triggers["coming"]>): Record<string, unknown> {
-    const visibleThreads = this.conversations.list(bot.def.id, {}, userId);
+  botStatus(
+    bot: Bot,
+    userId = this.primaryOwnerId,
+    coming?: ReturnType<Triggers["coming"]>,
+    preloaded?: {
+      visibleThreads?: ThreadView[];
+      openAsks?: OpenAsk[];
+      nextRun?: ReturnType<Triggers["coming"]>[number];
+    },
+  ): Record<string, unknown> {
+    const visibleThreads = preloaded?.visibleThreads ?? this.conversations.list(bot.def.id, {}, userId);
     const threads = visibleThreads.filter((t) => t.origin !== "brief");
-    const next = (coming ?? this.triggers.coming(50)).find((c) => c.bot_id === bot.def.id);
+    const next = preloaded && "nextRun" in preloaded
+      ? preloaded.nextRun
+      : (coming ?? this.triggers.coming(1, bot)).find((c) => c.bot_id === bot.def.id);
     const latest = threads[0];
     const activityAt = (t: ThreadView): string => t.last_run_at ?? t.updated_at;
     let recent: ThreadView | undefined;
+    let recentMs = -1;
     for (const t of threads) {
-      if (!recent || (Date.parse(activityAt(t)) || 0) > (Date.parse(activityAt(recent)) || 0)) recent = t;
+      const ms = Date.parse(activityAt(t)) || 0;
+      if (!recent || ms > recentMs) {
+        recent = t;
+        recentMs = ms;
+      }
     }
     const lastActive = recent ? activityAt(recent) : undefined;
     const lastLine = recent
@@ -1107,24 +1140,33 @@ export class VaultApp {
       ...this.spaceSummary(space),
       latest_version: this.spaceVersions.latestNumber(bot.def.id),
     } : undefined;
-    const openAsks = this.conversations.openAsksFor(bot.def.id);
-    const threadState = visibleThreads.some((t) => t.state === "working")
-      ? "working"
-      : visibleThreads.some((t) => t.state === "waiting")
-        ? "waiting"
-        : "idle";
-    const active = new Map(visibleThreads.slice().reverse().flatMap((t) =>
-      t.state === "working" || t.state === "waiting" ? [[t.id, {
-        thread_id: t.id, state: t.state, ...(t.activity ? { activity: t.activity } : {}),
-      }] as const] : []));
-    for (const threadId of this.liveSteps.keys()) {
-      const thread = active.get(threadId);
-      if (!thread) continue;
-      active.delete(threadId);
-      active.set(threadId, thread);
+    const openAsks = preloaded?.openAsks ?? this.conversations.openAsksFor(bot.def.id, visibleThreads);
+    let threadState: "working" | "waiting" | "idle" = "idle";
+    for (const t of visibleThreads) {
+      if (t.state === "working") { threadState = "working"; break; }
+      if (t.state === "waiting") threadState = "waiting";
+    }
+    const active = new Map<string, { thread_id: string; state: "working" | "waiting"; activity?: string }>();
+    for (let i = visibleThreads.length - 1; i >= 0; i--) {
+      const t = visibleThreads[i]!;
+      if (t.state === "working" || t.state === "waiting") {
+        active.set(t.id, {
+          thread_id: t.id, state: t.state, ...(t.activity ? { activity: t.activity } : {}),
+        });
+      }
+    }
+    if (active.size > 0 && this.liveSteps.size > 0) {
+      for (const threadId of this.liveSteps.keys()) {
+        const thread = active.get(threadId);
+        if (!thread) continue;
+        active.delete(threadId);
+        active.set(threadId, thread);
+      }
     }
     const activeThreads = bot.def.paused || bot.archived ? [] : [...active.values()];
     const activity = activeThreads.findLast((thread) => thread.activity)?.activity;
+    let unread = 0;
+    for (const t of threads) if (t.unread) unread++;
     return {
       id: bot.def.id,
       name: bot.def.name,
@@ -1138,16 +1180,60 @@ export class VaultApp {
       state: bot.def.paused || bot.archived ? "paused" : threadState,
       ...(activity ? { activity } : {}),
       ...(activeThreads.length ? { active_threads: activeThreads } : {}),
-      unread: threads.filter((t) => t.unread).length,
+      unread,
       open_asks: openAsks.length,
       ...(openAsks[0] ? { ask_question: openAsks[0].question } : {}),
       conversations: threads.length,
       last_error: latest?.state === "failed" ? latest.error ?? "the last run failed" : undefined,
-      next_run: next ? { at: next.at, label: next.label } : undefined,
+      next_run: next ? { at: next.at, label: next.label, tz: next.tz } : undefined,
       ...(recent ? { last_active: lastActive, last_line: lastLine } : {}),
       ...(spaceSummary ? { space: spaceSummary } : {}),
       model: { ...this.settingsValue.default_model, ...(bot.def.model ?? {}) },
     };
+  }
+
+  /** Build status for every readable bot using one batch thread query and one ask pass. */
+  botStatusesFor(
+    bots: readonly Bot[],
+    userId = this.primaryOwnerId,
+    opts?: {
+      allThreads?: readonly ThreadView[];
+      coming?: ReturnType<Triggers["coming"]>;
+    },
+  ): Record<string, unknown>[] {
+    const allThreads = opts?.allThreads ?? this.conversations.all(userId);
+    const byBot = new Map<string, ThreadView[]>();
+    for (const t of allThreads) {
+      if (t.archived) continue;
+      let list = byBot.get(t.bot_id);
+      if (!list) {
+        list = [];
+        byBot.set(t.bot_id, list);
+      }
+      list.push(t);
+    }
+    for (const list of byBot.values()) {
+      list.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    }
+    const asksByBot = new Map<string, OpenAsk[]>();
+    for (const a of this.conversations.openAsks(allThreads)) {
+      let list = asksByBot.get(a.bot_id);
+      if (!list) {
+        list = [];
+        asksByBot.set(a.bot_id, list);
+      }
+      list.push(a);
+    }
+    const coming = opts?.coming ?? this.triggers.coming(Infinity);
+    const nextByBot = new Map<string, ReturnType<Triggers["coming"]>[number]>();
+    for (const c of coming) {
+      if (!nextByBot.has(c.bot_id)) nextByBot.set(c.bot_id, c);
+    }
+    return bots.map((b) => this.botStatus(b, userId, coming, {
+      visibleThreads: byBot.get(b.def.id) ?? [],
+      openAsks: asksByBot.get(b.def.id) ?? [],
+      nextRun: nextByBot.get(b.def.id),
+    }));
   }
 
   private spaceFileMeta(rel: string): { exists: boolean; hash?: string; time?: string; stamp?: string } {
@@ -1308,9 +1394,20 @@ export class VaultApp {
     };
   }
 
-  botDetail(id: string, userId = this.primaryOwnerId): Record<string, unknown> {
+  /** Include the context that changes what a trigger means, even when its JSON stays the same (#5). */
+  private definitionVersion(bot: Bot, def: unknown = bot.def): string {
+    return sha256(JSON.stringify([validateDef(def), bot.kind, bot.path, bot.archived, this.settingsValue.tz]));
+  }
+
+  botDetail(id: string, userId = this.primaryOwnerId) {
     const bot = this.requireBot(id);
-    return { ...this.botStatus(bot, userId), def: bot.def, write_scope: bot.def.write_scope ?? "folder", writable: this.registry.writable(bot) };
+    const viewer = this.getUser(userId);
+    const upcoming = this.triggers.coming(Infinity, bot);
+    return {
+      ...this.botStatus(bot, userId, upcoming), def: bot.def, write_scope: bot.def.write_scope ?? "folder", writable: this.registry.writable(bot),
+      schedule: { tz: this.settingsValue.tz, next: upcoming.map(({ trigger_id, at }) => ({ trigger_id, at })) },
+      ...(viewer?.role === "owner" && !viewer.disabled_at ? { version: this.definitionVersion(bot) } : {}),
+    };
   }
 
   requireBot(id: string): Bot {
@@ -1394,8 +1491,27 @@ export class VaultApp {
     return this.runs.usageByAgent([...active, ...archivedWithRuns], !user || user.role === "owner");
   }
 
-  updateBot(id: string, patch: Partial<BotDef>, userId = this.primaryOwnerId): Record<string, unknown> {
+  updateBot(id: string, change: Partial<BotDef> & { if_version?: string }, userId = this.primaryOwnerId): Record<string, unknown> {
     const bot = this.requireBot(id);
+    const { if_version, ...patch } = change;
+    const confirming = patch.needs_review === false;
+    const viewer = this.getUser(userId);
+    if (viewer?.role !== "owner" || viewer.disabled_at) throw new Forbidden("Only an owner can change these settings.");
+    if (confirming && Object.keys(patch).length !== 1) {
+      throw new BadRequest("Save changes separately before confirming.");
+    }
+    const stale = new Conflict("The agent settings changed. Check the latest version and try again.");
+    const current = this.definitionVersion(bot);
+    if (confirming && !bot.def.needs_review) throw stale;
+    if ((confirming || if_version !== undefined) && if_version !== current) throw stale;
+    // Even a single-field patch rewrites the entire file. Check for a pending sync first.
+    let diskVersion: string;
+    try {
+      diskVersion = this.definitionVersion(bot, JSON.parse(readFileSync(this.registry.defFile(id), "utf8")));
+    } catch {
+      throw stale;
+    }
+    if (diskVersion !== current) throw stale;
     try {
       this.registry.update(bot.def.id, patch);
     } catch (err) {
@@ -1517,20 +1633,62 @@ export class VaultApp {
     }
   }
 
-  memory(id: string): { path: string; text: string } {
-    const bot = this.requireBot(id);
-    const file = this.registry.memoryFile(bot);
-    return { path: this.registry.memoryPath(bot), text: existsSync(file) ? readFileSync(file, "utf8") : "" };
+  private memorySnapshot(id: string) {
+    const path = this.registry.memoryPath(this.requireBot(id));
+    let read;
+    try {
+      read = readVaultFileNoFollow(this.root, path, { maxBytes: MAX_FILE_BYTES });
+      if (!read) throw new HttpError(413, "Memory is too large to open here.");
+    } catch (err) {
+      if (err instanceof PolicyError) throw new Forbidden("This memory file is unavailable.");
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT" || existsSync(join(this.root, path))) throw err;
+    }
+    const version = sha256(JSON.stringify([path, read ? sha256(read.data) : null]));
+    return { path, text: read?.data.toString("utf8") ?? "", version, mode: read ? read.stat.mode & 0o777 : undefined };
   }
 
-  saveMemory(id: string, text: string): { path: string; text: string } {
-    const bot = this.requireBot(id);
+  memory(id: string, userId = this.primaryOwnerId) {
+    const viewer = this.getUser(userId);
+    const { path, text, version } = this.memorySnapshot(id);
+    return { path, text, ...(viewer?.role === "owner" && !viewer.disabled_at ? { version } : {}) };
+  }
+
+  saveMemory(id: string, text: string, version: string, userId = this.primaryOwnerId) {
+    const viewer = this.getUser(userId);
+    if (viewer?.role !== "owner" || viewer.disabled_at) throw new Forbidden("Only an owner can edit memory.");
     if (text.length > 200_000) throw new HttpError(413, "memory is too long");
-    const file = this.registry.memoryFile(bot);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, text);
+    const stale = new Conflict("Memory changed. Review the saved text before trying again.");
+    const current = this.memorySnapshot(id);
+    if (current.version !== version) throw stale;
+    const file = join(this.root, current.path);
+    if (current.mode === undefined) {
+      mkdirSync(dirname(file), { recursive: true });
+      try {
+        writeFileAtomicExclusive(file, Buffer.from(text));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "EEXIST") throw stale;
+        throw err;
+      }
+    } else {
+      // The agent and the vault sync can write independently of this server.
+      const tmp = `${file}.${randomBytes(4).toString("hex")}.peers-tmp`;
+      const fd = openSync(tmp, "wx", current.mode);
+      try {
+        try { writeFileSync(fd, text); } finally { closeSync(fd); }
+        chmodSync(tmp, current.mode);
+        const latest = this.memorySnapshot(id);
+        if (latest.version !== version || latest.mode !== current.mode) throw stale;
+        // Replacing by rename must still respect a read-only memory file.
+        accessSync(file, constants.W_OK);
+        renameSync(tmp, file);
+      } catch (err) {
+        rmSync(tmp, { force: true });
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") throw stale;
+        throw err;
+      }
+    }
     this.bus.publish("bots.changed", { bot_id: id });
-    return this.memory(id);
+    return this.memory(id, userId);
   }
 
   // ------------------------------------------------------------------ files
@@ -1553,11 +1711,7 @@ export class VaultApp {
    */
   treeView(): Record<string, unknown> {
     const layout = this.layoutValue;
-    const prune = (n: TreeNode): TreeNode => ({
-      ...n,
-      ...(n.children ? { children: n.children.filter((c) => !within(c.path, layout.hidden)).map(prune) } : {}),
-    });
-    const tree = prune(this.vault.tree({ skipDir: (rel) => within(rel, layout.hidden) }));
+    const rawTree = this.vault.tree({ skipDir: (rel) => within(rel, layout.hidden) });
     const owners: Record<string, string> = {};
     for (const b of this.registry.list()) {
       if (b.path && !within(b.path, layout.hidden)) owners[b.path] = b.def.id;
@@ -1567,26 +1721,53 @@ export class VaultApp {
     const spaceApps: string[] = [];
     const readonly: string[] = [];
     const sources: string[] = [];
-    const walk = (n: TreeNode): void => {
-      for (const c of n.children ?? []) {
+    const hasHidden = layout.hidden.length > 0;
+    const hasReadonly = layout.readonly.length > 0;
+    const hasSources = layout.sources.length > 0;
+
+    const visit = (n: TreeNode, parentReadonly: boolean, parentSource: boolean): TreeNode => {
+      const rawChildren = n.children;
+      if (!rawChildren) return { ...n };
+      const kept: TreeNode[] = [];
+      for (const c of rawChildren) {
+        if (hasHidden && within(c.path, layout.hidden)) continue;
+        const cReadonly = parentReadonly || (hasReadonly && within(c.path, layout.readonly));
+        const cSource = parentSource || (hasSources && within(c.path, layout.sources));
+        if (cReadonly && !parentReadonly) readonly.push(c.path);
+        if (cSource && !parentSource) sources.push(c.path);
         if (c.type === "dir") {
+          const dirChildren = c.children ?? [];
+          let hasManifest = false;
+          const fileNames: string[] = [];
+          for (const gc of dirChildren) {
+            if (gc.type === "file") {
+              if (gc.name === MANIFEST) hasManifest = true;
+              fileNames.push(gc.name);
+            }
+          }
           // An app folder opens its app (ADR 0006); any other folder its front page.
-          const app = appListing(this.root, c.path);
-          if (app && !within(app.path, layout.hidden)) {
+          const app = hasManifest ? appListing(this.root, c.path) : undefined;
+          if (app && (!hasHidden || !within(app.path, layout.hidden))) {
             apps.push(c.path);
             if (app.space) spaceApps.push(c.path);
           }
-          const fp = app?.path ?? frontPage(this.root, c.path);
-          if (fp && !within(fp, layout.hidden)) fronts[c.path] = fp;
-          walk(c);
+          const fp = app?.path ?? frontPageFromNames(c.path, fileNames);
+          if (fp && (!hasHidden || !within(fp, layout.hidden))) fronts[c.path] = fp;
+          kept.push(visit(c, cReadonly, cSource));
+        } else {
+          kept.push({ ...c });
         }
-        if (layout.readonly.length && within(c.path, layout.readonly) && !within(n.path, layout.readonly)) readonly.push(c.path);
-        if (layout.sources.length && within(c.path, layout.sources) && !within(n.path, layout.sources)) sources.push(c.path);
       }
+      return { ...n, children: kept };
     };
-    walk(tree);
-    const rootFront = frontPage(this.root, "");
-    return { tree, owners, fronts, apps, space_apps: spaceApps, readonly, sources, ...(rootFront && !within(rootFront, layout.hidden) ? { root_front: rootFront } : {}), inbox: layout.inbox ?? null, archive: layout.archive ?? null };
+
+    const rootFileNames: string[] = [];
+    for (const c of rawTree.children ?? []) {
+      if (c.type === "file") rootFileNames.push(c.name);
+    }
+    const rootFront = frontPageFromNames("", rootFileNames);
+    const tree = visit(rawTree, false, false);
+    return { tree, owners, fronts, apps, space_apps: spaceApps, readonly, sources, ...(rootFront && (!hasHidden || !within(rootFront, layout.hidden)) ? { root_front: rootFront } : {}), inbox: layout.inbox ?? null, archive: layout.archive ?? null };
   }
 
   readFile(rel: string, userId = this.primaryOwnerId): Record<string, unknown> {
@@ -1598,19 +1779,22 @@ export class VaultApp {
     const kind = kindOf(path);
     const row = this.files.row(path);
     const author = row?.author ?? "external";
+    // Hash the bytes: a sync tool can replace a file and keep its size and time.
+    const binaryHash = kind === "page" || kind === "text" ? null : this.files.hashOf(path);
     const out: Record<string, unknown> = {
-      path, kind, hash: kind === "page" || kind === "text" ? null : this.files.hashOf(path), author, author_name: this.authorName(author, userId),
+      path, kind, hash: binaryHash, author, author_name: this.authorName(author, userId),
       updated_at: row?.updated_at ?? new Date(st.mtimeMs).toISOString(),
       owner: this.registry.ownerOf(path).def.id,
       ...(within(path, this.layoutValue.readonly) ? { readonly: true } : {}),
       ...(within(path, this.layoutValue.sources) ? { source: true } : {}),
     };
     if (kind === "page" || kind === "text") {
-      const read = readVaultFileNoFollow(this.root, path, { maxBytes: MAX_FILE_BYTES });
+      const read = readVaultFileNoFollow(this.root, path, { maxBytes: MAX_FILE_BYTES, trustAncestors: true });
       if (!read) throw new NotFound(`no file ${path}`);
       // Version checks, source anchors and seen marks belong to the text actually shown.
       const content = read.data.toString("utf8");
-      out.hash = sha256(read.data);
+      const contentHash = sha256(read.data);
+      out.hash = contentHash;
       out.content = content;
       const canHaveHistory = this.history.isEligible(path, st.size);
       if (canHaveHistory) {
@@ -1619,13 +1803,13 @@ export class VaultApp {
         // or offer a shortcut across a deletion or an unindexed outside edit.
         const [latest, previous, older] = this.history.list(path, 3);
         if (latest) out.version = latest.n;
-        if (latest && previous && latest.hash === out.hash && previous.hash !== out.hash && !latest.after_delete_at) {
+        if (latest && previous && latest.hash === contentHash && previous.hash !== contentHash && !latest.after_delete_at) {
           out.compare = { base_n: previous.n, single: !older };
         }
       }
-      const change = this.files.changeFor(path, content, userId);
+      const change = this.files.changeFor(path, content, userId, { row, hash: contentHash });
       if (change) {
-        const seenHash = canHaveHistory && !change.created ? this.files.seenHash(path, userId) : undefined;
+        const seenHash = canHaveHistory && !change.created ? change.seenHash : undefined;
         const baseN = seenHash ? this.history.findByHash(path, seenHash) : undefined;
         out.change = {
           created: change.created, hunks: change.hunks, author: change.author,
@@ -1633,11 +1817,14 @@ export class VaultApp {
           ...(baseN !== undefined ? { base_n: baseN } : {}),
         };
       }
-    } else if (row && this.files.seenHash(path, userId) !== row.hash) {
-      out.change = {
-        created: !this.files.seenHash(path, userId), hunks: [], author,
-        author_name: this.authorName(author, userId), at: row.updated_at, outside_scope: !!row.outside_scope,
-      };
+    } else if (row) {
+      const seen = this.files.seenHash(path, userId);
+      if (seen !== row.hash) {
+        out.change = {
+          created: !seen, hunks: [], author,
+          author_name: this.authorName(author, userId), at: row.updated_at, outside_scope: !!row.outside_scope,
+        };
+      }
     }
     return out;
   }
@@ -1713,9 +1900,22 @@ export class VaultApp {
 
   /** Count of readable, eligible deleted pages shown in the Files view's "Recently deleted" row (201 means 200+). */
   countDeletedPages(): number {
-    if (!this.db.prepare("SELECT 1 FROM vault_page_deleted LIMIT 1").get()) return 0;
-    const res = this.listDeletedPages();
-    return res.more ? res.pages.length + 1 : res.pages.length;
+    const rows = this.db.prepare(
+      `SELECT d.path FROM vault_page_deleted d
+       WHERE NOT EXISTS (SELECT 1 FROM vault_files f WHERE f.path = d.path)
+         AND EXISTS (SELECT 1 FROM vault_page_versions v WHERE v.path = d.path)
+       ORDER BY d.deleted_at DESC, d.path ASC
+       LIMIT 400`,
+    ).all() as { path: string }[];
+    let count = 0;
+    for (const r of rows) {
+      let safe: string;
+      try { safe = this.checkFileHistoryPath(r.path); } catch { continue; }
+      if (safe !== r.path) continue;
+      count++;
+      if (count > 200) return 201;
+    }
+    return count;
   }
 
   private findBlockingParentFile(relPath: string): string | undefined {
@@ -2261,6 +2461,12 @@ export class VaultApp {
   moveFile(from: string, to: string, actor?: VaultUser): Record<string, unknown> {
     const a = checkRead(this.root, from);
     const b = checkRead(this.root, to);
+    if (within(a, this.layoutValue.readonly) || within(b, this.layoutValue.readonly)) {
+      throw new Conflict("Read-only pages cannot be moved.");
+    }
+    if (within(a, this.layoutValue.sources) || within(b, this.layoutValue.sources)) {
+      throw new Conflict("Source files cannot be moved.");
+    }
     const absA = join(this.root, a);
     const absB = join(this.root, b);
     let stA;
@@ -2282,6 +2488,7 @@ export class VaultApp {
       renameSync(absA, absB);
       this.files.movedFolder(a, b);
       this.registry.sync();
+      this.assistants.revalidate();
       this.bus.publish("tree.changed");
       this.bus.publish("bots.changed");
       return { ok: true, path: b };
@@ -2295,12 +2502,17 @@ export class VaultApp {
     renameSync(absA, absB);
     this.files.moved(a, b);
     this.asActor(this.actorTag(actor), () => this.files.touch(b));
+    this.appServers.fileChanged(b);
+    this.assistants.revalidate();
+    this.bus.publish("file.changed", { paths: [a, b] });
     this.bus.publish("tree.changed");
     return { ok: true, path: b };
   }
 
   deleteFile(rel: string, actor?: VaultUser): Record<string, unknown> {
     const path = checkRead(this.root, rel);
+    if (within(path, this.layoutValue.readonly)) throw new Conflict("This page is read-only.");
+    if (within(path, this.layoutValue.sources)) throw new Conflict("Source files cannot be deleted here.");
     const abs = join(this.root, path);
     if (!existsSync(abs) || !statSync(abs).isFile()) throw new NotFound(`no file ${path}`);
     // Ensure the current content is snapshotted in history before deleting so Undo / Recently Deleted works.
@@ -2384,6 +2596,7 @@ export class VaultApp {
 
   private afterMove(): void {
     this.registry.sync();
+    this.assistants.revalidate();
     this.bus.publish("tree.changed");
     this.bus.publish("bots.changed");
   }
@@ -2722,21 +2935,28 @@ export class VaultApp {
     const bot = this.requireBot(botId);
     const layout = this.layoutValue;
     const allFiles = this.visibleFiles();
-    const fileMap = new Map(allFiles.map((f) => [f.path, f]));
-    const wiki = this.citations.snapshot(allFiles.map((f) => f.path));
-    const home = homeOf(bot);
-    const isSource = (rel: string): boolean => layout.sources.length > 0 && within(rel, layout.sources);
-    const isInside = (rel: string): boolean => home !== null && rel.startsWith(`${home}/`);
+    const hasSources = layout.sources.length > 0;
+    const isSource = (rel: string): boolean => hasSources && within(rel, layout.sources);
 
     const ownedPages = allFiles
       .filter((f) => kindOf(f.path) === "page" && !isSource(f.path) && this.registry.ownerOf(f.path).def.id === bot.def.id)
       .sort((a, b) => b.mtime - a.mtime || a.path.localeCompare(b.path));
     const MAX_NOTES = 300;
     const truncated = ownedPages.length > MAX_NOTES;
+    if (!hasSources) return { sources: [], notes: ownedPages.length, truncated };
+
+    const fileMap = new Map(allFiles.map((f) => [f.path, f]));
+    const wiki = this.citations.snapshot(allFiles.map((f) => f.path));
+    const home = homeOf(bot);
+    const isInside = (rel: string): boolean => home !== null && rel.startsWith(`${home}/`);
     const scanned = truncated ? ownedPages.slice(0, MAX_NOTES) : ownedPages;
 
+    const fileRows = new Map<string, { hash: string; size: number; mtime_ms: number; updated_at: string }>();
+    for (const r of this.db.prepare("SELECT path, hash, size, mtime_ms, updated_at FROM vault_files").all() as { path: string; hash: string; size: number; mtime_ms: number; updated_at: string }[]) {
+      fileRows.set(r.path, r);
+    }
     const knownHash = (f: { path: string; size: number; mtime: number }): string | undefined => {
-      const row = this.files.row(f.path);
+      const row = fileRows.get(f.path);
       return row && row.size === f.size && row.mtime_ms === f.mtime ? row.hash : undefined;
     };
 
@@ -2769,7 +2989,7 @@ export class VaultApp {
     for (const sp of sourcePaths) {
       const f = fileMap.get(sp);
       if (!f) continue;
-      const row = this.files.row(sp);
+      const row = fileRows.get(sp);
       const updated_at = row?.updated_at ?? new Date(f.mtime).toISOString();
       const sHash = row && row.size === f.size && row.mtime_ms === f.mtime ? row.hash : undefined;
       sources.push({
@@ -2867,25 +3087,66 @@ export class VaultApp {
     return { notes };
   }
 
-  /** Count of Home `needs_you` items not derived from conversations (for push badges without rebuilding thread views). */
-  private nonThreadNeedsCount(userId: string): number {
-    const bots = this.registry.list();
-    const unseen = this.files.unseen(60, userId);
+  private homeThreads(userId: string, bots = this.readableBots(this.getUser(userId))) {
+    const active = new Set(bots.filter(b => !b.archived).map(b => b.def.id));
+    return this.conversations.all(userId).filter(t => !t.archived && active.has(t.bot_id)
+      && (t.origin !== "brief" || t.state === "waiting"));
+  }
+
+  /** Home and push use the same reader-visible events. Count-only callers pass
+   * a zero file limit to skip materialising pages while retaining the total. */
+  private homeNeeds(
+    userId: string, bots: readonly Bot[], threads: readonly ThreadView[], asks: readonly OpenAsk[],
+    nowMs: number, fileLimit: number,
+  ) {
+    const owner = this.getUser(userId)?.role === "owner";
+    const asked = new Set(asks.map(a => a.thread_id));
+    const outside = this.files.outsideReview(userId, path => within(path, this.layoutValue.hidden),
+      path => within(path, this.layoutValue.sources), fileLimit);
+    return {
+      replies: threads.filter(t => t.unread && t.state !== "working" && t.state !== "waiting"
+        && t.origin !== "trigger" && t.state !== "failed" && !asked.has(t.id)),
+      waiting: threads.filter(t => t.state === "waiting"),
+      failures: threads.filter(t => t.state === "failed" && nowMs - Date.parse(t.updated_at) < 24 * 3600_000),
+      notes: this.notes.unresolved(userId),
+      review: owner ? bots.filter(b => b.def.needs_review).map(b => ({ bot_id: b.def.id, bot: b.def.name })) : [],
+      invalid: owner ? [
+        ...(this.layoutError ? [{ folder: ".peers/layout.json", reason: this.layoutError }] : []),
+        ...[...this.registry.invalid.entries()].map(([folder, reason]) => ({ folder, reason })),
+      ] : [],
+      lost: owner ? [...this.registry.lost.values()].map(d => ({ bot_id: d.id, bot: d.name, path: d.path ?? "" })) : [],
+      outside_remaining: outside.remaining,
+      outside_scope: outside.items,
+    };
+  }
+
+  /** #37. Reuse the views already built for delivery. There is no need to
+   * compute the task agenda, decision evidence or agent histories here. */
+  private pushCounts(userId: string, threads: readonly ThreadView[], asks: readonly OpenAsk[], nowMs: number) {
+    const viewer = this.getUser(userId);
+    const owner = viewer?.role === "owner";
+    const bots = this.readableBots(viewer);
+    const n = this.homeNeeds(userId, bots, threads, asks, nowMs, 0);
     let brokenSpaces = 0;
-    for (const b of bots) {
-      if (b.archived) continue;
-      const space = findSpace(this.root, b);
+    for (const bot of bots) {
+      if (bot.archived) continue;
+      const space = findSpace(this.root, bot);
       if (space && !this.checkSpaceCached(space).ok) brokenSpaces++;
     }
-    return (
-      Math.min(10, this.notes.unresolved(userId).length)
-      + bots.filter((b) => b.def.needs_review).length
-      + (this.layoutError ? 1 : 0)
-      + this.registry.invalid.size
-      + this.registry.lost.size
-      + unseen.filter((f) => f.outside_scope).length
-      + brokenSpaces
-    );
+    const shared = asks.filter(a => a.message_id).length + n.failures.length + n.notes.length + brokenSpaces
+      + n.review.length + n.invalid.length + n.lost.length + n.outside_remaining;
+    const approvals = owner && this.t3Available ? n.waiting.length : 0;
+    const proposals = owner ? this.assistants.proposals.list(userId, true).length : 0;
+    return {
+      badge: shared + approvals + proposals,
+      // Updates can warrant a notification even with a clear badge. A private
+      // assistant review never generates a quiet-hours notification.
+      summaryCount: shared + n.waiting.length + n.replies.length,
+    };
+  }
+
+  get t3Available(): boolean {
+    return this.engine.kind === "t3" && !!this.settingsValue.t3_origin;
   }
 
   today(userId = this.primaryOwnerId, options: { visit?: boolean } = {}): Record<string, unknown> {
@@ -2922,11 +3183,12 @@ export class VaultApp {
     ]);
 
     const since = previous?.at;
+    const visiblePage = (p: string): boolean => kindOf(p) === "page" && !within(p, this.layoutValue.hidden);
     if (since) {
       const pages = this.db.prepare("SELECT path FROM vault_files WHERE updated_at > ? ORDER BY updated_at DESC, path").all(since) as { path: string }[];
-      add("Pages changed", pages.filter((x) => kindOf(x.path) === "page").map((x) => x.path));
+      add("Pages changed", pages.filter((x) => visiblePage(x.path)).map((x) => x.path));
     } else {
-      add("Pages changed", this.files.unseen(-1, userId).filter((x) => kindOf(x.path) === "page").map((x) => x.path));
+      add("Pages changed", this.files.unseen(-1, userId).filter((x) => visiblePage(x.path)).map((x) => x.path));
     }
 
     const tasks = this.taskIndex.open().filter((x) => x.date && x.date <= day);
@@ -2950,22 +3212,27 @@ export class VaultApp {
   }
 
   private homeData(userId: string, { visit = false }: { visit?: boolean } = {}) {
-    const viewer = this.getUser(userId);
-    const admin = viewer?.role === "owner";
-    const bots = this.readableBots(viewer);
-    const active = new Set(bots.filter((b) => !b.archived).map((b) => b.def.id));
+    const bots = this.readableBots(this.getUser(userId));
     const names = (id: string): string => this.registry.get(id)?.def.name ?? id;
-    const threads = this.conversations.all(userId).filter((t) => !t.archived && (t.origin !== "brief" || t.state === "waiting"));
-    const day = 24 * 3600_000;
-    const now = this.clock.now().getTime();
+    const allThreads = this.conversations.all(userId);
+    const activeBotIds = new Set(bots.filter((b) => !b.archived).map((b) => b.def.id));
+    const visible = allThreads.filter((t) => !t.archived && activeBotIds.has(t.bot_id)
+      && (t.origin !== "brief" || t.state === "waiting"));
+    const openAsks = this.conversations.openAsks(visible);
+    const needs = this.homeNeeds(userId, bots, visible, openAsks, this.clock.now().getTime(), visit ? Infinity : 60);
     const recent = this.files.recentForHome(userId, path => within(path, this.layoutValue.hidden));
-    const change = (f: FileRow) => ({
-      path: f.path, author: f.author, author_name: this.authorName(f.author, userId), at: f.updated_at,
-      created: !this.files.seenHash(f.path, userId), kind: kindOf(f.path),
-    });
-    const review = this.files.outsideReview(userId,
-      (path) => within(path, this.layoutValue.hidden), (path) => within(path, this.layoutValue.sources),
-      visit ? Infinity : 60);
+    const changeCache = new Map<string, { path: string; author: string; author_name: string; at: string; created: boolean; kind: ReturnType<typeof kindOf> }>();
+    const change = (f: HomeFileRow) => {
+      const cached = changeCache.get(f.path);
+      if (cached) return cached;
+      const mapped = {
+        path: f.path, author: f.author, author_name: this.authorName(f.author, userId), at: f.updated_at,
+        created: !f.seen_hash, kind: kindOf(f.path),
+      };
+      changeCache.set(f.path, mapped);
+      return mapped;
+    };
+    const visibleBotById = new Map(visible.map((t) => [t.id, t.bot_id]));
     const { tasks: openTasks, filesTruncated } = this.taskIndex.openWithMeta();
     const today = dateAfterDays(this.clock.now(), this.settingsValue.tz, 0);
     const spaces: {
@@ -2978,9 +3245,11 @@ export class VaultApp {
       stale: number;
       built_at?: string;
     }[] = [];
-    const coming = this.triggers.coming(50);
-    const botStatuses = bots.map((b) => {
-      const st = this.botStatus(b, userId, coming);
+    const coming = this.triggers.coming(Infinity);
+    const botStatuses = this.botStatusesFor(bots, userId, { allThreads, coming });
+    for (let i = 0; i < bots.length; i++) {
+      const b = bots[i]!;
+      const st = botStatuses[i]!;
       const sp = st.space as { entry: string; ok: boolean; problems: number; stale: number; status?: string; built_at?: string } | undefined;
       if (!b.archived && sp) {
         spaces.push({
@@ -2994,8 +3263,7 @@ export class VaultApp {
           ...(sp.built_at ? { built_at: sp.built_at } : {}),
         });
       }
-      return st;
-    });
+    }
     const spaceRank = (s: { ok: boolean; stale: number }): number => (!s.ok ? 0 : s.stale > 0 ? 1 : 2);
     spaces.sort((a, b) => {
       const r = spaceRank(a) - spaceRank(b);
@@ -3005,9 +3273,6 @@ export class VaultApp {
       if (ta !== tb) return tb - ta;
       return a.bot.localeCompare(b.bot);
     });
-    const visible = threads.filter((t) => active.has(t.bot_id));
-    const openAsks = this.conversations.openAsks(visible);
-    const asked = new Set(openAsks.map((a) => a.thread_id));
     return {
       checked_at: this.clock.now().toISOString(),
       agenda: homeAgenda(openTasks.slice(0, MAX_TASKS), today),
@@ -3015,11 +3280,12 @@ export class VaultApp {
       ...(filesTruncated ? { task_file_limit: MAX_TASK_FILES }
         : { tasks_overdue: openTasks.filter((t) => t.date && t.date < today).length }),
       receipts: this.conversations.decisions.recent(userId, new Set(visible.map((t) => t.id)))
-        .map((r) => ({ ...r, bot_id: this.conversations.botOf(r.thread_id) })),
+        .map((r) => ({ ...r, bot_id: visibleBotById.get(r.thread_id) ?? this.conversations.botOf(r.thread_id) })),
       working: visible.filter((t) => t.state === "working").map((t) => ({
         bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title, at: t.updated_at, activity: t.activity,
       })),
       needs_you: {
+        ...needs,
         asks: openAsks.map((a) => ({
           ...this.conversations.questionSummary(a.thread_id, a.message_id),
           bot_id: a.bot_id,
@@ -3030,21 +3296,13 @@ export class VaultApp {
           answers: a.answers,
           at: a.at,
         })),
-        replies: visible.filter((t) => t.unread && t.state !== "working" && t.state !== "waiting" && t.origin !== "trigger" && t.state !== "failed" && !asked.has(t.id))
+        replies: needs.replies
           .sort((a, b) => (b.last_run_at ?? "").localeCompare(a.last_run_at ?? ""))
           .map((t) => ({ bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title, at: t.last_run_at })),
-        waiting: visible.filter((t) => t.state === "waiting").map((t) => ({ at: t.updated_at, bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title })),
-        failures: visible.filter((t) => t.state === "failed" && now - Date.parse(t.updated_at) < day)
+        waiting: needs.waiting.map((t) => ({ at: t.updated_at, bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title })),
+        failures: needs.failures
           .map((t) => ({ bot_id: t.bot_id, bot: names(t.bot_id), thread_id: t.id, title: t.title, detail: t.error, at: t.updated_at })),
-        notes: this.notes.unresolved(userId),
-        review: bots.filter((b) => admin && b.def.needs_review).map((b) => ({ bot_id: b.def.id, bot: b.def.name })),
-        invalid: !admin ? [] : [
-          ...(this.layoutError ? [{ folder: ".peers/layout.json", reason: this.layoutError }] : []),
-          ...[...this.registry.invalid.entries()].map(([folder, reason]) => ({ folder, reason })),
-        ],
-        lost: !admin ? [] : [...this.registry.lost.values()].map((d) => ({ bot_id: d.id, bot: d.name, path: d.path ?? "" })),
-        outside_remaining: review.remaining,
-        outside_scope: review.items.map((f) => ({
+        outside_scope: needs.outside_scope.map((f) => ({
           hash: f.hash, path: f.path, bot_id: f.author, bot: names(f.author), at: f.updated_at,
           ...(within(f.path, this.layoutValue.sources) ? { source: true } : {}),
         })),
@@ -3052,7 +3310,7 @@ export class VaultApp {
       },
       changes: recent.files.slice(0, 30).map(change),
       ...(recent.notes ? { recent_notes: recent.notes.map(change) } : {}),
-      coming_up: this.triggers.coming(),
+      coming_up: coming.slice(0, 8),
       next_actions: nextActions(openTasks, this.clock.now(), this.settingsValue.tz),
       tasks_open: openTasks.length,
       spaces,

@@ -75,6 +75,9 @@ try {
     "dist/web/index.html",
     "dist/web/client.js",
     "dist/web/style.css",
+    "dist/web/client.js.br",
+    "dist/web/style.css.br",
+    "web/boot-state.js",
     "dist/web/crew/cube-needs.webp",
     "web/index.html",
     "web/app.ts",
@@ -144,8 +147,19 @@ try {
     assert.ok(vaultLog.includes("?pair="), "vault did not start before the deadline");
     const base = `http://127.0.0.1:${port}`;
     const shell = await (await fetch(base + "/")).text();
-    assert.match(shell, /src="\/web\/client\.js"/);
-    assert.match(shell, /href="\/web\/style\.css"/);
+    const versions = Object.fromEntries([...shell.matchAll(/"\/web\/(client\.js|style\.css|boot-guard\.js|boot-state\.js)\?v=([a-f0-9]{16})"/g)]
+      .map((match) => [match[1], match[2]]));
+    assert.equal(Object.keys(versions).length, 4);
+    for (const [file, version] of Object.entries(versions)) {
+      const named = await fetch(`${base}/web/${file}?v=${version}`, { headers: { "Accept-Encoding": "br" } });
+      assert.match(named.headers.get("cache-control"), /immutable/, file);
+      assert.equal(named.headers.get("content-encoding"), "br", file);
+      const bytes = Number(named.headers.get("content-length"));
+      if (file === "client.js" || file === "style.css") {
+        assert.equal(bytes, packed.files.find(({ path }) => path === `dist/web/${file}.br`).size, `${file} uses the packaged Brotli copy`);
+      }
+      assert.equal(await named.text(), await (await fetch(`${base}/web/${file}`)).text());
+    }
     assert.doesNotMatch(shell, /src="\/web\/app\.ts"/);
     assert.equal(await (await fetch(base + "/index.html")).text(), shell);
     for (const [file, type] of [["client.js", /javascript/], ["style.css", /text\/css/]]) {
@@ -171,7 +185,8 @@ try {
       }
     }
     for (const [path, type] of [["/", /text\/html/], ["/web/app.ts", /javascript/], ["/src/vault/markdown.ts", /javascript/],
-      ["/src/vault/agenda.ts", /javascript/], ["/src/vault/org.ts", /javascript/], ["/src/vault/markdown.js", /javascript/]]) {
+      ["/src/vault/agenda.ts", /javascript/], ["/src/vault/org.ts", /javascript/], ["/src/vault/wiki.ts", /javascript/],
+      ["/src/vault/markdown.js", /javascript/]]) {
       const res = await fetch(`http://127.0.0.1:${port}${path}`);
       assert.equal(res.status, 200, `${path} from the installed package`);
       assert.match(String(res.headers.get("content-type")), type);

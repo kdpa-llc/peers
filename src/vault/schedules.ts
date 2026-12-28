@@ -64,7 +64,17 @@ function offsetMinutes(tz: string, at: Date): number {
 export function zonedTime(tz: string, y: number, m: number, d: number, hh: number, mm: number): Date {
   const local = Date.UTC(y, m - 1, d, hh, mm);
   let t = local;
-  for (let i = 0; i < 3; i++) t = local - offsetMinutes(tz, new Date(t)) * MINUTE;
+  let previous: number | undefined;
+  for (let i = 0; i < 3; i++) {
+    const next = local - offsetMinutes(tz, new Date(t)) * MINUTE;
+    if (next === t) break;
+    // Inside a gap neither offset maps back to the requested clock time.
+    // Guesses alternate between two instants. Use the later one on either
+    // side of UTC, independent of which offset we happened to try first.
+    if (next === previous) return new Date(Math.max(t, next));
+    previous = t;
+    t = next;
+  }
   return new Date(t);
 }
 
@@ -92,42 +102,64 @@ export function latestSlot(s: Schedule, now: Date): Date | undefined {
     const midnight = zonedTime(tz, today.y, today.m, today.d, 0, 0).getTime();
     return new Date(midnight + Math.floor((t - midnight) / step) * step);
   }
+  return calendarSlot(s, tz, today, t, -1);
+}
+
+/** Walk local dates so a weekly preview needs at most two conversions,
+ * including across the spring and autumn clock changes. */
+function calendarSlot(s: Schedule, tz: string, today: Parts, t: number, direction: -1 | 1): Date | undefined {
   const [hh, mm] = (HHMM_RE.exec(s.at ?? "09:00") ?? [, "09", "00"])
     .slice(1).map(Number) as [number, number];
-  for (let back = 0; back <= 8; back++) {
-    // Calendar arithmetic on the local date; Date.UTC normalises day underflow.
-    const day = new Date(Date.UTC(today.y, today.m - 1, today.d - back));
+  for (let i = 0; i <= 8; i++) {
+    const day = new Date(Date.UTC(today.y, today.m - 1, today.d + i * direction));
     const weekday = WEEKDAYS[day.getUTCDay()]!;
     if (s.every === "weekday" && (weekday === "sat" || weekday === "sun")) continue;
     if (s.every === "week" && weekday !== (s.day ?? "mon")) continue;
     const candidate = zonedTime(tz, day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), hh, mm);
-    if (candidate.getTime() <= t) return candidate;
+    if (direction === -1 ? candidate.getTime() <= t : candidate.getTime() > t) return candidate;
   }
   return undefined;
 }
 
 /** The next slot strictly after `now`, for "next run" labels. */
 export function nextSlot(s: Schedule, now: Date): Date | undefined {
-  // Search forward in coarse steps; good enough for display and cheap.
-  const horizon = s.every === "week" ? 8 * 24 * HOUR : s.every === "minutes" ? 25 * HOUR : 4 * 24 * HOUR;
-  const latest = latestSlot(s, now)?.getTime() ?? now.getTime();
-  const step = s.every === "minutes" ? Math.max(1, s.n ?? 30) * MINUTE : 15 * MINUTE;
-  for (let probe = now.getTime() + step; probe <= now.getTime() + horizon; probe += step) {
-    const slot = latestSlot(s, new Date(probe));
-    if (slot && slot.getTime() > latest && slot.getTime() > now.getTime()) return slot;
+  if (s.every === "minutes") {
+    const step = Math.max(1, s.n ?? 30) * MINUTE;
+    return new Date((Math.floor(now.getTime() / step) + 1) * step);
   }
-  return undefined;
+  if (s.every === "hours") {
+    // Hourly schedules restart every local day. Keep using the dispatch
+    // calculation across the boundary, even in zones that skip midnight.
+    const t = now.getTime();
+    for (let probe = t + 15 * MINUTE; probe <= t + 4 * 24 * HOUR; probe += 15 * MINUTE) {
+      const slot = latestSlot(s, new Date(probe));
+      if (slot && slot.getTime() > t) return slot;
+    }
+    return undefined;
+  }
+  const tz = validTimeZone(s.tz);
+  return calendarSlot(s, tz, partsIn(tz, now), now.getTime(), 1);
+}
+
+/** A recurrence for places where the next date and time are already visible. */
+export function scheduleFrequency(s: Schedule): string {
+  switch (s.every) {
+    case "minutes": return s.n === 1 ? "Every minute" : `Every ${s.n ?? 30} minutes`;
+    case "hours": {
+      const n = s.n ?? 1;
+      if (n > 24) return "Daily at midnight";
+      return n === 1 ? "Every hour" : `Every ${n} hours from midnight`;
+    }
+    case "day": return "Every day";
+    case "weekday": return "Every weekday";
+    case "week": return `Every ${capital(s.day ?? "mon")}`;
+  }
 }
 
 /** A sentence for a schedule, used in the UI and in task objectives. */
 export function describeSchedule(s: Schedule): string {
-  switch (s.every) {
-    case "minutes": return `Every ${s.n ?? 30} minutes`;
-    case "hours": return (s.n ?? 1) === 1 ? "Every hour" : `Every ${s.n} hours`;
-    case "day": return `Every day at ${s.at ?? "09:00"}`;
-    case "weekday": return `Every weekday at ${s.at ?? "09:00"}`;
-    case "week": return `Every ${capital(s.day ?? "mon")} at ${s.at ?? "09:00"}`;
-  }
+  const frequency = scheduleFrequency(s);
+  return s.every === "minutes" || s.every === "hours" ? frequency : `${frequency} at ${s.at ?? "09:00"}`;
 }
 
 function capital(day: string): string {

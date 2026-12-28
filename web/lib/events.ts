@@ -3,9 +3,11 @@
  * with the missed events or `resync` (TECHNICAL.md §11). Returning to the foreground also
  * resyncs, because a phone may have slept through anything.
  */
-import { api } from "./api.ts";
+import { api, currentReader } from "./api.ts";
 
 type LiveHandlers = {
+  /** Replay changes between the initial state read and the first handshake. */
+  since?: string;
   onEvent(type: string, data: any): void;
   onResync(): void;
   onStatus(status: "live" | "connecting" | "offline"): void;
@@ -13,7 +15,7 @@ type LiveHandlers = {
 };
 
 const TYPES = [
-  "file.changed", "tree.changed", "thread.updated", "bots.changed", "annotation.updated",
+  "file.changed", "tree.changed", "thread.updated", "bots.changed", "agents.changed", "annotation.updated",
   "seen.changed", "today.changed", "state.changed", "users.changed", "bot.activity", "bot.stream",
 ];
 
@@ -23,7 +25,7 @@ export function connect(h: LiveHandlers): () => void {
   let authProbe: Promise<boolean> | undefined;
   let closed = false;
   let failures = 0;
-  let lastEventId = "";
+  let lastEventId = h.since ?? "";
   let connectedOnce = false;
 
   const clearReconnect = (): void => {
@@ -76,7 +78,12 @@ export function connect(h: LiveHandlers): () => void {
     clearReconnect();
     h.onStatus("connecting");
     const since = lastEventId;
-    const url = since ? `/api/events?since=${encodeURIComponent(since)}` : "/api/events";
+    const params = new URLSearchParams();
+    if (since) params.set("since", since);
+    const reader = currentReader();
+    if (reader) params.set("reader", reader);
+    const query = params.toString();
+    const url = query ? `/api/events?${query}` : "/api/events";
     const es = new EventSource(url);
     source = es;
     let resyncedOnThisOpen = false;

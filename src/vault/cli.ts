@@ -374,7 +374,13 @@ export async function serve(argv: string[]): Promise<number> {
     port: Number(str(flags.get("port")) ?? process.env.PEERS_PORT ?? 4777),
     ...(origin ? { origin } : {}), ...(host ? { host } : {}),
   });
-  const port = await server.listen();
+  let port: number;
+  try {
+    port = await server.listen();
+  } catch (err) {
+    await app.stop();
+    throw err;
+  }
   let exchangeListener;
   if (exchangeSocket && app.assistants.bridge) {
     try {

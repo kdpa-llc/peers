@@ -124,6 +124,17 @@ class LiveSteps {
   }
 }
 
+function liveWorkEqual(a: LiveWork, b: LiveWork): boolean {
+  if (a.startedAt !== b.startedAt || a.text !== b.text || a.thinking !== b.thinking) return false;
+  if (a.steps.length !== b.steps.length) return false;
+  for (let i = 0; i < a.steps.length; i++) {
+    const sa = a.steps[i]!;
+    const sb = b.steps[i]!;
+    if (sa.id !== sb.id || sa.summary !== sb.summary || sa.status !== sb.status || sa.kind !== sb.kind) return false;
+  }
+  return true;
+}
+
 /** Ephemeral structured live work (steps, sanitized thinking, streamed reply) per working thread. */
 class LiveWorkStore {
   private readonly items = new Map<string, LiveWork>();
@@ -139,7 +150,7 @@ class LiveWorkStore {
   set(id: string, work?: LiveWork): void {
     const prev = this.items.get(id);
     if (prev === work) return;
-    if (prev && work && JSON.stringify(prev) === JSON.stringify(work)) return;
+    if (prev && work && liveWorkEqual(prev, work)) return;
     if (work === undefined) this.items.delete(id);
     else this.items.set(id, work);
     for (const fn of this.listeners) {
@@ -354,8 +365,25 @@ export class T3Engine implements BotEngine {
     this.unsubscribe = this.client.subscribeShell((e) => {
       if (e.kind === "snapshot") {
         const snap = (e as { snapshot?: { threads?: T3ThreadSummary[]; archivedThreads?: T3ThreadSummary[] } }).snapshot;
-        for (const t of snap?.threads ?? []) this.update(t);
-        for (const t of snap?.archivedThreads ?? []) this.update({ ...t, archivedAt: t.archivedAt || t.updatedAt || new Date().toISOString() });
+        const seen = new Set<string>();
+        for (const t of snap?.threads ?? []) { seen.add(t.id); this.update(t); }
+        for (const t of snap?.archivedThreads ?? []) {
+          seen.add(t.id);
+          this.update({ ...t, archivedAt: t.archivedAt || t.updatedAt || new Date().toISOString() });
+        }
+        if (snap && (Array.isArray(snap.threads) || Array.isArray(snap.archivedThreads))) {
+          for (const id of [...this.cache.keys()]) {
+            if (seen.has(id)) continue;
+            this.cache.delete(id);
+            const stream = this.threadStreams.get(id);
+            if (stream) {
+              this.threadStreams.delete(id);
+              stream.unsubscribe();
+            }
+            this.live.set(id);
+            this.liveWorkStore.set(id);
+          }
+        }
       } else if (e.kind === "thread.updated") {
         const ev = e as { thread?: T3ThreadSummary; location?: string };
         if (ev.thread) {
@@ -800,6 +828,7 @@ export class DemoEngine implements BotEngine {
   private readonly file?: string;
   private readonly delayMs: number;
   private state: DemoState = { projects: [], threads: [] };
+  private readonly threadById = new Map<string, DemoThread>();
   private readonly listeners = new Set<(t: EngineThread) => void>();
   private readonly live = new LiveSteps();
   private readonly liveWorkStore = new LiveWorkStore();
@@ -821,6 +850,7 @@ export class DemoEngine implements BotEngine {
       for (const t of this.state.threads) {
         if (t.state === "working") t.state = "idle";
         if (t.held && t.state === "waiting") t.state = "idle";
+        this.threadById.set(t.id, t);
       }
     }
   }
@@ -1020,6 +1050,7 @@ export class DemoEngine implements BotEngine {
       model: demoModel(args.model), messages: [], runs: [],
     };
     this.state.threads.push(t);
+    this.threadById.set(t.id, t);
     this.post(t, args.text, args.messageId);
     return t.id;
   }
@@ -1039,6 +1070,7 @@ export class DemoEngine implements BotEngine {
         model: demoModel({ provider: "claude", thinking: "medium" }), messages: [], runs: [], held: args.key,
       };
       this.state.threads.push(t);
+      this.threadById.set(t.id, t);
     }
     t.title = args.title.slice(0, 120);
     t.state = args.state;
@@ -1083,7 +1115,7 @@ export class DemoEngine implements BotEngine {
   }
 
   async send(threadId: string, text: string, opts?: EngineDispatch): Promise<void> {
-    const t = this.state.threads.find((x) => x.id === threadId);
+    const t = this.threadById.get(threadId);
     if (!t) throw new Error(`no conversation ${threadId}`);
     opts?.beforeDispatch?.();
     this.post(t, text, opts?.messageId);
@@ -1258,7 +1290,7 @@ export class DemoEngine implements BotEngine {
   }
 
   async interrupt(threadId: string): Promise<void> {
-    const t = this.state.threads.find((x) => x.id === threadId);
+    const t = this.threadById.get(threadId);
     if (!t || t.state !== "working") return;
     const q = this.queue.get(t.id);
     if (q) { q.gen++; q.pending = 0; }
@@ -1270,7 +1302,7 @@ export class DemoEngine implements BotEngine {
   }
 
   async archive(threadId: string): Promise<void> {
-    const t = this.state.threads.find((x) => x.id === threadId);
+    const t = this.threadById.get(threadId);
     if (!t) return;
     t.archived = true;
     t.updatedAt = this.now();
@@ -1279,7 +1311,7 @@ export class DemoEngine implements BotEngine {
   }
 
   async unarchive(threadId: string): Promise<void> {
-    const t = this.state.threads.find((x) => x.id === threadId);
+    const t = this.threadById.get(threadId);
     if (!t) return;
     t.archived = false;
     t.updatedAt = this.now();
@@ -1288,7 +1320,7 @@ export class DemoEngine implements BotEngine {
   }
 
   async setModel(threadId: string, model: BotModel): Promise<void> {
-    const t = this.state.threads.find((x) => x.id === threadId);
+    const t = this.threadById.get(threadId);
     if (!t) throw new Error(`no conversation ${threadId}`);
     t.model = demoModel(model);
     t.updatedAt = this.now();
@@ -1301,15 +1333,18 @@ export class DemoEngine implements BotEngine {
   }
 
   thread(id: string): EngineThread | undefined {
-    return this.threads().find((t) => t.id === id);
+    const t = this.threadById.get(id);
+    if (!t) return undefined;
+    const { messages: _m, runs: _r, ...summary } = t;
+    return { ...summary };
   }
 
   async messages(threadId: string): Promise<EngineMessage[]> {
-    return [...(this.state.threads.find((x) => x.id === threadId)?.messages ?? [])];
+    return [...(this.threadById.get(threadId)?.messages ?? [])];
   }
 
   async runs(threadId: string): Promise<EngineRun[]> {
-    const t = this.state.threads.find((x) => x.id === threadId);
+    const t = this.threadById.get(threadId);
     return (t?.runs ?? []).map((r) => ({ ...r, steps: r.steps.map((s) => ({ ...s })) }));
   }
 

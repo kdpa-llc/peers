@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, copyFileSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, watch, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -3291,6 +3291,9 @@ test("U2b fix round 1 (tests 3 & 4): damaged, no-permission, dangling-link, and 
   }
 });
 
+const guardProbe = ["--import", new URL("./fixtures/guard-copies.mjs", import.meta.url).href];
+const guardCopies = (dir: string): string[] => readFileSync(join(dir, "guard-copies.log"), "utf8").split("\n").filter(Boolean);
+
 test("U2b fix round 1 (test 5): owner's vault with its id starts even after SIGKILL with own -wal and makes no temp copy during startup", async () => {
   const dir = mkdtempSync(join(tmpdir(), "peers-u2bf1-t5-"));
   const stateBase = join(dir, "states");
@@ -3324,55 +3327,30 @@ test("U2b fix round 1 (test 5): owner's vault with its id starts even after SIGK
     cpSync(ownerStateDir, otherStateDir, { recursive: true });
     const otherSnap = snapshotStateTree(otherStateDir);
 
-    // Positive control: prove our TMPDIR watcher sees peers-guard-* when an id-less folder triggers a scan.
-    const prevStateEnv = process.env.PEERS_STATE_DIR;
-    const prevTmpEnv = process.env.TMPDIR;
+    // The same CLI, without a vault id, must inspect a copy of the crashed WAL.
     const controlTmp = join(dir, "control-tmp");
     mkdirSync(controlTmp);
-    const controlSeen: string[] = [];
-    const controlEvent = deferred<void>();
-    const controlWatcher = watch(controlTmp, (_event, filename) => {
-      if (typeof filename === "string" && filename.startsWith("peers-guard-")) {
-        controlSeen.push(filename);
-        controlEvent.resolve();
-      }
-    });
-    try {
-      process.env.PEERS_STATE_DIR = stateBase;
-      process.env.TMPDIR = controlTmp;
-      checkVaultRootBeforeOpen(join(dir, "other-empty-control"));
-      await within(controlEvent.promise, "TMPDIR watcher missed the positive control");
-    } finally {
-      controlWatcher.close();
-      if (prevStateEnv === undefined) delete process.env.PEERS_STATE_DIR; else process.env.PEERS_STATE_DIR = prevStateEnv;
-      if (prevTmpEnv === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = prevTmpEnv;
-    }
-    assert.ok(controlSeen.length > 0, "positive control: TMPDIR watcher detects peers-guard-* copies");
+    const control = spawnSync(process.execPath,
+      [...guardProbe, ...cli, join(dir, "missing-control"), "--state-dir", otherStateDir, "--scripted", "--no-watch", "--port", "0"],
+      { env: { ...env, TMPDIR: controlTmp }, encoding: "utf8", timeout: 15_000 });
+    assert.equal(control.status, 1, control.stderr);
+    assert.match(control.stderr, /\b2 pages\b/);
+    assert.ok(guardCopies(controlTmp).length > 0, "the probe detects the guard's temporary copies");
     assertNoGuardTmpLeft(controlTmp, "after positive control");
 
-    // Owner's case: watch writable probeTmp during start of ownerVault (which has its id) to prove no copy is created.
-    const ownerSeen: string[] = [];
-    const watchReady = deferred<void>();
-    const ownerWatcher = watch(probeTmp, (_event, filename) => {
-      if (filename === "owner-watch-ready") watchReady.resolve();
-      if (typeof filename === "string" && filename.startsWith("peers-guard-")) ownerSeen.push(filename);
-    });
-    const child = spawn(process.execPath, [...cli, ownerVault, "--scripted", "--no-watch", "--port", "0"], {
+    const child = spawn(process.execPath, [...guardProbe, ...cli, ownerVault, "--scripted", "--no-watch", "--port", "0"], {
       stdio: ["ignore", "pipe", "pipe"], env,
     });
     try {
       const out = await vaultServerOutput(child);
       assert.match(out, /\?pair=/, `owner vault restart failed:\n${out}`);
-      writeFileSync(join(probeTmp, "owner-watch-ready"), "");
-      await within(watchReady.promise, "TMPDIR watcher missed the end of the check");
     } finally {
-      ownerWatcher.close();
       if (child.exitCode === null && child.signalCode === null) {
         child.kill("SIGTERM");
         await new Promise((r) => child.once("exit", r));
       }
     }
-    assert.deepEqual(ownerSeen, [], "no peers-guard-* copy folder appeared in TMPDIR during owner start");
+    assert.deepEqual(guardCopies(probeTmp), [], "no peers-guard-* copy folder appeared in TMPDIR during owner start");
     assertNoGuardTmpLeft(probeTmp, "after owner start");
     assertStateTreeUnchanged(otherSnap, snapshotStateTree(otherStateDir), "other state untouched by owner start");
     assert.ok(mainFileTableCount(join(ownerStateDir, "vault.db")) > 0, "owner state recovered cleanly on restart");
@@ -3415,40 +3393,32 @@ test("U2b fix round 1 (test 6): --state-dir refuses emptied folder on SIGKILLed 
     // 6a) Empty folder with --state-dir -> refuses naming 2 pages, leaves stateDir untouched.
     const emptyRun = spawnSync(
       process.execPath,
-      [...cli, vault, "--state-dir", stateDir, "--scripted", "--no-watch", "--port", "0"],
+      [...guardProbe, ...cli, vault, "--state-dir", stateDir, "--scripted", "--no-watch", "--port", "0"],
       { encoding: "utf8", timeout: 15_000, env },
     );
     assert.equal(emptyRun.status, 1, `expected exit 1 on empty vault with --state-dir: ${emptyRun.stderr}`);
     assert.match(emptyRun.stderr, /\b2 pages\b/);
     assert.match(emptyRun.stderr, /--new-vault/);
     assertStateTreeUnchanged(snap, snapshotStateTree(stateDir), "--state-dir after empty refusal");
+    assert.ok(guardCopies(probeTmp).length > 0, "the empty-folder check inspects a copy of the crashed WAL");
     assertNoGuardTmpLeft(probeTmp, "--state-dir after empty refusal");
 
     // 6b) Restore folder with its id -> starts cleanly with no copy made and recovers WAL cleanly.
     rmSync(vault, { recursive: true, force: true });
     cpSync(backup, vault, { recursive: true });
-    const seenCopies: string[] = [];
-    const watchReady = deferred<void>();
-    const watcher = watch(probeTmp, (_ev, name) => {
-      if (name === "state-dir-watch-ready") watchReady.resolve();
-      if (typeof name === "string" && name.startsWith("peers-guard-")) seenCopies.push(name);
-    });
-    const child = spawn(process.execPath, [...cli, vault, "--state-dir", stateDir, "--scripted", "--no-watch", "--port", "0"], {
+    const child = spawn(process.execPath, [...guardProbe, ...cli, vault, "--state-dir", stateDir, "--scripted", "--no-watch", "--port", "0"], {
       stdio: ["ignore", "pipe", "pipe"], env,
     });
     try {
       const out = await vaultServerOutput(child);
       assert.match(out, /\?pair=/, `--state-dir restart with id failed:\n${out}`);
-      writeFileSync(join(probeTmp, "state-dir-watch-ready"), "");
-      await within(watchReady.promise, "TMPDIR watcher missed the end of the check");
     } finally {
-      watcher.close();
       if (child.exitCode === null && child.signalCode === null) {
         child.kill("SIGTERM");
         await new Promise((r) => child.once("exit", r));
       }
     }
-    assert.deepEqual(seenCopies, [], "no guard copy made when folder has its id with --state-dir");
+    assert.deepEqual(guardCopies(probeTmp), [], "no guard copy made when folder has its id with --state-dir");
     const recoveredDb = openDb(join(stateDir, "vault.db"));
     try {
       const n = (recoveredDb.prepare("SELECT COUNT(*) AS n FROM vault_files").get() as { n: number }).n;

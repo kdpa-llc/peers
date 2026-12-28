@@ -238,10 +238,16 @@ try {
 
       fx.engine.delayMs = 5_000;
       const runTitle = `Live steps ${form.name}`;
-      const id = await fx.app.conversations.start(bot, "Show live steps in dock and chat", {
-        title: runTitle,
-        origin: "chat",
-      });
+      // thread.updated refreshes the agent list once when a run starts. Wait
+      // for that read before measuring the subsequent bot.activity events.
+      const [, id] = await Promise.all([
+        page.waitForResponse(async r => new URL(r.url()).pathname === "/api/state"
+          && (await r.json()).bots.some(b => b.id === bot.def.id && b.state === "working"), { timeout: STEP }),
+        fx.app.conversations.start(bot, "Show live steps in dock and chat", {
+          title: runTitle,
+          origin: "chat",
+        }),
+      ]);
 
       await dock.locator(".dock-dot.working").waitFor({ timeout: STEP });
       await dock.locator(".dock-text").filter({ hasText: /Searching files|Reading notes/ }).waitFor({ timeout: STEP });

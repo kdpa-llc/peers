@@ -580,7 +580,7 @@ export type Task = {
 };
 
 function orgRepeater(date?: string): string | undefined {
-  const m = date ? /(?:^|\s)((?:\+\+|\.\+|\+)\d+[hdwmy])(?:\s|$)/.exec(date) : null;
+  const m = date ? /(?:^|\s)((?:\+\+|\.\+|\+)\d+[hdwmy](?:\/\d+[hdwmy])?)(?:\s|$)/.exec(date) : null;
   return m?.[1];
 }
 
@@ -599,11 +599,12 @@ export function pageTasks(path: string, blocks: MdBlock[]): Task[] {
       for (const b of item.c) if (b.t === "list") items(b, section, closed);
     }
   };
-  type Ancestor = { depth: number; closed: string | undefined };
+  type Ancestor = { depth: number; closed: string | undefined; excluded: boolean };
   const walk = (list: MdBlock[], section?: string, ancestors: Ancestor[] = []): void => {
     // Plain headings can end a preceding subtree. A quote gets a copy
     // so that its own headings respect depth without changing later prose.
     let closed = ancestors.at(-1)?.closed;
+    let excluded = ancestors.some((a) => a.excluded);
     for (let i = 0; i < list.length; i++) {
       const b = list[i]!;
       if (b.t === "heading") {
@@ -611,10 +612,18 @@ export function pageTasks(path: string, blocks: MdBlock[]): Task[] {
         if (org) {
           const depth = b.orgDepth ?? b.level;
           while (ancestors.length && ancestors.at(-1)!.depth >= depth) ancestors.pop();
-          if (b.todo) ancestors.push({ depth, closed: b.done ? b.todo : undefined });
+          const isExcluded = Boolean(b.tags?.includes("ARCHIVE") || (!b.todo && /^COMMENT(?:\s|$)/.test(section.trim())));
+          if (b.todo || isExcluded) {
+            ancestors.push({
+              depth,
+              closed: b.todo ? (b.done ? b.todo : undefined) : ancestors.at(-1)?.closed,
+              excluded: isExcluded,
+            });
+          }
           closed = ancestors.at(-1)?.closed;
+          excluded = ancestors.some((a) => a.excluded);
         }
-        if (b.todo) {
+        if (b.todo && !excluded) {
           const task: Task = { path, line: b.line[0], title: section, done: !!b.done, todo: b.todo, level: b.orgDepth ?? b.level };
           if (b.priority) task.priority = b.priority;
           if (b.tags?.length) task.tags = b.tags;
@@ -637,7 +646,7 @@ export function pageTasks(path: string, blocks: MdBlock[]): Task[] {
           out.push(task);
         }
       } else if (b.t === "list") {
-        items(b, section, closed);
+        if (!excluded) items(b, section, closed);
       } else if (b.t === "quote" || b.t === "callout") {
         walk(b.c, section, [...ancestors]);
       }

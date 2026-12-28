@@ -5,9 +5,11 @@ import {
   SENDING_GRACE_MS,
   SETTLING_MAX_MS,
   trimThinkingTail,
+  triggerExcerpt,
   workPhase,
 } from "../web/lib/chat.ts";
 import {
+  attachThreadScroll,
   createScrollState,
   MOMENTUM_MS,
   REATTACH_FINE_PX,
@@ -103,6 +105,14 @@ test("workPhase handles working, sending grace period, and settling window clean
     }),
     "none",
   );
+});
+
+test("trigger cards preserve short instructions, and shorten long ones without splitting words or emoji", () => {
+  assert.equal(triggerExcerpt("Read the plan\nCheck the dates."), undefined);
+  assert.equal(triggerExcerpt("Check the plan.\n".repeat(7)), "Check the plan. ".repeat(7).trim());
+  assert.equal(triggerExcerpt("Budget ".repeat(80)), "Budget ".repeat(23).trim() + "…");
+  assert.equal(triggerExcerpt("Deadline ".repeat(80)), "Deadline ".repeat(17).trim() + "…");
+  assert.equal(triggerExcerpt("🗓".repeat(250)), "🗓".repeat(160) + "…");
 });
 
 test("trimThinkingTail preserves short text and cuts long text cleanly at a word boundary", () => {
@@ -205,4 +215,129 @@ test("reduceScrollState: touch drag + momentum, scrollbar drag, and short non-sc
   sub = reduceScrollState(sub, { type: "pinned", geo: { scrollTop: 997.4, scrollHeight: 1500, clientHeight: 500 } }).state;
   const echo = reduceScrollState(sub, { type: "scroll", geo: { scrollTop: 997.4, scrollHeight: 1500, clientHeight: 500 }, now: 3000 });
   assert.equal(echo.shouldPin, false);
+});
+
+test("attachThreadScroll: empty threads, first messages and tall questions open at the right reading position", () => {
+  type Listener = (ev: any) => void;
+  const listeners = new Map<string, Listener[]>();
+  const winListeners = new Map<string, Listener[]>();
+  const resizeCallbacks: (() => void)[] = [];
+
+  const prevWindow = (globalThis as any).window;
+  const prevResizeObserver = (globalThis as any).ResizeObserver;
+
+  (globalThis as any).window = {
+    addEventListener(type: string, fn: Listener) {
+      winListeners.set(type, [...(winListeners.get(type) ?? []), fn]);
+    },
+    removeEventListener(type: string, fn: Listener) {
+      winListeners.set(type, (winListeners.get(type) ?? []).filter((f) => f !== fn));
+    },
+  };
+  (globalThis as any).ResizeObserver = class {
+    private cb: () => void;
+    constructor(cb: () => void) {
+      this.cb = cb;
+      resizeCallbacks.push(cb);
+    }
+    observe() {}
+    disconnect() {}
+  };
+
+  try {
+    let empty = true;
+    const thread: any = {
+      scrollTop: 120,
+      scrollHeight: 600,
+      clientHeight: 200,
+      clientWidth: 320,
+      isConnected: true,
+      addEventListener(type: string, fn: Listener) {
+        listeners.set(type, [...(listeners.get(type) ?? []), fn]);
+      },
+      removeEventListener(type: string, fn: Listener) {
+        listeners.set(type, (listeners.get(type) ?? []).filter((f) => f !== fn));
+      },
+      getBoundingClientRect() {
+        return { top: 0, bottom: 200 };
+      },
+    };
+    const emptyEl = { classList: { contains: (c: string) => c === "thread-empty" } };
+    const msgEl = { classList: { contains: () => false }, isConnected: true, getBoundingClientRect: () => ({ top: 0, bottom: 80 }) };
+    const body: any = {
+      get childElementCount() { return 1; },
+      get firstElementChild() { return empty ? emptyEl : msgEl; },
+      get children() { return [empty ? emptyEl : msgEl]; },
+    };
+    const pill: any = {
+      classes: new Set<string>(),
+      inert: true,
+      classList: { toggle(name: string, force?: boolean) { if (force) pill.classes.add(name); else pill.classes.delete(name); } },
+      setAttribute() {},
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    const ctrl = attachThreadScroll(thread, body, pill);
+    // Opening an empty thread places it at the top once.
+    ctrl.follow({ snap: false });
+    const a0 = ctrl.beforePatch();
+    ctrl.afterPatch(a0);
+    assert.equal(thread.scrollTop, 0, "empty thread opens at scrollTop = 0");
+
+    // User scrolls down near the bottom of the tall empty state (e.g. suggestions in closed landscape).
+    thread.scrollTop = 392;
+    for (const fn of listeners.get("wheel") ?? []) {
+      fn({ deltaX: 0, deltaY: 40, ctrlKey: false });
+    }
+    assert.equal(thread.scrollTop, 392, "wheel near bottom while empty must not jump back to top");
+
+    // Keyboard opens / viewport shrinks (ResizeObserver + direct pin() from syncVisualViewport).
+    thread.clientHeight = 140;
+    for (const cb of resizeCallbacks) cb();
+    assert.equal(thread.scrollTop, 392, "resize while empty must not jump back to top");
+    ctrl.pin();
+    assert.equal(thread.scrollTop, 392, "keyboard pin() while empty must not jump back to top");
+
+    // Keydown while empty must not move scrollTop either.
+    for (const fn of listeners.get("keydown") ?? []) {
+      fn({ key: "PageDown", shiftKey: false, target: null });
+    }
+    assert.equal(thread.scrollTop, 392, "keydown while empty must not jump back to top");
+
+    // Live redraw while still empty keeps user's scroll position.
+    const a1 = ctrl.beforePatch();
+    ctrl.afterPatch(a1);
+    assert.equal(thread.scrollTop, 392, "live patch while still empty must not jump back to top");
+
+    // First message arrives: must pin to bottom!
+    const a2 = ctrl.beforePatch();
+    empty = false;
+    thread.scrollHeight = 720;
+    ctrl.afterPatch(a2);
+    assert.equal(thread.scrollTop, 720, "first message must still pin to bottom");
+
+    // The last question starts at 480, above the last screen of the thread.
+    body.lastElementChild = {
+      classList: { contains: (c: string) => c === "room-chat-question" },
+      getBoundingClientRect: () => ({ top: 480 - thread.scrollTop }),
+    };
+    thread.scrollHeight = 1000;
+    ctrl.afterPatch(null);
+    assert.equal(thread.scrollTop, 476, "show the question, even when the answers fill a screen");
+    thread.scrollTop = 610;
+    resizeCallbacks[0]!();
+    ctrl.afterPatch(null);
+    assert.equal(thread.scrollTop, 610, "reading further into the answers survives a resize and a live update");
+    body.lastElementChild = msgEl;
+    ctrl.afterPatch(null);
+    assert.equal(thread.scrollTop, 1000, "resume following when the question is answered");
+
+    ctrl.destroy();
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWindow;
+    if (prevResizeObserver === undefined) delete (globalThis as any).ResizeObserver;
+    else (globalThis as any).ResizeObserver = prevResizeObserver;
+  }
 });

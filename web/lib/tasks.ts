@@ -119,6 +119,40 @@ type TaskAgentFilterOption = {
 };
 
 /**
+ * Count how many tasks belong to each agent (directly or under its branch prefix) in a single O(tasks × depth + bots) pass.
+ */
+export function countTasksByAgent(
+  tasks: readonly Pick<TaskView, "bot_id" | "path">[],
+  bots: readonly { id: string; kind: "vault" | "folder" | "page"; path?: string }[],
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  const byPrefix = new Map<string, string[]>();
+  for (const b of bots) {
+    const prefix = agentBranchPrefixFor(b);
+    if (!prefix) continue;
+    let list = byPrefix.get(prefix);
+    if (!list) {
+      list = [];
+      byPrefix.set(prefix, list);
+    }
+    list.push(b.id);
+  }
+  for (const t of tasks) {
+    counts.set(t.bot_id, (counts.get(t.bot_id) ?? 0) + 1);
+    if (byPrefix.size > 0) {
+      for (let i = t.path.indexOf("/"); i >= 0; i = t.path.indexOf("/", i + 1)) {
+        const matched = byPrefix.get(t.path.slice(0, i + 1));
+        if (!matched) continue;
+        for (const bid of matched) {
+          if (bid !== t.bot_id) counts.set(bid, (counts.get(bid) ?? 0) + 1);
+        }
+      }
+    }
+  }
+  return counts;
+}
+
+/**
  * Build sorted project/agent filter options from live tasks and known bots.
  * Always preserves an active `activeBotId` even at 0 matching tasks so scoped views never silently widen.
  */
@@ -128,23 +162,21 @@ export function taskAgentFilterOptions(
   activeBotId: string,
 ): TaskAgentFilterOption[] {
   const byId = new Map(bots.map((b) => [b.id, b] as const));
-  const candidateIds = new Set<string>();
-  for (const t of tasks) candidateIds.add(t.bot_id);
-  for (const b of bots) {
-    if (candidateIds.has(b.id)) continue;
-    const prefix = agentBranchPrefixFor(b);
-    if (prefix && tasks.some((t) => t.path.startsWith(prefix))) candidateIds.add(b.id);
+  const nameFromTask = new Map<string, string>();
+  for (const t of tasks) {
+    if (!nameFromTask.has(t.bot_id) && t.bot) nameFromTask.set(t.bot_id, t.bot);
   }
+  const counts = countTasksByAgent(tasks, bots);
+  const candidateIds = new Set<string>(counts.keys());
   const active = activeBotId.trim();
   if (active) candidateIds.add(active);
 
   return [...candidateIds]
     .map((id) => {
       const bot = byId.get(id);
-      const fromTask = tasks.find((t) => t.bot_id === id)?.bot;
+      const fromTask = nameFromTask.get(id);
       const name = bot?.name ?? fromTask ?? "Unavailable agent";
-      const count = tasks.filter((t) => matchesTaskAgent(t, id, bot)).length;
-      return { id, name, count, known: Boolean(bot || fromTask) };
+      return { id, name, count: counts.get(id) ?? 0, known: Boolean(bot || fromTask) };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -212,17 +244,24 @@ export function taskTag(todo?: string): TaskTag | null {
   return { text: upper.charAt(0) + upper.slice(1).toLowerCase(), tone: "" };
 }
 
+const TZ_DATE_FMT_CACHE = new Map<string, Intl.DateTimeFormat>();
+
 /** Calendar YYYY-MM-DD for `now` in the vault's IANA time zone (falling back to local calendar date). */
 export function vaultTodayIso(now: Date, tz?: string): string {
   const cleanTz = tz?.trim();
   if (cleanTz) {
     try {
-      const parts = new Intl.DateTimeFormat("en-US", {
-        timeZone: cleanTz,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      }).formatToParts(now);
+      let fmt = TZ_DATE_FMT_CACHE.get(cleanTz);
+      if (!fmt) {
+        fmt = new Intl.DateTimeFormat("en-US", {
+          timeZone: cleanTz,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        });
+        if (TZ_DATE_FMT_CACHE.size < 32) TZ_DATE_FMT_CACHE.set(cleanTz, fmt);
+      }
+      const parts = fmt.formatToParts(now);
       const y = parts.find((p) => p.type === "year")?.value;
       const m = parts.find((p) => p.type === "month")?.value;
       const d = parts.find((p) => p.type === "day")?.value;
@@ -313,9 +352,27 @@ export function postponePresetsForToday(todayIso: string): PostponePreset[] {
   return presets;
 }
 
+const TASK_KEY_CACHE = new WeakMap<object, { path: string; line: number; title: string; key: string }>();
+
 /** Stable key identifying a task across renders. */
 export function taskKey(task: { path: string; line: number; title: string }): string {
-  return JSON.stringify([task.path, task.line, task.title]);
+  const cached = TASK_KEY_CACHE.get(task);
+  if (cached && cached.path === task.path && cached.line === task.line && cached.title === task.title) {
+    return cached.key;
+  }
+  const key = JSON.stringify([task.path, task.line, task.title]);
+  TASK_KEY_CACHE.set(task, { path: task.path, line: task.line, title: task.title, key });
+  return key;
+}
+
+function matchesTaskTerms(
+  task: { title: string; bot: string; path: string; todo?: string; tags?: string[]; properties?: Record<string, string> },
+  terms: readonly string[],
+): boolean {
+  if (!terms.length) return true;
+  const ref = taskRef(task);
+  const hay = `${task.title} ${task.bot} ${task.path} ${task.todo ?? ""} ${(task.tags ?? []).join(" ")}${ref ? ` ${ref}` : ""}`.toLowerCase();
+  return terms.every((term) => hay.includes(term));
 }
 
 /** Case-insensitive multi-term search across a task's title, agent, path, keyword, tags and valid TID reference. */
@@ -324,10 +381,7 @@ export function matchesTaskQuery(
   rawQuery: string,
 ): boolean {
   const terms = rawQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (!terms.length) return true;
-  const ref = taskRef(task);
-  const hay = `${task.title} ${task.bot} ${task.path} ${task.todo ?? ""} ${(task.tags ?? []).join(" ")}${ref ? ` ${ref}` : ""}`.toLowerCase();
-  return terms.every((term) => hay.includes(term));
+  return matchesTaskTerms(task, terms);
 }
 
 /** True when a task is an Org heading (supports dates and TODO keywords). */
@@ -375,15 +429,33 @@ export function taskScheduleField(task: Pick<TaskView, "path" | "level" | "todo"
   return "new_scheduled";
 }
 
+let lastWeekToday = "";
+let lastWeekEnd = "";
+
 /** Classify a strict YYYY-MM-DD date against `todayIso` into the four SPEC §5 date groups. */
 function dateBucketFor(iso: string | undefined, todayIso: string): TaskDateGroupId {
   if (!iso || !parseIsoDateParts(iso)) return "later";
   if (iso < todayIso) return "overdue";
   if (iso === todayIso) return "today";
-  const weekEnd = shiftIsoDate(todayIso, 7);
-  if (iso <= weekEnd) return "next7";
+  if (todayIso !== lastWeekToday) {
+    lastWeekToday = todayIso;
+    lastWeekEnd = shiftIsoDate(todayIso, 7);
+  }
+  if (iso <= lastWeekEnd) return "next7";
   return "later";
 }
+
+type DateMetaCacheEntry = {
+  todayIso: string;
+  path: string;
+  level: number | undefined;
+  todo: string | undefined;
+  deadline: string | undefined;
+  scheduled: string | undefined;
+  date: string | undefined;
+  meta: TaskDateMeta;
+};
+const TASK_DATE_META_CACHE = new WeakMap<object, DateMetaCacheEntry>();
 
 /**
  * Compute truthful date metadata for a task relative to vault `todayIso`.
@@ -393,6 +465,19 @@ export function taskDateMeta(
   task: Pick<TaskView, "path" | "level" | "todo" | "deadline" | "scheduled" | "date">,
   todayIso: string,
 ): TaskDateMeta {
+  const cached = TASK_DATE_META_CACHE.get(task);
+  if (
+    cached
+    && cached.todayIso === todayIso
+    && cached.path === task.path
+    && cached.level === task.level
+    && cached.todo === task.todo
+    && cached.deadline === task.deadline
+    && cached.scheduled === task.scheduled
+    && cached.date === task.date
+  ) {
+    return cached.meta;
+  }
   const deadlineIso = extractIsoDate(task.deadline);
   const scheduledIso = extractIsoDate(task.scheduled);
   const fallbackIso = extractIsoDate(task.date);
@@ -403,50 +488,62 @@ export function taskDateMeta(
       ? "scheduled"
       : null;
 
+  let meta: TaskDateMeta;
   if (!effectiveDate || !effectiveField) {
     const isOrgHeading = isOrgHeadingTask(task);
-    return {
+    meta = {
       effectiveField: null,
       overdue: false,
       bucket: "later",
       rowLabel: isOrgHeading ? "Undated" : "Checkbox",
       reviewLabel: isOrgHeading ? "No scheduled date or deadline" : "No date (plain checkbox)",
     };
-  }
-
-  const bucket = dateBucketFor(effectiveDate, todayIso);
-  const overdue = bucket === "overdue";
-  const abs = formatAbsoluteDate(effectiveDate, todayIso);
-  const fieldWord = effectiveField === "deadline" ? "Deadline" : "Scheduled";
-  const rowWord = effectiveField === "deadline" ? "Due" : "Scheduled";
-  let rowLabel: string;
-  let reviewLabel: string;
-  let lateLabel: string | undefined;
-  if (overdue) {
-    const days = isoDaysBetween(effectiveDate, todayIso);
-    const span = days === 1 ? "1 day" : `${days} days`;
-    lateLabel = effectiveField === "deadline" ? `${span} late` : `Scheduled ${span} ago`;
-    rowLabel = `${lateLabel} · ${abs}`;
-    reviewLabel = `${fieldWord} overdue since ${abs}`;
-  } else if (bucket === "today") {
-    rowLabel = `${rowWord} today`;
-    reviewLabel = `${fieldWord} today (${abs})`;
   } else {
-    rowLabel = `${rowWord} ${abs}`;
-    reviewLabel = `${fieldWord} ${abs}`;
-  }
+    const bucket = dateBucketFor(effectiveDate, todayIso);
+    const overdue = bucket === "overdue";
+    const abs = formatAbsoluteDate(effectiveDate, todayIso);
+    const fieldWord = effectiveField === "deadline" ? "Deadline" : "Scheduled";
+    const rowWord = effectiveField === "deadline" ? "Due" : "Scheduled";
+    let rowLabel: string;
+    let reviewLabel: string;
+    let lateLabel: string | undefined;
+    if (overdue) {
+      const days = isoDaysBetween(effectiveDate, todayIso);
+      const span = days === 1 ? "1 day" : `${days} days`;
+      lateLabel = effectiveField === "deadline" ? `${span} late` : `Scheduled ${span} ago`;
+      rowLabel = `${lateLabel} · ${abs}`;
+      reviewLabel = `${fieldWord} overdue since ${abs}`;
+    } else if (bucket === "today") {
+      rowLabel = `${rowWord} today`;
+      reviewLabel = `${fieldWord} today (${abs})`;
+    } else {
+      rowLabel = `${rowWord} ${abs}`;
+      reviewLabel = `${fieldWord} ${abs}`;
+    }
 
-  return {
-    effectiveDate,
-    effectiveField,
-    ...(deadlineIso ? { deadlineIso } : {}),
-    ...(scheduledIso ? { scheduledIso } : {}),
-    overdue,
-    bucket,
-    rowLabel,
-    ...(lateLabel ? { lateLabel } : {}),
-    reviewLabel,
-  };
+    meta = {
+      effectiveDate,
+      effectiveField,
+      ...(deadlineIso ? { deadlineIso } : {}),
+      ...(scheduledIso ? { scheduledIso } : {}),
+      overdue,
+      bucket,
+      rowLabel,
+      ...(lateLabel ? { lateLabel } : {}),
+      reviewLabel,
+    };
+  }
+  TASK_DATE_META_CACHE.set(task, {
+    todayIso,
+    path: task.path,
+    level: task.level,
+    todo: task.todo,
+    deadline: task.deadline,
+    scheduled: task.scheduled,
+    date: task.date,
+    meta,
+  });
+  return meta;
 }
 
 type TaskDateGroup = {
@@ -530,12 +627,12 @@ export function filterTasks(
   matchesBot: (task: TaskView, botId: string) => boolean,
   opts: { ignoreDate?: boolean } = {},
 ): TaskView[] {
-  const q = filters.query.trim();
+  const terms = filters.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return tasks.filter((t) => {
     if (filters.botId && !matchesBot(t, filters.botId)) return false;
     if (!taskMatchesType(t, filters.kind)) return false;
     if (!taskMatchesState(t, filters.state)) return false;
-    if (q && !matchesTaskQuery(t, q)) return false;
+    if (terms.length && !matchesTaskTerms(t, terms)) return false;
     if (!opts.ignoreDate && filters.date !== "all") {
       if (taskDateMeta(t, todayIso).bucket !== filters.date) return false;
     }

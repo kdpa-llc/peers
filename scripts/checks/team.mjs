@@ -13,7 +13,8 @@
  */
 import assert from "node:assert/strict";
 import { waitForAsync } from "./wait-for-async.mjs";
-import { fixture, playwright } from "./fixture.mjs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { fixture, plan, playwright } from "./fixture.mjs";
 
 const deadline = setTimeout(() => { throw new Error("Team check exceeded 180 seconds"); }, 180_000);
 const results = [];
@@ -38,7 +39,10 @@ async function exposeState(page) {
 }
 
 const browser = await playwright()[process.env.CHECK_BROWSER ?? "chromium"].launch();
-const fx = await fixture();
+const fx = await fixture({ prepare: (vault) => {
+  mkdirSync(vault + "/Projects/Website Relaunch/Drafts", { recursive: true });
+  writeFileSync(vault + "/Projects/Website Relaunch/Drafts/One.md", "# One\n");
+} });
 try {
   const { page, ctx: context, errors } = await fx.connect(browser, { width: 1440, height: 900 });
   await page.waitForFunction(() => document.querySelectorAll(".agent-row").length > 0, null, { timeout: 15_000 });
@@ -59,6 +63,63 @@ try {
     assert(allStates.some((t) => /Waiting in T3/i.test(t)), `missing Waiting in T3 in ${allStates.join(", ")}`);
     assert(allStates.some((t) => /Working/i.test(t)), `missing Working in ${allStates.join(", ")}`);
     assert(allStates.some((t) => /Replied/i.test(t)), `missing Replied in ${allStates.join(", ")}`);
+  });
+
+  await step("the Team list and the chat header follow what changed: question, age, folder and file mark", async () => {
+    const { page: p, ctx, errors: problems } = await fx.connect(browser, { width: 1440, height: 900, hash: "#/p/" + encodeURIComponent(plan) });
+    try {
+      const file = (path) => p.locator(`.agent-files .tree-row[data-path="Projects/Website Relaunch/${path}"]`);
+      await file("Drafts").waitFor();
+      await exposeState(p);
+      await p.evaluate(() => window.roomsState.openCompanion());
+      await p.locator(".bot-pane .conv-current").waitFor();
+      // From here the values come from this check, not from the server.
+      await p.route(/\/api\/(state|today|tree|bots|threads)/, () => {});
+      await p.waitForTimeout(500);
+      const drawn = (patch) => p.evaluate(async (fields) => {
+        const { store } = window.roomsState;
+        const id = store.get().bots.find((b) => b.path === "Projects/Website Relaunch").id;
+        store.set({
+          // No conversation is open, so the line under the chat header carries the question.
+          botId: id, today: null, threads: [], threadsBot: id, threadId: null, conversation: null,
+          bots: store.get().bots.map((b) => b.id !== id ? b : {
+            ...b, state: "idle", active_threads: [], needs_review: false, last_error: undefined, unread: 0,
+            open_asks: 0, ask_question: undefined, space: undefined, ...fields,
+          }),
+        });
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return {
+          row: document.querySelector(`[data-team-target="agent:${id}"]`).textContent,
+          chat: document.querySelector(".bot-pane .bot-alert")?.textContent ?? "",
+        };
+      }, patch);
+      const seen = {};
+      for (const question of ["Ship on Tuesday?", "Ship on Friday?"]) {
+        const { row, chat } = await drawn({ open_asks: 1, ask_question: question });
+        seen["row: " + question] = row.includes(question);
+        seen["chat: " + question] = chat.includes(question);
+      }
+      const at = await p.evaluate(() => new Date(Date.now() - 2 * 60_000).toISOString());
+      seen["2 min"] = (await drawn({ last_active: at })).row.includes("Updated 2 min ago");
+      await p.clock.fastForward("25:00");
+      seen["27 min"] = (await drawn({ last_active: at })).row.includes("Updated 27 min ago");
+      const folder = await p.evaluate(async () => {
+        const one = "Projects/Website Relaunch/Drafts/One.md", { store } = window.roomsState;
+        const row = () => document.querySelector(`.agent-files .tree-row[data-path="${one}"]`);
+        const later = () => new Promise((resolve) => setTimeout(resolve, 30));
+        document.querySelector('.agent-files .tree-row[data-path="Projects/Website Relaunch/Drafts"]').click();
+        await later();
+        const out = { opens: Boolean(row()) };
+        for (const changed of [[one], []]) {
+          store.set({ changed });
+          await later();
+          out[changed.length ? "marked" : "unmarked"] = Boolean(row()?.querySelector(".dot.changed")) === Boolean(changed.length);
+        }
+        return out;
+      });
+      assert.deepEqual(Object.entries({ ...seen, ...folder }).filter(([, ok]) => !ok).map(([name]) => name), []);
+      assert.deepEqual(problems, []);
+    } finally { await ctx.close(); }
   });
 
   await step("clicking an active thread link opens that exact conversation and header links to agent settings", async () => {

@@ -340,28 +340,39 @@ export class PageHistory {
    * Seed the initial version for every tracked eligible file that has no versions yet.
    * Runs once per file at open inside a single transaction.
    */
-  seedMissing(): number {
+  seedMissing(prefetched?: ReadonlyMap<string, { data: Buffer; hash: string }>): number {
     const rows = this.db.prepare(
       `SELECT f.path, f.hash, f.size, f.author, f.updated_at
        FROM vault_files f
        WHERE NOT EXISTS (SELECT 1 FROM vault_page_versions v WHERE v.path = f.path)`,
-    ).all() as { path: string; hash: string; size: number; author: string; updated_at: string }[];
+    ).all() as { path: string; hash: string; size: number; author: string; at?: string; updated_at: string }[];
     if (rows.length === 0) return 0;
 
     const appDirCache = new Map<string, boolean>();
+    const writtenBlobs = new Set<string>();
     const toInsert: { path: string; hash: string; size: number; author: string; at: string }[] = [];
     for (const r of rows) {
       if (!this.isEligible(r.path, r.size, appDirCache)) continue;
+      const pre = prefetched?.get(r.path);
       let buf: Buffer;
-      try {
-        const read = readVaultFileNoFollow(this.root, r.path, { maxBytes: HISTORY_LIMIT });
-        if (!read) continue;
-        buf = read.data;
-      } catch {
-        continue;
+      let hash: string;
+      if (pre && pre.hash === r.hash && pre.data.length <= HISTORY_LIMIT) {
+        buf = pre.data;
+        hash = pre.hash;
+      } else {
+        try {
+          const read = readVaultFileNoFollow(this.root, r.path, { maxBytes: HISTORY_LIMIT });
+          if (!read) continue;
+          buf = read.data;
+        } catch {
+          continue;
+        }
+        hash = sha256(buf);
       }
-      const hash = sha256(buf);
-      this.writeBlob(hash, buf);
+      if (!writtenBlobs.has(hash)) {
+        this.writeBlob(hash, buf);
+        writtenBlobs.add(hash);
+      }
       toInsert.push({ path: r.path, hash, size: buf.length, author: r.author, at: r.updated_at });
     }
     if (toInsert.length === 0) return 0;

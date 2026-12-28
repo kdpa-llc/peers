@@ -77,6 +77,8 @@ npm run test:browser -- --browser webkit --only decisions,write,shell # a focuse
 | --- | --- |
 | `decisions`, `write`, `tasks`, `task-outcomes`, `requests` | Stale and restricted evidence, a lost acknowledgement, a definite refusal, two devices answering at once, duplicate attempts, partial failures and guarded Undo. They compare file bytes. |
 | `core`, `project`, `chat`, `chat-live` | Everyday jobs, such as adding a task, answering a question, commenting and comparing versions. They count the actions each job takes and check its result. |
+| `home-badge`, `review-surface`, `triggers` | Home counts during startup and across devices, owner review on phone and Duo, schedule previews, and conflicting edits. |
+| `notification-prefs` | Quiet hours while travelling, rapid changes, and recovery after a failed save on a phone. |
 | `newsheet`, `reading`, `team`, `search`, `account`, `outline`, `spaces`, `brief`, `crew`, `apps` | One part of the app each, including access changes, recovery and what an app's frame may do. |
 | `comments`, `comment-pins`, `space-comments`, `point`, `drawing` | Marks on notes, PDFs and Spaces, their pins and list, drafts and their recovery. |
 | `agenda`, `dates`, `pins`, `board`, `recent`, `handles`, `location`, `project-tasks`, `checkbox-context` | The seven-day view, Org date edits, personal shortcuts, task references and links from dashboards. |

@@ -121,7 +121,7 @@ test("the day is the vault's, and the scope says what members cannot see", () =>
 });
 
 test("account screens build DOM with h() (CONTRACT_TESTS #3)", () => {
-  for (const file of ["../web/ui/account.ts", "../web/ui/settings.ts", "../web/ui/runs.ts"]) {
+  for (const file of ["../web/ui/account.ts", "../web/ui/settings.ts", "../web/ui/push-preferences.ts", "../web/ui/runs.ts"]) {
     const src = readFileSync(new URL(file, import.meta.url), "utf8");
     assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML|DOMParser/);
   }

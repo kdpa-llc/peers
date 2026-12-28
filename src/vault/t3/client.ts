@@ -331,8 +331,21 @@ export class T3Client {
     const url = `${this.baseUrl.replace(/^http/, "ws")}/ws?orchestrationProtocol=${PROTOCOL}&wsTicket=${encodeURIComponent(ticket ?? "")}`;
     const ws = new WebSocket(url);
     await new Promise<void>((ok, fail) => {
-      ws.addEventListener("open", () => ok(), { once: true });
-      ws.addEventListener("error", () => fail(new T3Error("could not open the T3 socket")), { once: true });
+      const done = (err?: Error): void => {
+        clearTimeout(timer);
+        this.abortController.signal.removeEventListener("abort", onAbort);
+        if (err) {
+          try { ws.close(); } catch { /* ignore */ }
+          fail(err);
+        } else ok();
+      };
+      const onAbort = (): void => done(new T3Error("the T3 client is closed"));
+      const timer = setTimeout(() => done(new T3Error("opening the T3 socket timed out")), 30_000);
+      timer.unref?.();
+      if (this.abortController.signal.aborted) { onAbort(); return; }
+      this.abortController.signal.addEventListener("abort", onAbort, { once: true });
+      ws.addEventListener("open", () => done(), { once: true });
+      ws.addEventListener("error", () => done(new T3Error("could not open the T3 socket")), { once: true });
     });
     if (this.closed) {
       ws.close();
@@ -364,10 +377,21 @@ export class T3Client {
         }
         if (msg._tag === "Exit") {
           const p = this.pending.get(msg.requestId);
-          if (!p) continue;
-          this.pending.delete(msg.requestId);
-          if (msg.exit?._tag === "Success") p.resolve(msg.exit.value);
-          else p.reject(rpcFailure(msg.exit));
+          if (p) {
+            this.pending.delete(msg.requestId);
+            if (msg.exit?._tag === "Success") p.resolve(msg.exit.value);
+            else p.reject(rpcFailure(msg.exit));
+            continue;
+          }
+          const s = [...this.streams].find((x) => x.id === msg.requestId);
+          if (s && !this.closed) {
+            s.id = undefined;
+            if (ws.readyState === WebSocket.OPEN) {
+              try { this.sendStream(ws, s); } catch { this.scheduleReconnect(); }
+            } else {
+              this.scheduleReconnect();
+            }
+          }
           continue;
         }
         if (msg._tag === "Defect" || msg._tag === "ClientProtocolError") {
@@ -378,6 +402,13 @@ export class T3Client {
     }
   }
 
+  private scheduleReconnect(): void {
+    if (this.closed || this.streams.size === 0) return;
+    const wait = this.retryMs;
+    this.retryMs = Math.min(15_000, this.retryMs * 2);
+    setTimeout(() => { if (!this.closed) void this.socket().catch(() => this.scheduleReconnect()); }, wait).unref?.();
+  }
+
   private onClose(ws: WebSocket): void {
     if (this.ws === ws) this.ws = undefined;
     for (const [id, p] of this.pending) {
@@ -385,10 +416,7 @@ export class T3Client {
       this.pending.delete(id);
     }
     for (const s of this.streams) s.id = undefined;
-    if (this.closed || this.streams.size === 0) return;
-    const wait = this.retryMs;
-    this.retryMs = Math.min(15_000, this.retryMs * 2);
-    setTimeout(() => { if (!this.closed) void this.socket().catch(() => this.onClose(ws)); }, wait).unref?.();
+    this.scheduleReconnect();
   }
 
   private sendStream(ws: WebSocket, s: Stream): void {
@@ -409,7 +437,13 @@ export class T3Client {
         resolve: (v) => { clearTimeout(timer); resolve(v as T); },
         reject: (e) => { clearTimeout(timer); reject(e); },
       });
-      ws.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
+      try {
+        ws.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err instanceof Error ? err : new T3Error(String(err)));
+      }
     });
   }
 
@@ -417,7 +451,9 @@ export class T3Client {
   subscribe(tag: string, payload: unknown, onValues: (values: unknown[]) => void): () => void {
     const s: Stream = { tag, payload, onValues };
     this.streams.add(s);
-    void this.socket().then((ws) => { if (this.streams.has(s) && !s.id) this.sendStream(ws, s); }).catch(() => {});
+    void this.socket()
+      .then((ws) => { if (this.streams.has(s) && !s.id) this.sendStream(ws, s); })
+      .catch(() => { if (this.streams.has(s)) this.scheduleReconnect(); });
     return () => {
       if (!this.streams.delete(s)) return;
       if (s.id && this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ _tag: "Interrupt", requestId: s.id }));

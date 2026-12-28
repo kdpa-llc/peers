@@ -20,6 +20,7 @@ import { canDuoInlineTree,
   isOrdinaryMode,
   isPanelPinnedNow,
   isPhoneTabMode,
+  usesPhoneDirectory,
   isTreeFloating,
   loadState,
   loadTree,
@@ -70,7 +71,7 @@ export function revealInFiles(path: string, isDir = false): void {
     store.set({ expanded });
     persist("expanded", JSON.stringify(expanded));
   }
-  if (isPhoneTabMode(s)) {
+  if (usesPhoneDirectory(s)) {
     browseFolder(isDir ? path : path.split("/").slice(0, -1).join("/"), "reveal");
   } else if (isMobile()) {
     showTab("files");
@@ -97,7 +98,7 @@ export function revealInFiles(path: string, isDir = false): void {
     requestAnimationFrame(() => {
       const row = document.querySelector<HTMLElement>(`.tree-scroll .tree-row[data-path="${CSS.escape(path)}"]`);
       row?.scrollIntoView({ block: "nearest" });
-      if (isPhoneTabMode(store.get())) row?.focus({ preventScroll: true });
+      if (usesPhoneDirectory(store.get())) row?.focus({ preventScroll: true });
     });
   }
 }

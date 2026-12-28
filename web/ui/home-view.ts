@@ -28,11 +28,23 @@ import {
 
 type Working = { bot_id: string; bot: string; thread_id: string; title: string; at: string; activity?: string };
 const basename = (path: string) => path.split("/").pop()!.replace(/\.(org|md|markdown)$/i, "");
-const work = (today: any) => classifyWork(homeAsks(today), store.get().user?.role === "owner",
-  store.get().t3Available, today?.needs_you?.outside_remaining ?? 0);
+const work = (today: any) => {
+  const s = store.get();
+  return classifyWork(
+    homeAsks(today),
+    s.user?.role === "owner",
+    s.t3Available,
+    today?.needs_you?.outside_remaining ?? 0,
+    pendingConnectionReviews(today, s).length,
+  );
+};
 
 export function roomCount(today: unknown): number {
-  return work(today).count + pendingConnectionReviews(today, store.get()).length;
+  return work(today).count;
+}
+
+export function firstHomeNeed(today: unknown): Ask | undefined {
+  return work(today).action[0];
 }
 
 function choose(item: Ask) {
@@ -237,16 +249,14 @@ function reviewLink(label: string, updates = false): HTMLElement {
 /** Later decisions belong directly below the first one, ahead of shortcuts. */
 function moreDecisions(items: ReturnType<typeof work>, primary: Ask | undefined): HTMLElement | null {
   const other = items.action.filter((a) => a !== primary);
-  if (!other.length) return items.count > 1 ? h("div", { class: "room-more-link" }, reviewLink("Review all " + items.count)) : null;
-  return section("Also needs you", other.slice(0, 4).map(row), items.count > 1 ? reviewLink("Review all " + items.count) : undefined);
+  if (!other.length) return items.workCount > 1 ? h("div", { class: "room-more-link" }, reviewLink("Review all " + items.workCount)) : null;
+  return section("Also needs you", other.slice(0, 4).map(row), items.workCount > 1 ? reviewLink("Review all " + items.workCount) : undefined);
 }
 
 function secondary(t: any, items: ReturnType<typeof work>, primary: Ask | undefined, book: boolean): HTMLElement {
   const live = (t.working ?? []) as Working[];
   const updates = [...items.updates.map(row), ...live.map(working)];
-  const connReviews = homeConnectionReviews(t, {
-    onChanged: () => { void loadToday(true).catch(fail); },
-  });
+  const connReviews = book || primary ? homeConnectionReviews(t) : null;
   return h("div", { class: "room-secondary" },
     connReviews,
     items.waiting.length || updates.length ? h("div", { class: "room-activity" },
@@ -270,7 +280,7 @@ export function homeView(t: any, date: string, brief: HTMLElement | null, book: 
   const s = store.get();
   const items = work(t);
   const primary = items.action.find((a) => a.key === history.state?.homeLead) ?? items.action[0];
-  const tools = isPhoneTabMode(s) || book;
+  const tools = isPhoneTabMode(s) || s.duo.coverRail !== "none";
   const receipts = ((t.receipts ?? []) as DecisionReceipt[]).flatMap((r) => {
     if (primary?.answers?.messageId === r.message_id && primary.answers.threadId === r.thread_id) return [];
     const bot = s.bots.find((b) => b.id === (r as DecisionReceipt & { bot_id?: string }).bot_id);
@@ -278,19 +288,21 @@ export function homeView(t: any, date: string, brief: HTMLElement | null, book: 
     return element ? [element] : [];
   });
   const stale = s.connection === "offline" || s.todayError;
-  const cover = s.duo.mode === "closed-landscape";
-  const top = h("div", { class: "room-when" }, roomDay(date),
-    cover ? h("button", {
-      type: "button", class: "room-link room-sideways-new", dataset: { focus: "home:new" },
-      "aria-haspopup": "dialog", onclick: (event: MouseEvent) => openNewSheet({ opener: event.currentTarget as HTMLElement }),
-    }, icon("plus", 18), "New") : null, tools ? roomTools("home") : null);
-  const pendingConnCount = pendingConnectionReviews(t, s).length;
-  const headline = items.count === 0 && pendingConnCount > 0
-    ? (pendingConnCount === 1 ? "1 assistant review" : `${pendingConnCount} assistant reviews`)
-    : items.headline;
-  const title = h("h1", { class: "home-title", tabindex: -1, dataset: { focus: "home:title" } }, headline);
+  const showHeaderNew = (s.duo.mode === "closed-landscape" && s.duo.coverRail !== "none") || s.duo.mode === "folded-l";
+  const newBtn = showHeaderNew ? h("button", {
+    type: "button", class: "room-link room-sideways-new", dataset: { focus: "home:new" },
+    "aria-haspopup": "dialog", onclick: (event: MouseEvent) => openNewSheet({ opener: event.currentTarget as HTMLElement }),
+  }, h("span", null, icon("plus", 17), "New")) : null;
+  const topEnd = newBtn || tools
+    ? h("div", { class: "room-when-actions" }, newBtn, tools ? roomTools("home") : null)
+    : null;
+  const title = h("h1", { class: "home-title", tabindex: -1, dataset: { focus: "home:title" } }, items.headline);
+  const short = s.duo.mode === "closed-landscape" || s.duo.mode === "folded-l";
+  const top = h("div", { class: "room-when" },
+    short ? h("div", { class: "room-day-title" }, title, roomDay(date)) : roomDay(date), topEnd);
   const left = h("div", { class: "room-main" },
-    primary ? question(primary) : !stale && !receipts.length && !book ? startHere() : null,
+    primary ? question(primary) : book ? null
+      : homeConnectionReviews(t) ?? (!stale && !receipts.length ? startHere() : null),
     receipts[0], receipts.length > 1 ? h("details", { class: "room-receipts" }, h("summary", null, "Earlier answers"), receipts.slice(1)) : null,
     moreDecisions(items, primary),
     s.homePins?.length ? pinnedSection(currentSpacesInventory(t), currentOrdinaryDashboards(t)) : null,
@@ -298,7 +310,7 @@ export function homeView(t: any, date: string, brief: HTMLElement | null, book: 
   const right = book ? null : secondary(t, items, primary, false);
   const screen = h("div", { class: "today home-v2 rooms-home" },
     h("div", { class: "room-inner" },
-      top, title,
+      top, short ? null : title,
       stale ? h("div", { class: "room-stale", role: "status" },
         h("span", null, "Showing the last loaded view", t.checked_at ? " · " + ago(t.checked_at) : ""),
         h("button", { class: "room-link", type: "button", onclick: () => void loadState()

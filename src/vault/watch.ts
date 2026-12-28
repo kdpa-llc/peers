@@ -18,6 +18,7 @@ export class FsWatcher implements Watcher {
   private readonly onError: (err: unknown) => void;
   private handle?: FSWatcher;
   private retryTimer?: NodeJS.Timeout;
+  private healthyTimer?: NodeJS.Timeout;
   private retryCount = 0;
   private stopped = false;
   private listener?: (rel: string) => void;
@@ -63,13 +64,22 @@ export class FsWatcher implements Watcher {
       // must never crash the server; tear down and retry with bounded backoff while periodic scan covers gaps.
       handle.on("error", (err) => {
         if (this.handle !== handle) return;
+        if (this.healthyTimer) {
+          clearTimeout(this.healthyTimer);
+          this.healthyTimer = undefined;
+        }
         this.onError(err);
         try { handle.close(); } catch { /* ignore */ }
         this.handle = undefined;
         this.scheduleRetry();
       });
       this.handle = handle;
-      this.retryCount = 0;
+      if (this.healthyTimer) clearTimeout(this.healthyTimer);
+      this.healthyTimer = setTimeout(() => {
+        this.healthyTimer = undefined;
+        if (this.handle === handle) this.retryCount = 0;
+      }, 10_000);
+      this.healthyTimer.unref?.();
     } catch {
       // Some file systems cannot watch recursively; the periodic scan still catches changes.
     }
@@ -93,6 +103,10 @@ export class FsWatcher implements Watcher {
     if (this.retryTimer) {
       clearTimeout(this.retryTimer);
       this.retryTimer = undefined;
+    }
+    if (this.healthyTimer) {
+      clearTimeout(this.healthyTimer);
+      this.healthyTimer = undefined;
     }
     try { this.handle?.close(); } catch { /* ignore */ }
     this.handle = undefined;

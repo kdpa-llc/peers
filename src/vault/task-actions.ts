@@ -113,7 +113,7 @@ function stepIsoDate(iso: string, amount: number, unit: string): string {
 
 /** Advance an Org repeating date according to `+`, `++`, or `.+` semantics relative to `todayIso`. */
 export function advanceOrgRepeater(stampIso: string, repeater: string, todayIso: string): string {
-  const m = /^(\+\+|\.\+|\+)(\d+)([hdwmy])$/.exec(repeater);
+  const m = /^(\+\+|\.\+|\+)(\d+)([hdwmy])(?:\/\d+[hdwmy])?$/.exec(repeater);
   if (!m) return stampIso;
   const kind = m[1]!;
   const amount = Math.max(1, Number(m[2]));
@@ -133,7 +133,8 @@ export function advanceOrgRepeater(stampIso: string, repeater: string, todayIso:
 /** Replace the YYYY-MM-DD (and optional weekday) inside an Org timestamp body, keeping time/repeater/warning. */
 function replaceOrgStampDate(body: string, newIso: string): string {
   // A replacement with the same date must also keep the time, warning and repeater.
-  return body.replace(/^\d{4}-\d{2}-\d{2}(?:\s+[A-Za-z]{2,4}\b)?/, formatOrgDate(newIso));
+  // Match English, dotted (lun.), and Unicode (Sáb, 月, Пн) Org weekday labels.
+  return body.replace(/^\d{4}-\d{2}-\d{2}(?:\s+[^\s\d+.-]+\.?)?/, formatOrgDate(newIso));
 }
 
 type PlanToken = { row: number; kind: string; body: string; start: number; end: number };
@@ -353,7 +354,7 @@ export function applyTaskAction(
         let nextDate: string | undefined;
         for (const t of [...tokens].reverse()) {
           if (t.kind === "CLOSED") continue;
-          const repeat = /(?:^|\s)((?:\+\+|\.\+|\+)\d+[hdwmy])(?:\s|$)/.exec(t.body)?.[1];
+          const repeat = /(?:^|\s)((?:\+\+|\.\+|\+)\d+[hdwmy](?:\/\d+[hdwmy])?)(?:\s|$)/.exec(t.body)?.[1];
           if (!repeat) continue;
           const stamp = t.body.slice(0, 10);
           const advanced = advanceOrgRepeater(stamp, repeat, todayIso);

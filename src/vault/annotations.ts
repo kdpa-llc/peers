@@ -690,7 +690,7 @@ export class Notes {
     } else if (t.state === "idle") {
       for (const n of pending) this.save({ ...n, ...this.outcome(n) });
     }
-    this.prune();
+    this.prune(pending.map((n) => n.sent_blob).filter((b): b is string => !!b));
   }
 
   private outcome(note: Note): { status: NoteStatus; reason: string | null } {
@@ -716,13 +716,14 @@ export class Notes {
   }
 
   /** Drop page snapshots no open note needs. */
-  private prune(): void {
+  private prune(candidates?: readonly string[]): void {
+    const blobs = candidates && candidates.length ? [...new Set(candidates)] : [];
+    if (!blobs.length) return;
     const open = new Set((this.db.prepare(
       "SELECT doc FROM vault_annotations WHERE status IN ('sent', 'working')",
     ).all() as Row[]).map((r) => (JSON.parse(String(r.doc)) as Note).sent_blob).filter(Boolean));
-    for (const n of this.db.prepare("SELECT doc FROM vault_annotations WHERE status IN ('applied', 'answered', 'done', 'failed', 'declined')").all() as Row[]) {
-      const blob = (JSON.parse(String(n.doc)) as Note).sent_blob;
-      if (blob && !open.has(blob)) {
+    for (const blob of blobs) {
+      if (!open.has(blob)) {
         try { unlinkSync(join(this.snapshots, blob)); } catch { /* already gone */ }
       }
     }

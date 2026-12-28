@@ -57,7 +57,15 @@
   text-align: left;
   cursor: pointer;
 }
-.rooms-thread-link:hover {
+.rooms-thread-link.is-static {
+  cursor: default;
+}
+@media (hover: hover) and (pointer: fine) {
+  .rooms-thread-link:where(:not(.is-static)):hover {
+    background: var(--surface-2);
+  }
+}
+.rooms-thread-link:where(:not(.is-static)):active {
   background: var(--surface-2);
 }
 .rooms-thread-link.tone-attention {
@@ -67,6 +75,13 @@
 .rooms-thread-link.tone-error {
   border-color: var(--danger);
   background: var(--danger-soft);
+}
+/* Keep the state colour visible while the reader presses the row. */
+button.rooms-thread-link:is(.tone-attention,.tone-error):active {
+  box-shadow: inset 0 0 0 2px var(--accent-text);
+}
+button.rooms-thread-link.tone-error:active {
+  box-shadow: inset 0 0 0 2px var(--danger);
 }
 .rooms-thread-badge {
   flex: none;
@@ -423,7 +438,10 @@
   display: inline-flex; align-items: center; flex: none; width: 44px; height: 44px; color: var(--accent-text);
   justify-content: center; border: 0; background: transparent; padding: 0;
 }
-#app .agent-row .room-thread-shortcut:hover { background: var(--active); }
+@media (hover: hover) and (pointer: fine) {
+  #app .agent-row .room-thread-shortcut:hover { background: var(--active); }
+}
+#app .agent-row .room-thread-shortcut:active { background: var(--active); }
 #app .agent-row .row-more {
   position: static; flex: none; transform: none; margin: 0; opacity: 1; pointer-events: auto;
   width: 44px; height: 44px; color: var(--muted);
@@ -491,7 +509,8 @@
 #app .bot-pane .bot-head {
   flex: none; height: auto; padding-block: 1px; background: var(--accent-soft); border-color: transparent;
 }
-#app .bot-head .name { min-height: 44px; }
+#app .bot-head .name { min-height: 44px; align-items: flex-end; }
+#app .bot-head .name .badge { margin-bottom: 4px; line-height: 1.3; padding: 2px 7px; }
 #app .bot-head .who { gap: 0; min-width: 0; }
 #app .bot-head .bot-who-top { min-height: 44px; }
 #app .bot-head .conv-current { width: fit-content; text-align: start; }
@@ -625,7 +644,10 @@
 #app .room-agent-group .agent-row .room-thread-shortcut {
   border-radius: 50%; background: radial-gradient(circle closest-side, var(--accent-soft) 74%, transparent 76%);
 }
-#app .room-agent-group .agent-row .room-thread-shortcut:hover { background-color: var(--active); }
+@media (hover: hover) and (pointer: fine) {
+  #app .room-agent-group .agent-row .room-thread-shortcut:hover { background-color: var(--active); }
+}
+#app .room-agent-group .agent-row .room-thread-shortcut:active { background-color: var(--active); }
 #app .room-agent-group .agent-row .room-thread-shortcut svg { width: 21px; height: 21px; }
 #app .tree-pane .room-agent-group .rooms-agent-meta {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; text-wrap: pretty;
@@ -634,6 +656,10 @@
 #app .room-agent-group .agent-main .who .n { font-weight: 600; letter-spacing: -.014em; }
 #app .room-agent-group .agent-main .who .last { font-weight: 450; }
 #app .tree-pane .room-agent-group .agent-row:not(.selected) { background: transparent; }
+@media (hover: hover) and (pointer: fine) {
+  #app .tree-pane .room-agent-group .agent-row:not(.selected):hover { background: var(--surface-2); }
+}
+#app .tree-pane .room-agent-group .agent-row:not(.selected):active { background: var(--surface-2); }
 #app .tree-pane .room-agent-group .archived-agents summary { min-height: 44px; }
 @media (max-width: 359px) {
   #app .room-agent-group { padding-inline: 9px 1px; }
@@ -656,12 +682,25 @@
 #app .msg.work-turn.working > .crew { margin-top: 11px; }
 #app .msg.work-turn.working .work-label:not(.hidden) { color: var(--accent-text); }
 #app .msg.work-turn.working .rooms-turn-hint { margin: 5px 0 0; text-wrap: pretty; }
-#app .thread-empty { max-width: min(100%, 360px); }
+#app .thread-empty { max-width: min(100%, 360px); overflow-wrap: anywhere; }
 #app .thread-empty .lead { font: 760 1.32rem/1.25 var(--font-display); letter-spacing: -.025em; }
 #app .thread-empty .suggestion {
   border-radius: 15px; padding-block: 12px; border: 1px solid var(--line); color: var(--text); text-align: left;
 }
 #app .thread-empty .suggestion:hover { background: var(--accent-soft); border-color: var(--edge); }
+#app:is([data-duo-mode="folded-l"],[data-duo-mode="closed-landscape"]) .thread-empty {
+  width: 100%; max-width: 560px; display: grid; grid-template-columns: 40px minmax(0, 1fr);
+  text-align: start; gap: 8px 10px; margin: auto;
+  & .crew { width: 40px; height: 40px; margin: 0; }
+  & .lead { font-size: 1.1rem; margin: 0; }
+  & .thread-intro, & .suggestion-full, & .suggestion .icon { display: none; }
+  & .suggestion-short { display: block; }
+  & .suggestions { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0,1fr)); margin: 0; }
+  & .suggestion {
+    justify-content: center; min-width: 0; min-height: 46px; padding: 5px 4px;
+    font: 600 .91rem/1.25 var(--font-ui); text-align: center; color: var(--accent-text);
+  }
+}
 #app .bot-pane .composer .ctx-chip {
   color: var(--accent-text); background: var(--active); padding-inline: 12px 0;
   font-size: .86rem; border: 0; gap: 5px; min-width: 0; border-radius: 14px;
@@ -702,7 +741,6 @@
 }
 #app .bot-pane .composer-hint { margin-inline: 0; text-align: center; }
 #app .bot-pane .composer.drop-target .composer-box { outline: 2px dashed var(--edge); }
-#app .bot-pane .thread .ask-run-trail { padding-left: 0; margin-top: -5px; }
 
 /* A page chat is a sheet. The separate chat route fills the phone and
    reserves the safe top inset. While typing the live viewport sets --sheet-h. */
@@ -795,7 +833,10 @@
 #app .bot-settings .rooms-thread-link {
   background: var(--surface); color: var(--text); padding: 13px; border-color: var(--line); border-radius: 14px;
 }
-#app .bot-settings .rooms-thread-link:hover { background: var(--accent-soft); }
+@media (hover: hover) and (pointer: fine) {
+  #app .bot-settings .rooms-thread-link:not(.is-static):hover { background: var(--accent-soft); }
+}
+#app .bot-settings .rooms-thread-link:not(.is-static):active { background: var(--accent-soft); }
 #app .bot-settings .setup-scope {
   display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 2px 9px;
   padding: 12px 14px; margin-bottom: 0; border-radius: 15px 15px 0 0;
@@ -808,6 +849,61 @@
 #app .bot-settings .rooms-scope-explain-body { margin: 0; font-size: .88rem; }
 #app .bot-settings .rooms-scope-explain-title { display: none; }
 #app .bot-settings .settings-section { border-color: var(--line); border-radius: 18px; }
+
+/* Keep the decision and its scope together even in the short landscape viewport. */
+.bot-settings .bot-review-card {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  background: var(--attention-soft);
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--attention) 28%, transparent);
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.bot-review-card .card-head, .bot-review-card .review-fact {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.bot-review-card .card-head {
+  color: var(--text);
+  font: 650 1.07rem/1.3 var(--font-display);
+  margin: 0 0 8px;
+  scroll-margin-top: 76px;
+}
+.bot-review-card .card-head span { text-wrap: balance; }
+.bot-review-card .review-fact { margin-top: 3px; line-height: 1.35; }
+.bot-review-card .card-head svg, .bot-review-card .review-fact svg {
+  flex: none;
+  margin-top: .14em;
+  color: var(--attention);
+}
+.bot-review-card .review-fact strong { font-weight: 600; }
+.review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; }
+.bot-review-card .btn { min-height: 44px; height: auto; padding-block: 8px; }
+.review-actions .btn { margin-left: auto; padding-inline: 18px; }
+.review-details { flex: 1 1 auto; min-width: 0; }
+.review-details summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  list-style: none;
+  font-weight: 600;
+  color: var(--accent-text);
+  cursor: pointer;
+  border-radius: 6px;
+}
+.review-details summary::-webkit-details-marker { display: none; }
+.review-details summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.review-details summary:active { background: var(--accent-soft); }
+.review-details[open] { flex-basis: 100%; }
+.review-details[open] summary svg { transform: rotate(90deg); }
+.review-details p { margin: 0 0 8px; }
+.review-trigger { border-top: 1px solid var(--line-strong); padding-block: 10px; }
+.review-trigger small { display: block; color: var(--text-2); }
+.review-paused { font-weight: 600; color: var(--attention); margin-inline-start: 8px; }
+.review-prompt { white-space: pre-wrap; unicode-bidi: plaintext; margin-top: 4px; }
 @container (max-width: 619px) {
   #app .bot-settings .bot-settings-head { display: grid; grid-template-columns: auto minmax(0,1fr); }
   #app .bot-settings .bot-settings-actions { grid-column: 1/-1; width: 100%; margin: 0; }

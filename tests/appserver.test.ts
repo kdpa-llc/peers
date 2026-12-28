@@ -211,3 +211,27 @@ test("#9 idle servers stop; crashes are counted; taking the grant back stops it 
     assert.equal((await call(c.port, "/api/apps/server/restart", { method: "POST", headers: c.json, body: "{\"root\":\"Tools/Echo\"}" })).status, 403);
   });
 });
+
+test("#9 concurrent ensure() spawns only one server process and revokes its single token on revoke", async () => {
+  await withServer("off", async (c) => {
+    await grant(c, true);
+    const serverTokens: string[] = [];
+    const origOpen = c.fx.app.appSessions.open.bind(c.fx.app.appSessions);
+    c.fx.app.appSessions.open = (...args) => {
+      const s = origOpen(...args);
+      if (s.device.startsWith("server:")) serverTokens.push(s.token);
+      return s;
+    };
+    const { base } = await open(c);
+    const [r1, r2, r3] = await Promise.all([
+      get(c, `${base}_api/pid`),
+      get(c, `${base}_api/pid`),
+      get(c, `${base}_api/pid`),
+    ]);
+    assert.equal(r1.pid, r2.pid);
+    assert.equal(r2.pid, r3.pid);
+    assert.equal(serverTokens.length, 1, "only one server token should be minted for concurrent starts");
+    assert.equal((await call(c.port, "/api/apps/revoke", { method: "POST", headers: c.json, body: "{\"root\":\"Tools/Echo\"}" })).status, 200);
+    assert.equal(c.fx.app.appSessions.get(serverTokens[0]!, c.fx.clock.now()), undefined, "server token revoked on grant revoke");
+  });
+});

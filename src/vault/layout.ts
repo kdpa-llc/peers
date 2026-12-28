@@ -50,8 +50,11 @@ function segmentRegex(seg: string): string {
   return seg.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]");
 }
 
-/** Compile a path pattern. `**` matches any number of segments, including none. */
-export function patternRegex(pattern: string): RegExp {
+const PATTERN_REGEX_CACHE = new Map<string, RegExp>();
+const WITHIN_REGEX_CACHE = new Map<string, RegExp>();
+const PATTERN_REGEX_CACHE_MAX = 512;
+
+function patternSource(pattern: string): string {
   const segs = pattern.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
   let re = "";
   let leadingStars = false;
@@ -68,7 +71,31 @@ export function patternRegex(pattern: string): RegExp {
     }
     re += (i === 0 || (i === 1 && leadingStars) ? "" : "/") + segmentRegex(seg);
   });
-  return new RegExp(`^${re}$`, "i");
+  return re;
+}
+
+/** Compile a path pattern. `**` matches any number of segments, including none. */
+export function patternRegex(pattern: string): RegExp {
+  const cached = PATTERN_REGEX_CACHE.get(pattern);
+  if (cached) return cached;
+  const compiled = new RegExp(`^${patternSource(pattern)}$`, "i");
+  if (PATTERN_REGEX_CACHE.size >= PATTERN_REGEX_CACHE_MAX) {
+    PATTERN_REGEX_CACHE.clear();
+  }
+  PATTERN_REGEX_CACHE.set(pattern, compiled);
+  return compiled;
+}
+
+function withinRegex(pattern: string): RegExp {
+  const cached = WITHIN_REGEX_CACHE.get(pattern);
+  if (cached) return cached;
+  const src = patternSource(pattern);
+  const compiled = src ? new RegExp(`^(?:${src})(?:/|$)`, "i") : /^$/i;
+  if (WITHIN_REGEX_CACHE.size >= PATTERN_REGEX_CACHE_MAX) {
+    WITHIN_REGEX_CACHE.clear();
+  }
+  WITHIN_REGEX_CACHE.set(pattern, compiled);
+  return compiled;
 }
 
 export function matches(path: string, pattern: string): boolean {
@@ -78,10 +105,8 @@ export function matches(path: string, pattern: string): boolean {
 /** True when the path or one of its parent folders matches (for paused, readonly, hidden). */
 export function within(path: string, patterns: string[]): boolean {
   if (!patterns.length) return false;
-  const parts = path.split("/");
-  for (let i = parts.length; i > 0; i--) {
-    const p = parts.slice(0, i).join("/");
-    if (patterns.some((pat) => matches(p, pat))) return true;
+  for (let i = 0; i < patterns.length; i++) {
+    if (withinRegex(patterns[i]!).test(path)) return true;
   }
   return false;
 }
@@ -91,6 +116,26 @@ export function isPagePattern(pattern: string): boolean {
 }
 
 // ------------------------------------------------------------------ front pages
+
+/** Pick a folder's front page from a list of visible regular file names in that folder. */
+export function frontPageFromNames(folder: string, fileNames: readonly string[]): string | undefined {
+  const pages: string[] = [];
+  for (const name of fileNames) {
+    if (PAGE_EXT.test(name) && visibleName(name)) pages.push(name);
+  }
+  if (!pages.length) return undefined;
+  // Two names can qualify (`Index.org` and `index.md`). Every caller must choose the same one,
+  // and they list the folder in different orders.
+  pages.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const base = folder ? (folder.slice(folder.lastIndexOf("/") + 1).toLowerCase()) : "";
+  const stems = pages.map((n) => n.replace(PAGE_EXT, "").toLowerCase());
+  const candidates = base ? [...FRONT_NAMES, base] : FRONT_NAMES;
+  for (const want of candidates) {
+    const idx = stems.indexOf(want);
+    if (idx >= 0) return folder ? `${folder}/${pages[idx]!}` : pages[idx]!;
+  }
+  return undefined;
+}
 
 /**
  * A folder's front page: `index`, `README`, `main` or `Overview`, or the folder note `<folder>/<folder>`,
@@ -105,13 +150,7 @@ export function frontPage(root: string, folder: string): string | undefined {
   } catch {
     return undefined;
   }
-  const base = folder.split("/").pop()?.toLowerCase() ?? "";
-  const stem = (n: string): string => n.replace(PAGE_EXT, "").toLowerCase();
-  for (const want of [...FRONT_NAMES, ...(base ? [base] : [])]) {
-    const hit = names.find((n) => stem(n) === want);
-    if (hit) return folder ? `${folder}/${hit}` : hit;
-  }
-  return undefined;
+  return frontPageFromNames(folder, names);
 }
 
 /** Whether a page is its folder's front page (it never becomes an agent of its own). */

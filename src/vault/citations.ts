@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { sha256 } from "./files.ts";
 import { classifyHref, parseMarkdown, plainText, type MdBlock, type MdInline } from "./markdown.ts";
 import { isOrgPath, parseOrg } from "./org.ts";
-import { checkRead, dirname, normalize } from "./paths.ts";
+import { checkRead, normalize } from "./paths.ts";
 import { kindOf, type FileKind } from "./vault.ts";
+import { WikiIndex } from "./wiki.ts";
+export { WikiIndex };
 
 export type Cite = { target: string; headings: string[]; line: number };
 
@@ -82,71 +84,6 @@ export function resolveVaultLink(href: string, fromPath: string): string | undef
   }
 }
 
-/** Fast Obsidian-style wikilink lookup built once from a list of vault file paths. */
-export class WikiIndex {
-  readonly key: string;
-  private readonly exact: Set<string>;
-  private readonly byBase: Map<string, string[]>;
-
-  constructor(files: readonly string[]) {
-    this.exact = new Set(files);
-    this.byBase = new Map();
-    const sorted = [...files].sort();
-    this.key = sorted.join("\n");
-    for (const f of sorted) {
-      const base = (f.split("/").pop() ?? f).toLowerCase();
-      let list = this.byBase.get(base);
-      if (!list) {
-        list = [];
-        this.byBase.set(base, list);
-      }
-      list.push(f);
-    }
-  }
-
-  has(path: string): boolean {
-    return this.exact.has(path);
-  }
-
-  /**
-   * Exact path and path + `.md`, tried in the page's own folder first, then at the vault root,
-   * then the shortest path ending in the name (matching `resolveWiki()` in `web/state.ts`).
-   */
-  resolve(target: string, fromPath?: string): string | undefined {
-    const t = target.trim().replace(/^\/+/, "");
-    if (!t) return undefined;
-    const candidates: string[] = [];
-    if (fromPath) {
-      const dir = dirname(fromPath);
-      if (dir) candidates.push(`${dir}/${t}`, `${dir}/${t}.md`);
-    }
-    candidates.push(t, `${t}.md`);
-    for (const c of candidates) {
-      if (this.exact.has(c)) return c;
-    }
-    const tLower = t.toLowerCase();
-    const name = tLower.split("/").pop()!;
-    const pool = [
-      ...(this.byBase.get(name) ?? []),
-      ...(this.byBase.get(`${name}.md`) ?? []),
-    ];
-    if (!pool.length) return undefined;
-    const suffix = `/${tLower}`;
-    const suffixMd = `/${tLower}.md`;
-    const matches = pool.filter((f) => {
-      const fl = f.toLowerCase();
-      return fl === tLower || fl === `${tLower}.md` || fl.endsWith(suffix) || fl.endsWith(suffixMd);
-    });
-    if (!matches.length) return undefined;
-    matches.sort((a, b) => a.length - b.length || a.localeCompare(b));
-    return matches[0];
-  }
-
-  resolverFor(fromPath?: string): (name: string) => string | undefined {
-    return (name: string) => this.resolve(name, fromPath);
-  }
-}
-
 /** Build a wikilink resolver function for one page given the list of vault files. */
 export function wikiResolver(files: readonly string[], fromPath?: string): (name: string) => string | undefined {
   return new WikiIndex(files).resolverFor(fromPath);
@@ -167,6 +104,15 @@ function parseCites(path: string, content: string, resolve: (name: string) => st
   }
   const stack: { level: number; text: string }[] = [];
   const headingLines = new Map<string, number>();
+  const pageHeadingIds = new Set<string>();
+  const collectHeadings = (blocks: MdBlock[]): void => {
+    for (const b of blocks) {
+      if (b.t === "heading") pageHeadingIds.add(b.id);
+      else if (b.t === "quote" || b.t === "callout") collectHeadings(b.c);
+      else if (b.t === "list") for (const item of b.items) collectHeadings(item.c);
+    }
+  };
+  collectHeadings(doc.blocks);
   const cites: Cite[] = [];
 
   const pushCite = (raw: string | undefined, line: number): void => {
@@ -200,6 +146,9 @@ function parseCites(path: string, content: string, resolve: (name: string) => st
           break;
         case "link":
           if (n.kind === "vault") pushCite(resolveVaultLink(n.href, path), lineState.line);
+          else if (n.kind === "anchor" && n.target && !pageHeadingIds.has(n.href.slice(1))) {
+            pushCite(resolve(n.target), lineState.line);
+          }
           walkInline(n.c, lineState);
           break;
         case "wikilink":
@@ -241,10 +190,11 @@ function parseCites(path: string, content: string, resolve: (name: string) => st
           for (const item of b.items) walkBlocks(item.c);
           break;
         case "table":
-          for (const cell of b.head) walkInline(cell, { line: b.line[0] });
-          for (const row of b.rows) {
-            for (const cell of row) walkInline(cell, { line: b.line[0] });
-          }
+          for (const cell of b.head) walkInline(cell, { line: b.headLine ?? b.line[0] });
+          b.rows.forEach((row, r) => {
+            const rowLine = b.rowLines[r] ?? b.line[0];
+            for (const cell of row) walkInline(cell, { line: rowLine });
+          });
           break;
       }
     }
@@ -280,6 +230,7 @@ export class CitationIndex {
   private readonly root: string;
   private readonly listFiles: () => string[];
   private readonly cache = new Map<string, CacheEntry>();
+  private lastSnapshot?: { paths: readonly string[]; index: WikiIndex };
 
   constructor(opts: CitationIndexOptions) {
     this.root = opts.root;
@@ -287,7 +238,18 @@ export class CitationIndex {
   }
 
   snapshot(files?: readonly string[]): WikiIndex {
-    return new WikiIndex(files ?? this.listFiles());
+    const paths = files ?? this.listFiles();
+    const prev = this.lastSnapshot;
+    if (prev && prev.paths.length === paths.length) {
+      let same = true;
+      for (let i = 0; i < paths.length; i++) {
+        if (prev.paths[i] !== paths[i]) { same = false; break; }
+      }
+      if (same) return prev.index;
+    }
+    const index = new WikiIndex(paths);
+    this.lastSnapshot = { paths: [...paths], index };
+    return index;
   }
 
   private load(path: string, index?: WikiIndex, knownHash?: string): CacheEntry | undefined {

@@ -22,7 +22,7 @@ Object.defineProperties(globalThis, {
   matchMedia: { value: () => ({ matches: false }) },
 });
 
-const { answerAsk, forgetDecisions, loadConversation, loadToday, store } = await import("../web/state.ts");
+const { answerAsk, forgetDecisions, loadConversation, loadState, loadThreads, loadToday, store } = await import("../web/state.ts");
 const viewer = { id: "r1", name: "Reader", role: "owner" as const };
 
 function transcript(text: string, working = false): Conversation {
@@ -80,6 +80,52 @@ for (const status of [200, 409]) {
     assert.deepEqual(store.get().today?.needs_you.asks, []);
   });
 }
+
+test("#32 a late list of conversations cannot replace a newer one or change the open conversation", async (t) => {
+  const row = (id: string) => ({ ...transcript("").thread, id });
+  store.set({ botId: "a1", threadId: "new", user: viewer, conversation: null, threads: [row("new"), row("old")], threadsBot: "a1" });
+  const lists: ((response: Response) => void)[] = [];
+  t.mock.method(globalThis, "fetch", (path: string) => path === "/api/bots/a1/threads"
+    ? new Promise<Response>((resolve) => lists.push(resolve))
+    : Promise.resolve(Response.json({ ...transcript("Hello"), thread: row(path.split("/").at(-1)!) })));
+  const before = loadThreads("a1"), after = loadThreads("a1");
+  lists[1]!(Response.json({ threads: [row("new"), row("old")] }));
+  await after;
+  lists[0]!(Response.json({ threads: [row("old")] }));
+  await before;
+  assert.equal(store.get().threadId, "new");
+  assert.deepEqual(store.get().threads.map((x) => x.id), ["new", "old"]);
+});
+
+test("#32 returning to Home keeps a question on screen while its answer is being sent", async (t) => {
+  forgetDecisions();
+  t.after(() => { forgetDecisions(); store.set({ today: null, vault: null }); });
+  // Reading the state applies the theme.
+  Object.defineProperty(globalThis, "document", { configurable: true, value: {
+    documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {} } }, querySelector: () => null, querySelectorAll: () => [],
+  } });
+  t.after(() => { Reflect.deleteProperty(globalThis, "document"); });
+  const ask = { bot_id: "a1", thread_id: "c1", message_id: "q1", question: "Ship it?" };
+  const today = (asks: unknown[]) => ({ needs_you: { asks }, bots: [], receipts: [] });
+  const vault = { id: "v", name: "V", owner: "Reader", tz: "UTC" };
+  store.set({ route: { view: "today" }, today: today([ask]) as never, vault, user: viewer, needsPairing: false });
+  let sent = (_: Response): void => {};
+  t.mock.method(globalThis, "fetch", (path: string, options?: RequestInit) => {
+    if (options?.method === "POST") return new Promise<Response>((resolve) => { sent = resolve; });
+    if (path === "/api/state?home=1") {
+      return Promise.resolve(Response.json({ vault, user: viewer, users: [], bots: [], settings: {}, today: today([]) }));
+    }
+    return Promise.resolve(Response.json(today([])));
+  });
+  const answer = answerAsk("a1", "c1", "Yes", "q1", undefined, { notify: false }).catch(() => {});
+  await new Promise((resolve) => setImmediate(resolve));
+  await loadState({ includeHome: true });
+  assert.deepEqual(store.get().today?.needs_you?.asks?.map((x: { message_id: string }) => x.message_id), ["q1"]);
+  sent(Response.json({ error: "no" }, { status: 409 }));
+  await answer;
+  await loadState({ includeHome: true });
+  assert.deepEqual(store.get().today?.needs_you?.asks, [], "once the answer settled, the server decides");
+});
 
 test("#32 a late conversation response cannot erase a reply, mark it read, or resume polling", async (t) => {
   const reads = control(t);

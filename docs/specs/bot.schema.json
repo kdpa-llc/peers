@@ -137,6 +137,7 @@
                 ]
               },
               "n": {
+                "description": "Minutes use elapsed intervals. Hourly intervals restart at local midnight. Stored values above 24 hours run daily at midnight.",
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 1440
@@ -190,7 +191,7 @@
               },
               "path": {
                 "type": "string",
-                "description": "Folder relative to the bot's folder; empty means the whole folder."
+                "description": "Folder relative to the bot's folder. Empty means the whole folder. A trailing slash is optional."
               },
               "prompt": {
                 "type": "string",

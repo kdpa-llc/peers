@@ -44,9 +44,11 @@ let arrowInHand: SVGGElement | undefined;
 
 // ------------------------------------------------------------------ attach to a rendered page
 
+let stopSelectionWatch: (() => void) | undefined;
+
 /** Build the hit layer now and return the layout to run once the frame is connected. */
 export function attachInk(frame: HTMLElement, body: HTMLElement, page: PageData): () => void {
-  if (openCommentKey(true)) closeComment();
+  detachInk();
   const svg = svgEl("svg", { class: "ink-layer", "aria-hidden": "true" });
   const pins = h("div", { class: "pins" });
   const hl = h("div", { class: "target-hl hidden" });
@@ -58,8 +60,64 @@ export function attachInk(frame: HTMLElement, body: HTMLElement, page: PageData)
   svg.addEventListener("pointerdown", onPointerDown);
   bindPoint(view);
   body.addEventListener("keyup", (e) => { if (e.shiftKey || e.key.startsWith("Arrow")) setTimeout(onSelection, 10); });
+  // Touch devices (iOS/Duo/WebKit) cancel pointer gestures on long-press and
+  // update native text handles via `selectionchange`, never `pointerup`.
+  let pointerSelecting = false;
+  let selectionTimer: number | undefined;
+  let lastTouchSel = "";
+  const onBodyPointerDown = (e: PointerEvent): void => {
+    if (e.pointerType !== "touch") pointerSelecting = true;
+  };
+  const onBodyPointerEnd = (): void => {
+    pointerSelecting = false;
+  };
+  const onSelectionChange = (): void => {
+    if (ctx !== view || pointerSelecting) return;
+    if (store.get().tool !== "read" && store.get().tool !== "point") return;
+    clearTimeout(selectionTimer);
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) {
+      lastTouchSel = "";
+      if (store.get().selection?.path === view.page.path) store.set({ selection: null });
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    if (!view.body.contains(range.commonAncestorContainer)) return;
+    const text = sel.toString().trim();
+    if (text.length < 2) return;
+    selectionTimer = window.setTimeout(() => {
+      if (ctx !== view || pointerSelecting || openCommentKey(true)) return;
+      const cur = window.getSelection();
+      if (!cur || cur.isCollapsed || !cur.rangeCount) return;
+      const nowText = cur.toString().trim();
+      if (nowText.length < 2 || nowText === lastTouchSel) return;
+      lastTouchSel = nowText;
+      onSelection();
+    }, 320);
+  };
+  body.addEventListener("pointerdown", onBodyPointerDown);
+  body.addEventListener("pointerup", onBodyPointerEnd);
+  body.addEventListener("pointercancel", onBodyPointerEnd);
+  document.addEventListener("selectionchange", onSelectionChange);
   // Images and PDF pages draw lazily. Update positions as their layout changes.
-  new ResizeObserver(renderMarks).observe(frame);
+  let resizeRaf: number | undefined;
+  const resizeObserver = new ResizeObserver(() => {
+    if (resizeRaf !== undefined) return;
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = undefined;
+      if (ctx === view) renderMarks();
+    });
+  });
+  resizeObserver.observe(frame);
+  stopSelectionWatch = () => {
+    clearTimeout(selectionTimer);
+    if (resizeRaf !== undefined) cancelAnimationFrame(resizeRaf);
+    resizeObserver.disconnect();
+    body.removeEventListener("pointerdown", onBodyPointerDown);
+    body.removeEventListener("pointerup", onBodyPointerEnd);
+    body.removeEventListener("pointercancel", onBodyPointerEnd);
+    document.removeEventListener("selectionchange", onSelectionChange);
+  };
   body.querySelectorAll("img").forEach((img) => {
     const loaded = () => {
       if (img.matches(".image-target") && img.complete && img.naturalWidth) img.dataset.inkReady = "";
@@ -72,6 +130,14 @@ export function attachInk(frame: HTMLElement, body: HTMLElement, page: PageData)
 }
 
 export function detachInk(): void {
+  stopSelectionWatch?.();
+  stopSelectionWatch = undefined;
+  if (collecting?.timer) clearTimeout(collecting.timer);
+  collecting?.group.remove();
+  collecting = undefined;
+  arrowInHand?.remove();
+  arrowInHand = undefined;
+  if (store.get().marking) store.set({ marking: false });
   if (openCommentKey(true)) closeComment();
   ctx = undefined;
 }
@@ -211,14 +277,14 @@ function onPointerDown(e: PointerEvent): void {
   if (!ctx || e.currentTarget !== ctx.svg || e.button > 0) return;
   const tool = store.get().tool;
   const start = local(e);
-  const media = ctx.frame.classList.contains("on-paper");
-  const surface = media ? inkSurfaceAt(ctx, start) : undefined;
-  if (media && !surface) return;
   if (tool === "eraser") {
     const mark = (e.target as Element).closest?.("[data-key]") as SVGGElement | null;
     if (mark) void erase(mark.dataset.key!);
     return;
   }
+  const media = ctx.frame.classList.contains("on-paper");
+  const surface = media ? inkSurfaceAt(ctx, start) : undefined;
+  if (media && !surface) return;
   if (tool !== "pen" && tool !== "arrow") return;
   e.preventDefault();
   if (openCommentKey(true)) closeComment();
@@ -271,19 +337,49 @@ function onPointerDown(e: PointerEvent): void {
     for (const c of events.length ? events : [ev]) points.push(local(c));
     path.setAttribute("d", smooth(points));
   };
-  const up = (): void => {
+  const strokeLength = (pts: Pt[]): number => {
+    let total = 0;
+    for (let k = 1; k < pts.length; k++) total += Math.hypot(pts[k]!.x - pts[k - 1]!.x, pts[k]!.y - pts[k - 1]!.y);
+    return total;
+  };
+  const detachStroke = (): void => {
     svg.removeEventListener("pointermove", move);
     svg.removeEventListener("pointerup", up);
-    svg.removeEventListener("pointercancel", up);
+    svg.removeEventListener("pointercancel", cancel);
+  };
+  const discardStroke = (): void => {
+    path.remove();
+    if (!collecting) return;
+    const pi = collecting.paths.indexOf(path);
+    if (pi >= 0) collecting.paths.splice(pi, 1);
+    if (!collecting.strokes.length) {
+      collecting.group.remove();
+      collecting = undefined;
+      store.set({ marking: false });
+    } else {
+      collecting.timer = window.setTimeout(() => { store.set({ marking: false }); void finishPen(); }, 700);
+    }
+  };
+  const cancel = (): void => {
+    detachStroke();
+    discardStroke();
+  };
+  const up = (): void => {
+    detachStroke();
+    if (!collecting) return;
+    if (points.length < 2 || strokeLength(points) < 4) {
+      discardStroke();
+      return;
+    }
     const simple = simplify(points, 1.2);
     path.setAttribute("d", smooth(simple));
-    collecting!.strokes.push(simple);
+    collecting.strokes.push(simple);
     // Strokes made within 700 ms of each other form one mark.
-    collecting!.timer = window.setTimeout(() => { store.set({ marking: false }); void finishPen(); }, 700);
+    collecting.timer = window.setTimeout(() => { store.set({ marking: false }); void finishPen(); }, 700);
   };
   svg.addEventListener("pointermove", move);
   svg.addEventListener("pointerup", up);
-  svg.addEventListener("pointercancel", up);
+  svg.addEventListener("pointercancel", cancel);
 }
 
 function arrowHead(a: Pt, b: Pt): string {
@@ -493,12 +589,16 @@ async function snapshot(region: Rect, inkPaths: string[]): Promise<Blob | undefi
     try { g.drawImage(el, er.x, er.y, er.w, er.h); } catch { /* not drawable */ }
   }
   // Text, word by word, at its rendered position.
+  const f = fr.getBoundingClientRect();
   const walker = document.createTreeWalker(ctx.body, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     const text = n.textContent ?? "";
     if (!text.trim()) continue;
-    const parent = n.parentElement!;
+    const parent = n.parentElement;
+    if (!parent) continue;
+    const pr = parent.getBoundingClientRect();
+    if (!overlap({ x: pr.left - f.left, y: pr.top - f.top, w: pr.width, h: pr.height }, r)) continue;
     const st = getComputedStyle(parent);
     g.font = `${st.fontStyle} ${st.fontWeight} ${st.fontSize} ${st.fontFamily}`;
     g.fillStyle = st.color;
@@ -510,7 +610,6 @@ async function snapshot(region: Rect, inkPaths: string[]): Promise<Blob | undefi
       const rects = range.getClientRects();
       const box = rects[0];
       if (!box) continue;
-      const f = fr.getBoundingClientRect();
       const wr: Rect = { x: box.left - f.left, y: box.top - f.top, w: box.width, h: box.height };
       if (!overlap(wr, r)) continue;
       g.fillText(mm[0], wr.x, wr.y + wr.h * 0.78);

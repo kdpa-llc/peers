@@ -999,3 +999,45 @@ test("punctuated technical queries (C++, C#, 50%, foo:bar) match literally on bo
     await fx.close();
   }
 });
+
+test("search syncs on external layout.json edits, indexes files moved out of hidden, clears binary body on rename, and fixes mixed/NFD excerpts", async () => {
+  const fx = await makeVault({
+    files: {
+      "Private/Secret.md": "# Secret\n\nHidden token zebra_secret_99.\n",
+      "Notes/C++ Guide.md": "# C++ Guide\n\nLearn memory safety today.\n",
+      "Notes/NFD.md": `# NFD\n\n${"e\u0301".repeat(120)} target C++ end\n`,
+      "Notes/Rename.md": "# Rename\n\nBody text unique_rename_tok.\n",
+    },
+  });
+  try {
+    // 1. Mixed literal + word query ("C++ memory") still reports a body hit/excerpt.
+    const mixed = fx.app.search("C++ memory");
+    assert.equal(mixed.length, 1);
+    assert.equal(mixed[0]!.path, "Notes/C++ Guide.md");
+    assert.equal(mixed[0]!.line, 3);
+    assert.match(mixed[0]!.excerpt ?? "", /memory/i);
+
+    // 2. NFD combining marks before a literal symbol match keep the excerpt centered on C++.
+    const nfd = fx.app.search("C++").find((r) => r.path === "Notes/NFD.md");
+    assert.ok(nfd, "expected NFD hit");
+    assert.match(nfd.excerpt ?? "", /C\+\+/);
+
+    // 3. External edit to .peers/layout.json adding Private to hidden hides it immediately on watch.
+    assert.equal(fx.app.search("zebra_secret_99").length, 1);
+    const layoutPath = join(fx.root, ".peers/layout.json");
+    writeFileSync(layoutPath, JSON.stringify({ ...fx.app.layout, hidden: ["Private"] }, null, 2));
+    fx.watcher.emit(".peers/layout.json");
+    assert.equal(fx.app.search("zebra_secret_99").length, 0);
+
+    // 4. Moving a file out of hidden makes it searchable immediately.
+    fx.app.moveFile("Private/Secret.md", "Notes/Secret.md");
+    assert.deepEqual(fx.app.search("zebra_secret_99").map((r) => r.path), ["Notes/Secret.md"]);
+
+    // 5. Renaming a Markdown file to a binary extension clears its indexed Markdown body.
+    assert.deepEqual(fx.app.search("unique_rename_tok").map((r) => r.path), ["Notes/Rename.md"]);
+    fx.app.moveFile("Notes/Rename.md", "Notes/Rename.png");
+    assert.deepEqual(fx.app.search("unique_rename_tok"), []);
+  } finally {
+    await fx.close();
+  }
+});

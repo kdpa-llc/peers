@@ -104,20 +104,30 @@ try {
 
     // 3. Home press hold: pressing down on a Home choice holds the new brief back until release,
     //    and once shown it leaves Home headline, needs_you, and unread counts unchanged.
+    //    A press holds redraws for one second at most, so on a busy computer the brief must be on its way first.
     await page.bringToFront();
     const firstChoice = page.locator(".rooms-home .room-choice").first();
+    let briefArrived = () => {}, deliver = () => {};
+    const arrived = new Promise((resolve) => { briefArrived = resolve; });
+    const delivery = new Promise((resolve) => { deliver = resolve; });
+    await page.route("**/api/today*", async (route) => {
+      const response = await route.fetch();
+      const body = await response.text();
+      if (JSON.parse(body).brief) { briefArrived(); await delivery; }
+      await route.fulfill({ status: response.status(), contentType: "application/json", body });
+    });
+    await writeNow.evaluate((el) => el.click());
+    await arrived;
+    // Let the redraws that the setting itself caused pass.
+    await page.waitForTimeout(500);
     const beforeChoiceBox = await firstChoice.boundingBox();
     assert.ok(beforeChoiceBox);
+    const todayWithBrief = page.waitForResponse((res) => new URL(res.url()).pathname === "/api/today", { timeout: STEP });
     await firstChoice.dispatchEvent("pointerdown", { button: 0, pointerType: "mouse", isPrimary: true });
-
-    const todayWithBrief = page.waitForResponse(
-      async (res) => new URL(res.url()).pathname === "/api/today" && Boolean((await res.json()).brief),
-      { timeout: STEP },
-    );
-    await writeNow.evaluate((el) => el.click());
+    deliver();
     await todayWithBrief;
     // Allow time for the redraw that must not come.
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(300);
 
     const briefRegion = page.getByRole("region", { name: "This morning" });
     assert.equal(await briefRegion.count(), 0, "new brief must wait while a Home choice is pressed");
@@ -125,6 +135,7 @@ try {
 
     await firstChoice.dispatchEvent("pointerup", { button: 0, pointerType: "mouse", isPrimary: true });
     await briefRegion.waitFor({ timeout: STEP });
+    await page.unroute("**/api/today*");
 
     assert.equal(await headline.innerText(), beforeTitle, "brief changed Home headline");
     const afterToday = await fetchToday(page);

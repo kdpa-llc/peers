@@ -269,6 +269,32 @@ test("#11 legacy single-owner SQLite DB upgrades automatically without losing se
 
 // ------------------------------------------------------------------ 2. Independent file seen & blob refcounting
 
+test("#11 a tab's expected reader can only reject a mismatched user or vault before dispatch", async () => {
+  await withServer(async (port, server, { app }) => {
+    const member = app.createUser("Taylor", "member");
+    const device = await pairAs(port, server.createPairingCode(member.id));
+    const bot = app.registry.byPath("Projects/Alpha")!;
+    const count = () => app.conversations.list(bot.def.id).length;
+    const before = count();
+    const scope = (vault: string, user: string) => `${encodeURIComponent(vault)}:${encodeURIComponent(user)}`;
+    const headers = { cookie: device.cookie, "x-peers": "1", "content-type": "application/json" };
+    for (const reader of [scope(app.vaultId, app.primaryOwnerId), scope("other", member.id), ""]) {
+      const changed = { ...headers, "x-peers-reader": reader };
+      assert.equal((await call(port, "/api/state", { headers: changed })).status, 401);
+      assert.equal((await call(port, `/api/bots/${bot.def.id}/messages`, {
+        headers: changed, method: "POST", body: JSON.stringify({ text: "Wrong draft" }),
+      })).status, 401);
+      assert.equal(count(), before);
+    }
+    const same = { ...headers, "x-peers-reader": scope(app.vaultId, member.id) };
+    assert.equal((await call(port, "/api/tree", { headers: same })).status, 200);
+    assert.equal((await call(port, "/api/users", {
+      headers: same, method: "POST", body: JSON.stringify({ name: "Jo" }),
+    })).status, 403, "matching reader cannot grant owner privileges");
+    assert.equal((await call(port, "/api/tree", { headers })).status, 200, "earlier client still works");
+  });
+});
+
 test("#11 per-user file seen, diffs, seeAll, moves, and shared blob refcounting", async () => {
   await withServer(async (port, server, fx) => {
     const owner = await pairAs(port, server.createPairingCode(), "Owner Mac");
@@ -1399,5 +1425,90 @@ test("U2: multi-user rights on deleted pages — active member shares files (ADR
     assert.equal((await call(port, "/api/file/forget", { method: "POST", headers: bobH, body: JSON.stringify({ path: plan }) })).status, 404);
     assert.equal((await call(port, "/api/file/forget", { method: "POST", headers: bobH, body: JSON.stringify({ path: notes }) })).status, 200);
     assert.equal(JSON.parse((await call(port, "/api/file/deleted", { headers: { cookie: owner.cookie } })).body).pages.length, 0);
+  });
+});
+
+test("#11: member cannot inject into brief thread, archive/restore agent folders, mutate layout via folders, or connect SSE as another reader", async () => {
+  await withServer(async (port, server, fx) => {
+    const owner = await pairAs(port, server.createPairingCode(), "Owner Mac");
+    const ownerH = { cookie: owner.cookie, "x-peers": "1", "content-type": "application/json" };
+    const bobUser = fx.app.createUser("Bob", "member");
+    const bob = await pairAs(port, server.createPairingCode(bobUser.id), "Bob Phone");
+    const bobH = { cookie: bob.cookie, "x-peers": "1", "content-type": "application/json" };
+
+    // Start an owner-only Morning Brief thread on the vault agent.
+    fx.app.updateSettings({ tz: "UTC", brief: { enabled: true, at: "07:00" } });
+    fx.clock.advance(60_000);
+    await writeFiles(fx.root, { "Inbox/Note.md": "# Note\n\nA vault note for commenting.\n" });
+    fx.app.scan();
+    assert.equal(await fx.app.morningBrief.start(true), "started");
+    await fx.settle();
+    const briefThread = fx.app.conversations.all(owner.user.id).find((t) => t.origin === "brief");
+    assert.ok(briefThread, "expected brief thread");
+    const briefBefore = (await fx.engine.messages(briefThread.id)).length;
+
+    // Member creates a draft comment on a vault-owned page and tries to send it into the owner's brief thread.
+    const upsert = await call(port, "/api/annotations", {
+      method: "POST",
+      headers: bobH,
+      body: JSON.stringify({
+        client_key: "bob-brief-inject",
+        path: "Inbox/Note.md",
+        tool: "select",
+        anchor: { kind: "text", lines: [3, 3], quote: "A vault note for commenting.", before: "", after: "" },
+        text: "Please check this",
+      }),
+    });
+    assert.equal(upsert.status, 200, upsert.body);
+
+    const sendRes = await call(port, "/api/annotations/send", {
+      method: "POST",
+      headers: bobH,
+      body: JSON.stringify({
+        path: "Inbox/Note.md",
+        keys: ["bob-brief-inject"],
+        thread_id: briefThread.id,
+        idempotency_key: "bob-brief-send-1",
+      }),
+    });
+    assert.equal(sendRes.status, 200, sendRes.body);
+    const sendBody = JSON.parse(sendRes.body) as { thread_id: string };
+    assert.notEqual(sendBody.thread_id, briefThread.id, "member comment must start a normal notes thread, never post into brief");
+    await fx.settle();
+    assert.equal((await fx.engine.messages(briefThread.id)).length, briefBefore, "owner brief thread must remain untouched");
+
+    // Member cannot archive or restore agent folders, nor force layout mutation via POST /api/folders.
+    assert.equal((await call(port, "/api/folders/archive", {
+      method: "POST", headers: bobH, body: JSON.stringify({ path: "Projects/Alpha" }),
+    })).status, 403);
+    assert.equal((await call(port, "/api/folders/restore", {
+      method: "POST", headers: bobH, body: JSON.stringify({ path: "Archive/Alpha" }),
+    })).status, 403);
+    assert.equal((await call(port, "/api/folders", {
+      method: "POST", headers: bobH, body: JSON.stringify({ parent: "Resources", name: "Forced", agent: true }),
+    })).status, 403);
+
+    // Creating a folder outside layout roots without agent:true succeeds without mutating layout.json.
+    const layoutBefore = JSON.stringify(fx.app.layout);
+    const plainFolder = await call(port, "/api/folders", {
+      method: "POST", headers: bobH, body: JSON.stringify({ parent: "Resources", name: "NotesSub" }),
+    });
+    assert.equal(plainFolder.status, 200, plainFolder.body);
+    assert.equal(JSON.parse(plainFolder.body).bot_id, undefined);
+    assert.equal(JSON.stringify(fx.app.layout), layoutBefore);
+
+    // SSE /api/events rejects a mismatched expected reader query parameter with 401.
+    const wrongReader = `${encodeURIComponent(fx.app.vaultId)}:${encodeURIComponent(bobUser.id)}`;
+    const sseMismatch = await call(port, `/api/events?reader=${encodeURIComponent(wrongReader)}`, {
+      headers: { cookie: owner.cookie },
+    });
+    assert.equal(sseMismatch.status, 401);
+    assert.match(sseMismatch.body, /paired reader changed/i);
+
+    // Matching reader connects cleanly.
+    const ownerReader = `${encodeURIComponent(fx.app.vaultId)}:${encodeURIComponent(owner.user.id)}`;
+    const ownerSse = await openSse(port, owner.cookie, `/api/events?reader=${encodeURIComponent(ownerReader)}`);
+    ownerSse.close();
+    assert.ok(ownerH);
   });
 });

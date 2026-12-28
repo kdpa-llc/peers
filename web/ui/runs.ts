@@ -25,6 +25,14 @@ import { crew } from "./crew.ts";
 const expandedRuns = new Set<string>();
 const detailCache = new Map<string, RunDetailResponse>();
 const loadingRuns = new Set<string>();
+let runsCacheUserKey = "";
+store.on(["user"], (s) => {
+  const key = `${s.user?.id ?? ""}:${s.user?.role ?? ""}`;
+  if (key === runsCacheUserKey) return;
+  runsCacheUserKey = key;
+  detailCache.clear();
+  expandedRuns.clear();
+});
 let pendingFocusRunId: string | null = null;
 
 /** Mark a run to scroll into view once its conversation renders (used by "Latest runs" rows). */
@@ -270,13 +278,15 @@ export function renderBotUsageCard(bot: BotStatus, isDisposed: () => boolean): H
   const host = h("div", { class: "use-card" },
     skeletonLines(["44%", "88%", "72%", "64%"], { compact: true, label: "Loading usage" }));
 
+  let seq = 0;
   const load = async (): Promise<void> => {
+    const gen = ++seq;
     try {
       const [usage, list] = await Promise.all([
         api.get<BotUsageReport>(`/api/usage?bot=${encodeURIComponent(bot.id)}`),
         api.get<{ runs: RunRecord[] }>(`/api/runs?bot=${encodeURIComponent(bot.id)}&limit=10`),
       ]);
-      if (isDisposed()) return;
+      if (isDisposed() || gen !== seq) return;
       const runs = list.runs ?? [];
       const hasAny = runs.length > 0 || usage.this_month.runs > 0 || usage.days.some((d) => d.runs > 0);
       if (!hasAny) {
@@ -295,7 +305,7 @@ export function renderBotUsageCard(bot: BotStatus, isDisposed: () => boolean): H
             ? h("div", { class: "use-runs-list" }, runs.map((r) => renderLatestRunRow(bot, r)))
             : h("p", { class: "muted" }, "No runs yet.")));
     } catch (err) {
-      if (isDisposed()) return;
+      if (isDisposed() || gen !== seq) return;
       fail(err);
       replace(host,
         h("p", { class: "muted" }, "Couldn't load usage."),
@@ -327,10 +337,12 @@ export function renderVaultUsageCard(isDisposed: () => boolean, opts: { title?: 
   const body = h("div", { class: "use-agents-body" },
     skeletonLines(["48%", "84%", "68%"], { compact: true, label: "Loading usage by agent" }));
 
+  let seq = 0;
   const load = async (): Promise<void> => {
+    const gen = ++seq;
     try {
       const report = await api.get<VaultUsageReport>("/api/usage");
-      if (isDisposed()) return;
+      if (isDisposed() || gen !== seq) return;
       if (report.total.runs === 0) {
         replace(body, h("p", { class: "use-empty muted" }, EMPTY_RUNS_COPY));
         return;
@@ -390,7 +402,7 @@ export function renderVaultUsageCard(isDisposed: () => boolean, opts: { title?: 
         h("p", { class: "use-total muted" }, `This month · ${totalParts.join(" · ")}`),
         h("div", { class: "use-agents-list" }, listChildren));
     } catch (err) {
-      if (isDisposed()) return;
+      if (isDisposed() || gen !== seq) return;
       fail(err);
       replace(body,
         h("p", { class: "muted" }, "Couldn't load usage."),

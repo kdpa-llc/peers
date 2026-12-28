@@ -40,21 +40,21 @@ Reference specifications and detection adapters for Apple iPhone Duo and Safari 
       │                                       │   Ring) │
       │                                       ├ ─ ─ ─ ─ ┤ y = 188pt clearance
       │       382 pt Primary Content          │ ( + )   │ 46x46 circle actions
-      │       (All fixed overlays & Search    │ (gear)  │ (y >= 188pt; 132pt land)
-      │        contained inside 0..382pt)     │         │
-      │       (No bottom tabbar/dock)         │   Gap   │ Dynamic Island room
-      │                                       │         │
-      │                                       │ ┌─────┐ │ y ~ 410-632pt
+      │       (Root headers: Search + ⚙ gear; │ (face)  │ (y >= 188pt; 132pt land)
+      │        Search: 1 tap root, 2 taps off │         │
+      │        root; Rooms phone Team/Files;  │   Gap   │ Dynamic Island room
+      │        overlays inside 0..382pt;      │         │
+      │        no bottom tabbar/dock)         │ ┌─────┐ │ y ~ 410-632pt
       │                                       │ │ Nav │ │ 4-icon thumb capsule
-      │                                       │ └─────┘ │
-      │                  ───                  ├─────────┤ y = 634pt (44pt clear
-  8pt └───────────────────────────────────────┴─────────┘ 59pt    or 152pt Safari)
+      │                                       │ └─────┘ │ (Home/Team/Tasks/Files;
+      │                  ───                  ├─────────┤  <= 1 selected)
+  8pt └───────────────────────────────────────┴─────────┘ 59pt  y = 634pt (44/152)
 ```
 
 ### Fixed Icon & Specificity Rules
 - **Top Fixed Stack & Clearance:** Camera (`16–48pt`) -> optional Focus icon (`77–88pt`) -> Clock (`99–110pt`) -> 3-in-1 Liquid Glass Circular Status Ring (outer battery arc + percentage, central Wi-Fi, 4 bottom cellular dots ending at **`y ≈ 170pt`**). Start interactive cover-rail buttons at **`188pt`** in portrait (`132pt` in cover landscape).
 - **Circular Rail Button Specificity Guard:** Mobile stylesheets often set `.tabbar button { min-height: 60px }`, `.tabbar button svg { width: 24px; height: 24px }`, and `.tabbar button::before` pill backgrounds. Beat those rules with higher specificity (`.app .tabbar .rail-btn { flex: none; width: 46px; height: 46px; min-height: 46px; max-height: 46px; }`, `::before { display: none }`) so circular buttons never stretch into ovals.
-- **Rail-Contained Overlays (`position: fixed`):** When `coverRail !== "none"`, offset `.scrim`, full-screen Search (`.palette`), `.menu.sheet`, `.model-pop`, `.popover`, `.pair-screen`, centered `.modal` / `.toasts`, and JS `openMenu()` coordinates away from `--duo-rail-w` so overlays stay inside the `382pt` (`594pt` landscape) content pane and the rail remains visible and clickable.
+- **Rail-Contained Overlays (`position: fixed`):** When `coverRail !== "none"`, offset `.scrim`, `.chat-scrim`, full-screen Search (`.palette`), `.menu.sheet`, `.model-pop`, `.popover`, `.pair-screen`, centered `.modal` / `.toasts`, and JS `openMenu()` coordinates away from `--duo-rail-w` so overlays stay inside the `382pt` (`594pt` landscape) content pane and the rail remains visible and clickable.
 - **Rotation Symmetry & Split View Safety:** Never compute width as `innerWidth - safeInsetLeft * 2`, and always guard against Inner Split View panes (`screenWidth/Height >= 820`) plus `180°`/`270°` clearance inversion:
   - Read `window.screen.width`/`height` and `screen.orientation.angle`.
   - When max(`screenWidth`, `screenHeight`) `>= 820`, `coverRail` is `"none"` (so `464x620` / `385x609` Inner Split View never draws a false cover rail).

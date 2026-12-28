@@ -19,7 +19,13 @@ function canReviewWait(owner: boolean, available: boolean, item: DecisionItem): 
   return owner && available && !!item.conversation?.threadId && item.needsKind === "waiting";
 }
 
-export function classifyWork<T extends DecisionItem>(items: readonly T[], owner: boolean, handoff: boolean, outsideRemaining = 0) {
+export function classifyWork<T extends DecisionItem>(
+  items: readonly T[],
+  owner: boolean,
+  handoff: boolean,
+  outsideRemaining = 0,
+  pendingReviews = 0,
+) {
   const seen = new Set<string>();
   const urgent: T[] = [], asks: T[] = [], other: T[] = [], waiting: T[] = [], updates: T[] = [];
   for (const item of items) {
@@ -33,12 +39,17 @@ export function classifyWork<T extends DecisionItem>(items: readonly T[], owner:
     else updates.push(item);
   }
   const action = [...urgent, ...asks, ...other];
-  const count = action.length + outsideRemaining;
-  const attention = outsideRemaining > 0 || action.some((item) => item.kind !== "question" && item.needsKind !== "waiting");
+  const workCount = action.length + outsideRemaining;
+  const reviewCount = Math.max(0, pendingReviews);
+  const count = workCount + reviewCount;
+  const attention = outsideRemaining > 0
+    || reviewCount > 0
+    || action.some((item) => item.kind !== "question" && item.needsKind !== "waiting");
   const headline = count === 0 ? "No decisions waiting"
-    : attention ? (count === 1 ? "1 needs attention" : count + " need attention")
-    : count === 1 ? "1 decision" : count + " decisions";
-  return { action, waiting, updates, count, headline };
+    : workCount === 0 ? (reviewCount === 1 ? "1 assistant review" : `${reviewCount} assistant reviews`)
+    : attention ? (count === 1 ? "1 needs attention" : `${count} need attention`)
+    : count === 1 ? "1 decision" : `${count} decisions`;
+  return { action, waiting, updates, workCount, count, headline };
 }
 
 export function decisionKey(thread: string, message: string): string {

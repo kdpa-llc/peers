@@ -66,6 +66,7 @@
   background: var(--surface);
 }
 .bot-settings .settings-section { scroll-margin-top: 68px; }
+.bot-settings .bot-review-card { scroll-margin-top: 76px; }
 .nowrap { white-space: nowrap; }
 .bot-settings .settings-section > h2 { font-size: var(--fs-lead); margin-bottom: 2px; }
 .bot-settings .settings-section > p.muted { margin: 0 0 12px; }
@@ -145,7 +146,7 @@ details.org-drawer[open] > summary { margin-bottom: 6px; }
 }
 .app-ask .btn { margin-left: auto; }
 .app-ask .icon { color: var(--attention); flex: none; }
-.app-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: #fff; display: block; }
+.app-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--bg); display: block; }
 @media (max-width: 819px) {
   .app-chips { display: none; }
 }

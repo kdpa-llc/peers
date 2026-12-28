@@ -29,7 +29,31 @@ import {
   sidebarScrollEventTop,
   stripPageExt,
 } from "../web/lib/agents.ts";
-import type { BotStatus, TreeNode } from "../web/types.ts";
+import { latestTriggerThreads, runClock } from "../web/lib/triggers.ts";
+import type { BotStatus, ThreadView, TreeNode } from "../web/types.ts";
+
+test("trigger links use the newest unarchived conversation started for this agent and trigger (#2, #4)", () => {
+  const review: ThreadView = {
+    id: "current", bot_id: "project", origin: "trigger", trigger_id: "weekly",
+    created_at: "2026-12-13T09:00:00.000Z", updated_at: "2026-12-13T09:00:00.000Z",
+    title: "Weekly review", archived: false, state: "idle", unread: true,
+  };
+  const earlier = { ...review, id: "older", created_at: "2026-12-06T09:00:00.000Z", updated_at: "2026-12-15T09:00:00.000Z" };
+  const newer = { ...review, created_at: "2026-12-20T09:00:00.000Z" };
+  const threads: ThreadView[] = [
+    earlier, review, { ...newer, id: "other-agent", bot_id: "other" },
+    { ...newer, id: "archived", archived: true }, { ...newer, id: "chat", origin: "chat" },
+    { ...newer, id: "files", trigger_id: "file" },
+  ];
+  for (const list of [threads, threads.toReversed()]) {
+    const latest = latestTriggerThreads("project", list);
+    assert.equal(latest.get("weekly")?.id, "current");
+    assert.equal(latest.get("file")?.id, "files");
+    assert.equal(latest.size, 2);
+  }
+  assert.equal(runClock("Missing/Zone").label, "UTC");
+  assert.equal(runClock("America/Los_Angeles").label, "America/Los Angeles");
+});
 
 function bot(overrides: Partial<BotStatus> = {}): BotStatus {
   return {
@@ -128,6 +152,9 @@ test("agentLine covers every row of the priority table", () => {
     agentLine(bot({ next_run: { at: nextAt, label: "Daily review" } }), undefined, now),
     { text: `Next run ${expectedTime} · Daily review`, tone: "", quiet: false },
   );
+  assert.equal(agentLine(bot({ next_run: {
+    at: "2026-12-12T00:00:00Z", label: "Every day at 19:00", tz: "America/New_York",
+  } }), undefined, now).text, "Next run Fri 11 Dec 19:00 · America/New York · Every day at 19:00");
 
   // Row 8: quiet
   assert.deepEqual(

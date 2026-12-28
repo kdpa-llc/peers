@@ -111,6 +111,9 @@ html[data-duo-mode] #app.app.panel-peek::after {
   html[data-duo-mode="none"] #app.app.has-dock .bot-settings {
     padding-bottom: calc(var(--sp-8) + 84px);
   }
+  html[data-duo-mode="none"] #app.app.has-dock > .page-pane.is-bot-settings > .page-scroll {
+    margin-bottom: calc(64px + var(--sp-4));
+  }
 }
 
 @media (min-width: 820px) and (max-width: 1180px) {

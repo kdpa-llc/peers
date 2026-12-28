@@ -4,6 +4,7 @@ import { h, onOutside, replace, type Child } from "../lib/dom.ts";
 import { readSafeAreaInsets } from "../lib/duo-browser.ts";
 import { icon } from "../lib/icons.ts";
 import { finishAfterMotion } from "../lib/motion.ts";
+import { nextRunTime } from "../lib/triggers.ts";
 import { currentCommentTools, go, isDuoOpenRail, isMobile, selectBot, showChat, store, type State, type Tool } from "../state.ts";
 import type { BotStatus } from "../types.ts";
 
@@ -37,7 +38,7 @@ export function stateText(bot: BotStatus, activity?: string): string {
   if (bot.state === "waiting") return "Waiting for an approval in T3";
   if ((bot.open_asks ?? 0) > 0) return bot.ask_question ? `Asks you: ${bot.ask_question}` : "Waiting for your answer";
   if (bot.last_error) return "Last run failed";
-  return `Idle${bot.next_run ? ` · next run ${new Date(bot.next_run.at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}` : ""}`;
+  return `Idle${bot.next_run ? ` · next run ${nextRunTime(bot.next_run)}` : ""}`;
 }
 
 /** How it is doing, then where it works, for one status line (the state survives truncation). */
@@ -295,7 +296,7 @@ export function placeOverlayInDuo(
     bounds.maxY = Math.min(bounds.maxY, window.innerHeight - safe.bottom - 8, visibleBottom - 8, at.y);
   }
   const availW = Math.max(120, Math.floor(bounds.maxX - bounds.minX));
-  const availH = Math.max(at.preferAbove ? 0 : 80, Math.floor(bounds.maxY - bounds.minY));
+  const availH = Math.max(80, Math.floor(bounds.maxY - bounds.minY));
   el.style.maxWidth = `${availW}px`;
   el.style.maxHeight = `${availH}px`;
   el.style.overflowY = "auto";
@@ -305,6 +306,7 @@ export function placeOverlayInDuo(
   const boxH = el.offsetHeight;
   const left = Math.round(Math.max(bounds.minX, Math.min(at.x, Math.max(bounds.minX, bounds.maxX - boxW))));
   el.style.left = `${left}px`;
+  el.style.right = "auto";
   if (at.preferAbove) {
     // Keep the bottom fixed as picker contents load or change height.
     el.style.bottom = `${Math.ceil(window.innerHeight - bounds.maxY)}px`;
@@ -376,7 +378,7 @@ export function openMenu(items: MenuItem[], at: MenuAnchor): void {
   const onKey = (e: KeyboardEvent): void => {
     if (e.key === "Escape") {
       e.preventDefault();
-      e.stopPropagation();
+      e.stopImmediatePropagation();
       close();
       return;
     }
@@ -415,11 +417,14 @@ export function openMenu(items: MenuItem[], at: MenuAnchor): void {
   buttons[0]?.focus();
 }
 
+const openModalStack: HTMLElement[] = [];
+
 export function openModal(build: (close: () => void) => Child, opts: { label: string; onClose?: () => void }): () => void {
   const scrim = h("div", { class: "scrim" });
   const box = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": opts.label, tabindex: -1 });
   const previous = overlayOpener();
   let closed = false;
+  openModalStack.push(box);
   const focusables = (): HTMLElement[] =>
     [...box.querySelectorAll<HTMLElement>(
       'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
@@ -427,6 +432,8 @@ export function openModal(build: (close: () => void) => Child, opts: { label: st
   const close = (): void => {
     if (closed) return;
     closed = true;
+    const stackIdx = openModalStack.lastIndexOf(box);
+    if (stackIdx >= 0) openModalStack.splice(stackIdx, 1);
     scrim.remove();
     box.remove();
     document.removeEventListener("keydown", onKey, true);
@@ -434,9 +441,11 @@ export function openModal(build: (close: () => void) => Child, opts: { label: st
     opts.onClose?.();
   };
   const onKey = (e: KeyboardEvent): void => {
+    if (openModalStack.at(-1) !== box) return;
     if (e.key === "Escape") {
+      if (document.querySelector(".menu:not(.hidden), .model-pop:not(.hidden), .palette:not(.hidden)")) return;
       e.preventDefault();
-      e.stopPropagation();
+      e.stopImmediatePropagation();
       close();
       return;
     }
@@ -578,4 +587,52 @@ function dismissToast(el: HTMLElement): void {
   if (!el.isConnected || el.classList.contains("out")) return;
   el.classList.add("out");
   finishAfterMotion(el.getAnimations(), () => el.remove());
+}
+
+/** Roving keyboard focus for model, appearance and schedule choices. */
+export function wireRadioGroup<T extends string>(
+  items: { value: T; el: HTMLButtonElement }[],
+  initial: T,
+  onSelect: (value: T) => void,
+): (value: T) => void {
+  const sync = (active: T): void => {
+    const firstEnabled = items.findIndex((item) => !item.el.disabled);
+    const hasMatch = items.some((item) => !item.el.disabled && item.value === active);
+    items.forEach((item, idx) => {
+      const checked = item.value === active;
+      item.el.setAttribute("aria-checked", checked ? "true" : "false");
+      item.el.tabIndex = (!item.el.disabled && (checked || (!hasMatch && idx === firstEnabled))) ? 0 : -1;
+    });
+  };
+  const choose = (value: T, focusEl?: HTMLButtonElement): void => {
+    sync(value);
+    focusEl?.focus();
+    onSelect(value);
+  };
+  items.forEach((item, idx) => {
+    item.el.type = "button";
+    item.el.setAttribute("role", "radio");
+    item.el.addEventListener("click", () => { if (!item.el.disabled) choose(item.value); });
+    item.el.addEventListener("keydown", (e: KeyboardEvent) => {
+      if (!items.length) return;
+      const step = (start: number, delta: 1 | -1): number => {
+        for (let n = 0; n < items.length; n++) {
+          const i = (start + delta * n + items.length) % items.length;
+          if (!items[i]!.el.disabled) return i;
+        }
+        return -1;
+      };
+      let nextIdx = -1;
+      if (e.key === "ArrowRight" || e.key === "ArrowDown") nextIdx = step((idx + 1) % items.length, 1);
+      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") nextIdx = step((idx - 1 + items.length) % items.length, -1);
+      else if (e.key === "Home") nextIdx = step(0, 1);
+      else if (e.key === "End") nextIdx = step(items.length - 1, -1);
+      if (nextIdx < 0) return;
+      e.preventDefault();
+      const target = items[nextIdx]!;
+      choose(target.value, target.el);
+    });
+  });
+  sync(initial);
+  return sync;
 }

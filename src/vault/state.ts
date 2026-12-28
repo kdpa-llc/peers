@@ -126,7 +126,7 @@ export function stateDirFor(vaultId: string, override?: string): string {
 }
 
 export function writeJsonAtomic(file: string, value: unknown): void {
-  const tmp = `${file}.peers-tmp`;
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.peers-tmp`;
   writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
   renameSync(tmp, file);
 }
@@ -201,7 +201,8 @@ function toVaultUser(r: UserDbRow): VaultUser {
 
 export function openDb(file: string): DatabaseSync {
   const db = new DatabaseSync(file);
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
+  // FULL: a power cut cannot undo a commit, such as a revoked device or a saved capture.
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;");
   db.exec(VAULT_SCHEMA);
   migrateColumns(db);
   return db;
@@ -243,6 +244,13 @@ function migrateColumns(db: DatabaseSync): void {
   if (!pushPrefs.some((c) => c.name === "brief")) {
     db.exec("ALTER TABLE vault_push_prefs ADD COLUMN brief INTEGER NOT NULL DEFAULT 1");
   }
+  db.exec("CREATE INDEX IF NOT EXISTS idx_vault_files_updated ON vault_files(updated_at DESC, path)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_vault_files_outside ON vault_files(updated_at DESC, path) WHERE outside_scope = 1");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_vault_threads_bot_trigger ON vault_threads(bot_id, trigger_id, created_at DESC) WHERE trigger_id IS NOT NULL");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_vault_annotations_status_updated ON vault_annotations(status, updated_at DESC)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_vault_triggers_pending ON vault_triggers(first_pending_at) WHERE first_pending_at IS NOT NULL");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_vault_runs_bot_ts ON vault_runs(bot_id, COALESCE(completed_at, started_at, requested_at) DESC)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_vault_runs_ts ON vault_runs(COALESCE(completed_at, started_at, requested_at))");
 }
 
 export class VaultPathError extends Error {
@@ -1313,6 +1321,7 @@ CREATE TABLE IF NOT EXISTS vault_threads (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_vault_threads_bot ON vault_threads(bot_id);
+CREATE INDEX IF NOT EXISTS idx_vault_threads_bot_trigger ON vault_threads(bot_id, trigger_id, created_at DESC) WHERE trigger_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS vault_handoffs (
   source_thread_id TEXT NOT NULL,
@@ -1386,6 +1395,8 @@ CREATE TABLE IF NOT EXISTS vault_files (
   hooks_pending INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_vault_files_hash ON vault_files(hash);
+CREATE INDEX IF NOT EXISTS idx_vault_files_updated ON vault_files(updated_at DESC, path);
+CREATE INDEX IF NOT EXISTS idx_vault_files_outside ON vault_files(updated_at DESC, path) WHERE outside_scope = 1;
 
 CREATE TABLE IF NOT EXISTS vault_seen (
   path TEXT PRIMARY KEY,
@@ -1452,6 +1463,7 @@ CREATE TABLE IF NOT EXISTS vault_annotations (
 );
 CREATE INDEX IF NOT EXISTS idx_vault_annotations_path ON vault_annotations(path);
 CREATE INDEX IF NOT EXISTS idx_vault_annotations_thread ON vault_annotations(thread_id);
+CREATE INDEX IF NOT EXISTS idx_vault_annotations_status_updated ON vault_annotations(status, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS vault_idempotency (
   key TEXT PRIMARY KEY,
@@ -1491,6 +1503,7 @@ CREATE TABLE IF NOT EXISTS vault_triggers (
   last_slot TEXT,
   PRIMARY KEY (bot_id, trigger_id)
 );
+CREATE INDEX IF NOT EXISTS idx_vault_triggers_pending ON vault_triggers(first_pending_at) WHERE first_pending_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS vault_push_subscriptions (
   device_id TEXT PRIMARY KEY,
@@ -1550,6 +1563,8 @@ CREATE TABLE IF NOT EXISTS vault_runs (
 CREATE INDEX IF NOT EXISTS idx_vault_runs_bot_time ON vault_runs(bot_id, completed_at DESC);
 CREATE INDEX IF NOT EXISTS idx_vault_runs_thread ON vault_runs(thread_id);
 CREATE INDEX IF NOT EXISTS idx_vault_runs_completed ON vault_runs(completed_at);
+CREATE INDEX IF NOT EXISTS idx_vault_runs_bot_ts ON vault_runs(bot_id, COALESCE(completed_at, started_at, requested_at) DESC);
+CREATE INDEX IF NOT EXISTS idx_vault_runs_ts ON vault_runs(COALESCE(completed_at, started_at, requested_at));
 
 CREATE TABLE IF NOT EXISTS vault_run_steps (
   run_id TEXT NOT NULL REFERENCES vault_runs(run_id) ON DELETE CASCADE,

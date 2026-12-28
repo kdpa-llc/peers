@@ -79,11 +79,11 @@ try {
   // A delivered HTML document cannot guarantee its packaged JS arrives. The
   // guard is a separate script: it says so, and Reload returns to the same page.
   const broken = await fx.connect(browser, { width: 320, height: 640, hash: "#/tasks",
-    init: (p) => p.route("**/web/client.js", (route) => route.abort("failed")),
+    init: (p) => p.route("**/web/client.js*", (route) => route.abort("failed")),
   });
   await broken.page.locator(".boot-error-card").waitFor({ timeout: 15_000 });
   assert.match(await broken.page.locator(".boot-error-card").innerText(), /didn't finish loading/);
-  await broken.page.unroute("**/web/client.js");
+  await broken.page.unroute("**/web/client.js*");
   await broken.page.getByRole("button", { name: "Reload" }).click();
   await broken.page.locator(".rooms-tasks").waitFor({ timeout: 15_000 });
   assert.equal(new URL(broken.page.url()).hash, "#/tasks");

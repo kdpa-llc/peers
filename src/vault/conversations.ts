@@ -170,6 +170,7 @@ export class Conversations {
   private readonly defaultUserId: () => string;
   private readonly usersFn: () => VaultUser[];
   private readonly exported = new Map<string, string>();
+  private readonly threadMeta = new Map<string, { bot_id: string; origin: Origin }>();
   readonly decisions: Decisions;
   private asks = new Map<string, Ask & { message_id: string; at: string }>();
   private readonly askGen = new Map<string, number>();
@@ -200,11 +201,22 @@ export class Conversations {
   }
 
   private row(threadId: string): Row | undefined {
-    return this.db.prepare("SELECT * FROM vault_threads WHERE thread_id = ?").get(threadId) as Row | undefined;
+    const r = this.db.prepare("SELECT * FROM vault_threads WHERE thread_id = ?").get(threadId) as Row | undefined;
+    if (r) this.threadMeta.set(r.thread_id, { bot_id: r.bot_id, origin: r.origin });
+    return r;
+  }
+
+  /** Fast immutable thread metadata lookup (bot_id + origin) without re-querying SQLite on streaming deltas. */
+  metaOf(threadId: string): { bot_id: string; origin: Origin } | undefined {
+    const cached = this.threadMeta.get(threadId);
+    if (cached) return cached;
+    const r = this.db.prepare("SELECT bot_id, origin FROM vault_threads WHERE thread_id = ?").get(threadId) as { bot_id: string; origin: Origin } | undefined;
+    if (r) this.threadMeta.set(threadId, r);
+    return r;
   }
 
   botOf(threadId: string): string | undefined {
-    return this.row(threadId)?.bot_id;
+    return this.metaOf(threadId)?.bot_id;
   }
 
   // ------------------------------------------------------------------ projects
@@ -282,6 +294,7 @@ export class Conversations {
       `INSERT OR IGNORE INTO vault_threads (thread_id, bot_id, origin, trigger_id, from_thread, seen_at, created_at)
        VALUES (?, ?, ?, ?, ?, NULL, ?)`,
     ).run(threadId, bot.def.id, opts.origin, opts.trigger_id ?? null, opts.from_thread ?? null, nowIso);
+    this.threadMeta.set(threadId, { bot_id: bot.def.id, origin: opts.origin });
     if (opts.origin !== "trigger" && opts.origin !== "mention" && opts.origin !== "handoff") {
       this.db.prepare(
         `INSERT INTO vault_thread_reads (user_id, thread_id, seen_at) VALUES (?, ?, ?)
@@ -414,7 +427,7 @@ export class Conversations {
   }> {
     const bot = this.registry.get(args.botId);
     if (!bot) throw new Error(`no bot ${args.botId}`);
-    const names = this.registry.list().filter((b) => !b.archived).map((b) => b.def.name);
+    const names = this.registry.list().filter((b) => !b.archived && !b.def.paused && !b.def.needs_review).map((b) => b.def.name);
     const others = (args.askMessageId ? [] : mentions(args.text, names)).map((n) => this.registry.byName(n))
       .filter((b): b is Bot => !!b && b.def.id !== bot.def.id);
     const body = withContext(args.text, { ...args.context, ...(others.length ? { alsoTo: others.map((b) => b.def.name) } : {}) }, args.speaker);
@@ -456,28 +469,34 @@ export class Conversations {
   /** Seed read receipts for a newly added user so existing threads do not appear unread (ADR 0014). */
   seedUserReads(userId: string, atIso: string): void {
     const rows = this.db.prepare("SELECT thread_id FROM vault_threads").all() as { thread_id: string }[];
+    if (!rows.length) return;
     const stmt = this.db.prepare(
       "INSERT OR IGNORE INTO vault_thread_reads (user_id, thread_id, seen_at) VALUES (?, ?, ?)",
     );
-    for (const { thread_id } of rows) {
-      const last = this.engine.thread(thread_id)?.lastRunAt;
-      const seen = last && last > atIso ? last : atIso;
-      stmt.run(userId, thread_id, seen);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const { thread_id } of rows) {
+        const last = this.engine.thread(thread_id)?.lastRunAt;
+        const seen = last && last > atIso ? last : atIso;
+        stmt.run(userId, thread_id, seen);
+      }
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try { this.db.exec("ROLLBACK"); } catch { /* already rolled back */ }
+      throw err;
     }
   }
 
-  view(threadId: string, userId = this.defaultUserId()): ThreadView | undefined {
-    const row = this.row(threadId);
-    if (!row) return undefined;
-    if (row.origin === "brief" && getUser(this.db, userId)?.role !== "owner") return undefined;
+  private buildView(row: Row, seen: string | undefined, isOwner: boolean, now: string): ThreadView | undefined {
+    this.threadMeta.set(row.thread_id, { bot_id: row.bot_id, origin: row.origin });
+    if (row.origin === "brief" && !isOwner) return undefined;
+    const threadId = row.thread_id;
     const t = this.engine.thread(threadId);
-    const now = this.now().toISOString();
     const lastRun = t?.lastRunAt;
     const state = t?.state ?? "idle";
     const archived = t?.archived ?? false;
     const activity = !archived && state === "working" ? this.engine.activity?.(threadId) : undefined;
     const ask = !archived && state !== "working" && state !== "waiting" ? this.asks.get(threadId) : undefined;
-    const seen = this.seenAt(threadId, userId);
     return {
       id: threadId,
       bot_id: row.bot_id,
@@ -498,21 +517,80 @@ export class Conversations {
     };
   }
 
+  view(
+    threadId: string,
+    userId = this.defaultUserId(),
+    preloaded?: { row: Row; seen: string | undefined; isOwner: boolean; now: string },
+  ): ThreadView | undefined {
+    if (preloaded) {
+      return this.buildView(preloaded.row, preloaded.seen, preloaded.isOwner, preloaded.now);
+    }
+    const row = this.row(threadId);
+    if (!row) return undefined;
+    const isOwner = row.origin === "brief" ? getUser(this.db, userId)?.role === "owner" : true;
+    if (!isOwner) return undefined;
+    const seen = this.seenAt(threadId, userId);
+    return this.buildView(row, seen, true, this.now().toISOString());
+  }
+
   list(botId: string, opts: { archived?: boolean } = {}, userId = this.defaultUserId()): ThreadView[] {
-    const rows = this.db.prepare("SELECT thread_id FROM vault_threads WHERE bot_id = ?").all(botId) as { thread_id: string }[];
-    return rows.map((r) => this.view(r.thread_id, userId)).filter((v): v is ThreadView => !!v && v.archived === !!opts.archived)
-      .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    const rows = this.db.prepare(
+      `SELECT t.thread_id, t.bot_id, t.origin, t.trigger_id, t.from_thread, t.seen_at, t.created_at,
+              r.seen_at AS user_seen_at
+       FROM vault_threads t
+       LEFT JOIN vault_thread_reads r ON r.thread_id = t.thread_id AND r.user_id = ?
+       WHERE t.bot_id = ?`,
+    ).all(userId, botId) as (Row & { user_seen_at: string | null })[];
+    if (!rows.length) return [];
+    const hasBrief = rows.some((r) => r.origin === "brief");
+    const isOwner = hasBrief ? getUser(this.db, userId)?.role === "owner" : true;
+    const now = this.now().toISOString();
+    const wantArchived = !!opts.archived;
+    const out: ThreadView[] = [];
+    for (const r of rows) {
+      const v = this.view(r.thread_id, userId, { row: r, seen: r.user_seen_at ?? undefined, isOwner, now });
+      if (v && v.archived === wantArchived) out.push(v);
+    }
+    return out.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   }
 
   all(userId = this.defaultUserId()): ThreadView[] {
-    const rows = this.db.prepare("SELECT thread_id FROM vault_threads").all() as { thread_id: string }[];
-    return rows.map((r) => this.view(r.thread_id, userId)).filter((v): v is ThreadView => !!v);
+    const rows = this.db.prepare(
+      `SELECT t.thread_id, t.bot_id, t.origin, t.trigger_id, t.from_thread, t.seen_at, t.created_at,
+              r.seen_at AS user_seen_at
+       FROM vault_threads t
+       LEFT JOIN vault_thread_reads r ON r.thread_id = t.thread_id AND r.user_id = ?`,
+    ).all(userId) as (Row & { user_seen_at: string | null })[];
+    if (!rows.length) return [];
+    const hasBrief = rows.some((r) => r.origin === "brief");
+    const isOwner = hasBrief ? getUser(this.db, userId)?.role === "owner" : true;
+    const now = this.now().toISOString();
+    const out: ThreadView[] = [];
+    for (const r of rows) {
+      const v = this.view(r.thread_id, userId, { row: r, seen: r.user_seen_at ?? undefined, isOwner, now });
+      if (v) out.push(v);
+    }
+    return out;
   }
 
   /** The newest conversation a trigger started, to keep its runs in one place. */
   triggerThread(botId: string, triggerId: string): ThreadView | undefined {
-    const rows = this.db.prepare("SELECT thread_id FROM vault_threads WHERE bot_id = ? AND trigger_id = ? ORDER BY created_at DESC").all(botId, triggerId) as { thread_id: string }[];
-    return rows.map((r) => this.view(r.thread_id)).find((v) => v && !v.archived);
+    const userId = this.defaultUserId();
+    const rows = this.db.prepare(
+      `SELECT t.thread_id, t.bot_id, t.origin, t.trigger_id, t.from_thread, t.seen_at, t.created_at,
+              r.seen_at AS user_seen_at
+       FROM vault_threads t
+       LEFT JOIN vault_thread_reads r ON r.thread_id = t.thread_id AND r.user_id = ?
+       WHERE t.bot_id = ? AND t.trigger_id = ?
+       ORDER BY t.created_at DESC`,
+    ).all(userId, botId, triggerId) as (Row & { user_seen_at: string | null })[];
+    if (!rows.length) return undefined;
+    const now = this.now().toISOString();
+    for (const r of rows) {
+      const v = this.view(r.thread_id, userId, { row: r, seen: r.user_seen_at ?? undefined, isOwner: true, now });
+      if (v && !v.archived) return v;
+    }
+    return undefined;
   }
 
   async messages(threadId: string): Promise<DisplayMessage[]> {
@@ -746,8 +824,23 @@ export class Conversations {
   }
 
   /** Open questions belonging to one agent, newest first. */
-  openAsksFor(botId: string): OpenAsk[] {
-    return this.openAsks().filter((a) => a.bot_id === botId);
+  openAsksFor(botId: string, threads?: readonly ThreadView[]): OpenAsk[] {
+    if (this.asks.size === 0) return [];
+    const byId = threads ? new Map(threads.map((t) => [t.id, t])) : undefined;
+    const out: OpenAsk[] = [];
+    for (const [threadId, entry] of this.asks) {
+      const v = byId ? byId.get(threadId) : this.view(threadId);
+      if (!v || v.bot_id !== botId || v.archived || v.state === "working" || v.state === "waiting") continue;
+      out.push({
+        bot_id: v.bot_id,
+        thread_id: threadId,
+        message_id: entry.message_id,
+        question: entry.question,
+        answers: [...entry.answers],
+        at: entry.at,
+      });
+    }
+    return out.sort((a, b) => b.at.localeCompare(a.at));
   }
 
   // ------------------------------------------------------------------ engine updates
@@ -818,8 +911,9 @@ function display(m: EngineMessage, origin: Origin): DisplayMessage {
     };
   }
   if (m.role === "system") return { id: m.id, role: "system", text: m.text, at: m.createdAt, streaming: false };
-  const role = origin === "trigger" ? "trigger" : "owner";
   const d = forDisplay(m.text);
+  // A person can follow up between automatic runs in the same conversation.
+  const role = origin === "trigger" && !d.author_id ? "trigger" : "owner";
   return {
     id: m.id,
     role,

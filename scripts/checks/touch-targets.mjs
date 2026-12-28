@@ -17,8 +17,8 @@ const STEP = 10_000;
 
 /** Screens reached through a control that one of the sizes may not have. Every other size must reach them. */
 const OPTIONAL = ["Chat (question card)", "Files (folder)", "History menu", "Chat More menu", "Chat composer menu", "Space More menu"];
-// A folding phone shows folders open in Files and the attach and mention buttons in the composer.
-const FOLD_WITHOUT = ["Files (folder)", "Chat composer menu"];
+// A folding cover phone shows the attach and mention buttons directly in the composer (no + composer menu).
+const FOLD_WITHOUT = ["Chat composer menu"];
 
 const VIEWPORTS = [
   { name: "phone 393x852", width: 393, height: 852, mode: "none", rail: "none", env: null, without: [] },
@@ -298,14 +298,8 @@ async function runViewport(browser, fx, vp, allFindings) {
     await page.keyboard.press("Escape");
     await page.locator(".rc-sheet").waitFor({ state: "detached", timeout: STEP });
 
-    // 4. Search
-    if (vp.rail !== "none") {
-      const railSearch = page.locator('.duo-rail-nav button[aria-label="Search"]');
-      if (await railSearch.count()) await railSearch.click();
-      else await page.keyboard.press("ControlOrMeta+k");
-    } else {
-      await page.locator('.rooms-home .room-tools button[aria-label="Search"]').first().click();
-    }
+    // 4. Search (in root header .room-tools across phone and Duo cover postures, ADR 0060)
+    await page.locator('.rooms-home .room-tools button[aria-label="Search"]').first().click();
     await page.locator(".palette .cb-input").waitFor({ timeout: STEP });
     await check("Search", ".palette");
     await page.keyboard.press("Escape");

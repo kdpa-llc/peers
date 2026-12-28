@@ -30,6 +30,7 @@ export type FileWriteRecord = {
 };
 export type FileDeleteInfo = { author: string; at: string };
 export type FileRow = { path: string; hash: string; size: number; mtime_ms: number; author: string; outside_scope: number; updated_at: string; hooks_pending?: number };
+export type HomeFileRow = FileRow & { seen_hash?: string | null };
 export type FileTrackerHook = {
   name: string;
   onWrite?: (rec: FileWriteRecord) => void;
@@ -71,27 +72,45 @@ export function seedUserBaselineSql(
   const stmt = db.prepare(
     "INSERT OR IGNORE INTO vault_user_seen (user_id, path, hash, seen_at) VALUES (?, ?, ?, ?)",
   );
-  for (const r of rows) {
-    let hash = r.hash;
-    const k = kindOf(r.path);
-    if (k === "page" || k === "text") {
-      const existingBlob = join(blobDir, hash);
-      if (!existsSync(existingBlob)) {
-        try {
-          const read = readVaultFileNoFollow(root, r.path, { maxBytes: MAX_FILE_BYTES });
-          if (read) {
-            hash = sha256(read.data);
-            if (read.data.length <= SEEN_LIMIT) {
-              const file = join(blobDir, hash);
-              if (!existsSync(file)) writeFileSync(file, read.data, { mode: 0o600 });
+  const runAll = (): void => {
+    for (const r of rows) {
+      let hash = r.hash;
+      const k = kindOf(r.path);
+      if (k === "page" || k === "text") {
+        const existingBlob = join(blobDir, hash);
+        if (!existsSync(existingBlob)) {
+          try {
+            const read = readVaultFileNoFollow(root, r.path, { maxBytes: MAX_FILE_BYTES });
+            if (read) {
+              hash = sha256(read.data);
+              if (read.data.length <= SEEN_LIMIT) {
+                const file = join(blobDir, hash);
+                if (!existsSync(file)) writeFileSync(file, read.data, { mode: 0o600 });
+              }
             }
+          } catch {
+            /* vanished on disk or symlink; keep recorded hash */
           }
-        } catch {
-          /* vanished on disk or symlink; keep recorded hash */
         }
       }
+      stmt.run(userId, r.path, hash, atIso);
     }
-    stmt.run(userId, r.path, hash, atIso);
+  };
+  let startedTx = false;
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    startedTx = true;
+  } catch {
+    /* caller may already hold a transaction */
+  }
+  try {
+    runAll();
+    if (startedTx) db.exec("COMMIT");
+  } catch (err) {
+    if (startedTx) {
+      try { db.exec("ROLLBACK"); } catch { /* already rolled back */ }
+    }
+    throw err;
   }
 }
 
@@ -326,7 +345,7 @@ export class FileTracker {
   }
 
   /** Reconcile the disk with what Peers knows. Returns the changes found. */
-  scan(): FileChange[] {
+  scan(opts?: { collectBaseline?: Map<string, { data: Buffer; hash: string }> }): FileChange[] {
     const unreadableDirs = new Set<string>();
     let rootListed = true;
     const listed = this.vault.files({
@@ -353,11 +372,53 @@ export class FileTracker {
 
     if (baseline) {
       const baselineAt = this.now().toISOString();
+      const ids = this.activeUserIds();
+      const userIds = ids.length ? ids : [this.defaultUserId()];
+      const insertFile = this.db.prepare(
+        `INSERT INTO vault_files (path, hash, size, mtime_ms, author, outside_scope, updated_at, hooks_pending) VALUES (?, ?, ?, ?, 'external', 0, ?, 0)
+         ON CONFLICT(path) DO UPDATE SET hash = excluded.hash, size = excluded.size, mtime_ms = excluded.mtime_ms,
+           author = excluded.author, outside_scope = excluded.outside_scope, updated_at = excluded.updated_at, hooks_pending = 0`,
+      );
+      const insertSeen = this.db.prepare(
+        `INSERT INTO vault_user_seen (user_id, path, hash, seen_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id, path) DO UPDATE SET hash = excluded.hash, seen_at = excluded.seen_at`,
+      );
+      const writtenBlobs = new Set<string>();
+      const collect = opts?.collectBaseline;
+      let collectedBytes = 0;
+      const MAX_COLLECT_BYTES = 64 * 1024 * 1024;
       this.db.exec("BEGIN IMMEDIATE");
       try {
         for (const f of listed) {
-          const c = this.record(f.path, { baseline: true, at: baselineAt, size: f.size, mtime: f.mtime, trustAncestors: true, fromScan: true });
-          if (c) out.push(c);
+          if (!isVisibleVaultFile(f.path, f.size)) continue;
+          let read: { data: Buffer; stat: { size: number; mtimeMs: number } } | undefined;
+          try {
+            read = readVaultFileNoFollow(this.root, f.path, { trustAncestors: true, maxBytes: MAX_FILE_BYTES });
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException | undefined)?.code;
+            if (!(err instanceof PolicyError || code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR")) {
+              this.logUnreadable("file", f.path, err);
+            }
+            continue;
+          }
+          if (!read || !isVisibleVaultFile(f.path, read.stat.size)) continue;
+          const { data } = read;
+          this.loggedUnreadableFiles.delete(f.path);
+          const hash = sha256(data);
+          insertFile.run(f.path, hash, f.size, f.mtime, baselineAt);
+          const k = kindOf(f.path);
+          if ((k === "page" || k === "text") && data.length <= SEEN_LIMIT) {
+            if (!writtenBlobs.has(hash)) {
+              const file = join(this.blobDir, hash);
+              if (!existsSync(file)) writeFileSync(file, data, { mode: 0o600 });
+              writtenBlobs.add(hash);
+            }
+            if (collect && collectedBytes + data.length <= MAX_COLLECT_BYTES) {
+              collect.set(f.path, { data, hash });
+              collectedBytes += data.length;
+            }
+          }
+          for (const uid of userIds) insertSeen.run(uid, f.path, hash, baselineAt);
         }
         this.db.exec("COMMIT");
       } catch (err) {
@@ -723,7 +784,7 @@ export class FileTracker {
       `INSERT INTO vault_user_seen (user_id, path, hash, seen_at) VALUES (?, ?, ?, ?)
        ON CONFLICT(user_id, path) DO UPDATE SET hash = excluded.hash, seen_at = excluded.seen_at`,
     ).run(userId, rel, hash, this.now().toISOString());
-    if (old?.hash) this.dropBlob(old.hash);
+    if (old?.hash) this.scheduleSeenDrop([old.hash]);
     return hash;
   }
 
@@ -777,18 +838,28 @@ export class FileTracker {
    * How a page differs from what the user last saw: undefined when it has been seen as it
    * is; `created` for a page they have never opened; hunks against the seen text otherwise.
    */
-  changeFor(rel: string, content: string, userId = this.defaultUserId()): { created: boolean; hunks: Hunk[]; author: string; at: string; outsideScope: boolean } | undefined {
-    const row = this.row(rel);
+  changeFor(
+    rel: string,
+    content: string,
+    userId = this.defaultUserId(),
+    preloaded?: { row?: FileRow; hash?: string },
+  ): { created: boolean; hunks: Hunk[]; author: string; at: string; outsideScope: boolean; seenHash?: string } | undefined {
+    const row = preloaded && "row" in preloaded ? preloaded.row : this.row(rel);
+    if (!row) return undefined;
     const seen = this.seenHash(rel, userId);
-    const hash = sha256(content);
-    if (seen === hash || !row) return undefined;
-    const before = seen ? this.seenContent(rel, userId) : "";
+    const hash = preloaded?.hash ?? sha256(content);
+    if (seen === hash) return undefined;
+    let before: string | undefined = "";
+    if (seen) {
+      try { before = readFileSync(join(this.blobDir, seen), "utf8"); } catch { before = undefined; }
+    }
     return {
       created: !seen,
       hunks: before === undefined ? [] : diffLines(before, content),
       author: row.author,
       at: row.updated_at,
       outsideScope: !!row.outside_scope,
+      ...(seen ? { seenHash: seen } : {}),
     };
   }
 
@@ -802,14 +873,14 @@ export class FileTracker {
 
   /** #24. Take both lists from the same viewer-scoped stream. A burst of
    * non-page changes must not exhaust the note budget. Never load file bodies. */
-  recentForHome(userId: string, hidden: (path: string) => boolean) {
+  recentForHome(userId: string, hidden: (path: string) => boolean): { files: HomeFileRow[]; notes: HomeFileRow[] | undefined } {
     const limit = 30;
-    const files: FileRow[] = [], notes: FileRow[] = [];
+    const files: HomeFileRow[] = [], notes: HomeFileRow[] = [];
     const rows = this.db.prepare(
-      `SELECT f.* FROM vault_files f LEFT JOIN vault_user_seen s ON s.path = f.path AND s.user_id = ?
+      `SELECT f.*, s.hash AS seen_hash FROM vault_files f LEFT JOIN vault_user_seen s ON s.path = f.path AND s.user_id = ?
        WHERE s.hash IS NULL OR s.hash != f.hash
        ORDER BY f.updated_at DESC, f.path`,
-    ).iterate(userId) as Iterable<FileRow>;
+    ).iterate(userId) as Iterable<HomeFileRow>;
     for (const row of rows) {
       const note = kindOf(row.path) === "page";
       if ((!note && files.length === limit) || hidden(row.path)) continue;
@@ -843,8 +914,23 @@ export class FileTracker {
 
   /** Mark everything as seen ("Mark all as seen" on Today). */
   seeAll(userId = this.defaultUserId()): number {
+    const list = this.unseen(10_000, userId);
+    if (!list.length) return 0;
     let n = 0;
-    for (const r of this.unseen(10_000, userId)) if (this.markSeen(r.path, undefined, userId)) n++;
+    const drops = new Set<string>();
+    this.db.exec("BEGIN IMMEDIATE");
+    // Keep the old copies until the new marks are stored: a rollback brings the old marks back.
+    this.deferredSeenDrops = drops;
+    try {
+      for (const r of list) if (this.markSeen(r.path, undefined, userId)) n++;
+      this.db.exec("COMMIT");
+    } catch (err) {
+      try { this.db.exec("ROLLBACK"); } catch { /* already rolled back */ }
+      throw err;
+    } finally {
+      this.deferredSeenDrops = null;
+    }
+    for (const hash of drops) this.dropBlob(hash);
     return n;
   }
 }

@@ -4,14 +4,15 @@ import { icon } from "../lib/icons.ts";
 import { api } from "../lib/api.ts";
 import { DUO_MODES, duoStatusSummary, type DuoPreference } from "../lib/duo.ts";
 import { ago } from "../lib/time.ts";
-import { fail, loadState, loadToday, loadTree, openInT3, saveBriefSettings, setDuoPreference, setTheme, store, toast, writeMorningBrief, type State, type Theme } from "../state.ts";
-import type { BriefSettings, BriefStart, Layout, ModelChoice, PushPrefs, PushStatus, UserInfo } from "../types.ts";
+import { clearT3Paired, fail, loadState, loadToday, loadTree, openInT3, saveBriefSettings, setDuoPreference, setTheme, store, toast, writeMorningBrief, type State, type Theme } from "../state.ts";
+import type { BriefSettings, BriefStart, Layout, ModelChoice, PushStatus, UserInfo } from "../types.ts";
 import { confirmDialog, formatEffort, skeletonLines, withButtonLoading } from "./common.ts";
 import { canUseConnections } from "../lib/connections.ts";
 import { settingsSections, themeLabel, type SectionId } from "../lib/account.ts";
 import { connectionsSection } from "./connections.ts";
 import { settingsView, takeRequestedSettingsSection } from "./account.ts";
 import { renderUsageToday, renderVaultUsageCard } from "./runs.ts";
+import { preferenceRevision, pushPreferences } from "./push-preferences.ts";
 import { openAgentChat } from "./today.ts";
 
 /** The section left open, kept while Settings rebuilds after a role change. */
@@ -66,15 +67,16 @@ function wireGroup<T extends string>(
   initial: T,
   onSelect: (value: T) => void,
   opts: { role: "radio" | "tab"; activeClass?: string } = { role: "radio" },
-): void {
+): (active: T) => void {
   const attr = opts.role === "tab" ? "aria-selected" : "aria-checked";
   const sync = (active: T): void => {
-    const hasMatch = items.some((item) => item.value === active);
+    const firstEnabled = items.findIndex((item) => !item.el.disabled);
+    const hasMatch = items.some((item) => !item.el.disabled && item.value === active);
     items.forEach((item, idx) => {
       const selected = item.value === active;
       item.el.setAttribute(attr, selected ? "true" : "false");
       if (opts.activeClass) item.el.classList.toggle(opts.activeClass, selected);
-      item.el.tabIndex = selected || (!hasMatch && idx === 0) ? 0 : -1;
+      item.el.tabIndex = (!item.el.disabled && (selected || (!hasMatch && idx === firstEnabled))) ? 0 : -1;
     });
   };
   const choose = (value: T, focusEl?: HTMLButtonElement): void => {
@@ -85,14 +87,21 @@ function wireGroup<T extends string>(
   items.forEach((item, idx) => {
     item.el.type = "button";
     item.el.setAttribute("role", opts.role);
-    item.el.addEventListener("click", () => choose(item.value));
+    item.el.addEventListener("click", () => { if (!item.el.disabled) choose(item.value); });
     item.el.addEventListener("keydown", (e: KeyboardEvent) => {
       if (!items.length) return;
+      const step = (start: number, delta: 1 | -1): number => {
+        for (let n = 0; n < items.length; n++) {
+          const i = (start + delta * n + items.length) % items.length;
+          if (!items[i]!.el.disabled) return i;
+        }
+        return -1;
+      };
       let nextIdx = -1;
-      if (e.key === "ArrowRight" || e.key === "ArrowDown") nextIdx = (idx + 1) % items.length;
-      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") nextIdx = (idx - 1 + items.length) % items.length;
-      else if (e.key === "Home") nextIdx = 0;
-      else if (e.key === "End") nextIdx = items.length - 1;
+      if (e.key === "ArrowRight" || e.key === "ArrowDown") nextIdx = step((idx + 1) % items.length, 1);
+      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") nextIdx = step((idx - 1 + items.length) % items.length, -1);
+      else if (e.key === "Home") nextIdx = step(0, 1);
+      else if (e.key === "End") nextIdx = step(items.length - 1, -1);
       if (nextIdx < 0) return;
       e.preventDefault();
       const target = items[nextIdx]!;
@@ -100,6 +109,7 @@ function wireGroup<T extends string>(
     });
   });
   sync(initial);
+  return sync;
 }
 
 function buildSettingsContent(s: State): {
@@ -198,22 +208,36 @@ function buildSettingsContent(s: State): {
     const model = h("select", { "aria-label": "Default model" }) as HTMLSelectElement;
     const effortGroup = h("div", { class: "chips", role: "radiogroup", "aria-label": "Default effort" });
     let models: ModelChoice[] = [];
+    let modelSaveTail = Promise.resolve();
+    let modelSaveVersion = 0;
+    let syncProvider: (active: string) => void = () => {};
 
-    const saveModel = async (): Promise<void> => {
-      try {
-        await api.patch("/api/settings", {
-          default_model: {
-            provider: providerVal,
-            ...(model.value ? { model: model.value } : {}),
-            ...(thinkingVal ? { thinking: thinkingVal } : {}),
-          },
-        });
-        dm.provider = providerVal;
-        dm.model = model.value || undefined;
-        dm.thinking = thinkingVal || undefined;
-        await loadState();
-        if (!disposed) toast("Default model saved");
-      } catch (err) { fail(err); }
+    const saveModel = (): void => {
+      const next = {
+        provider: providerVal,
+        ...(model.value ? { model: model.value } : {}),
+        ...(thinkingVal ? { thinking: thinkingVal } : {}),
+      };
+      const version = ++modelSaveVersion;
+      modelSaveTail = modelSaveTail.then(async () => {
+        if (disposed || version !== modelSaveVersion) return;
+        try {
+          await api.patch("/api/settings", { default_model: next });
+          dm.provider = next.provider;
+          dm.model = next.model;
+          dm.thinking = next.thinking;
+          await loadState();
+          if (!disposed && version === modelSaveVersion) toast("Default model saved");
+        } catch (err) {
+          if (disposed) return;
+          fail(err);
+          if (version === modelSaveVersion) {
+            providerVal = dm.provider ?? "claude";
+            syncProvider(providerVal);
+            fill();
+          }
+        }
+      });
     };
 
     const fillEfforts = (list: ModelChoice[]): void => {
@@ -246,10 +270,10 @@ function buildSettingsContent(s: State): {
       { value: "codex", el: h("button", { dataset: { tap: "extended" } }, "Codex") as HTMLButtonElement },
       { value: "antigravity", el: h("button", { dataset: { tap: "extended" } }, "Antigravity") as HTMLButtonElement },
     ];
-    wireGroup(providerItems, providerVal, (val) => {
+    syncProvider = wireGroup(providerItems, providerVal, (val) => {
       providerVal = val;
       fill();
-      void saveModel();
+      saveModel();
     });
     const providerGroup = h("div", { class: "seg", role: "radiogroup", "aria-label": "Default provider" },
       providerItems.map((i) => i.el));
@@ -257,7 +281,7 @@ function buildSettingsContent(s: State): {
     model.addEventListener("change", () => {
       const list = models.filter((m) => m.provider === providerVal);
       fillEfforts(list);
-      void saveModel();
+      saveModel();
     });
     const refreshModels = (): void => {
       void api.get<{ models: ModelChoice[] }>("/api/models").then((r) => { models = r.models; fill(); }).catch(() => fill());
@@ -300,7 +324,7 @@ function buildSettingsContent(s: State): {
               type: "button",
               class: "btn quiet small",
               onclick: (e: Event) => void withButtonLoading(e.currentTarget as HTMLButtonElement, () => {
-                try { localStorage.removeItem("peers.t3Paired"); } catch { /* private mode */ }
+                clearT3Paired();
                 return openInT3();
               }),
             }, "Sign in again")
@@ -379,14 +403,16 @@ function buildSettingsContent(s: State): {
       : h("p", { class: "muted" }, "No paired devices yet."));
   };
 
+  let devicesSeq = 0;
   const loadDevices = async (): Promise<void> => {
+    const seq = ++devicesSeq;
     try {
       const r = await api.get<{ devices: DeviceRow[]; current: string }>("/api/devices");
-      if (disposed) return;
+      if (disposed || seq !== devicesSeq) return;
       lastDevices = r;
       renderDevicesList(r);
     } catch (err) {
-      if (disposed) return;
+      if (disposed || seq !== devicesSeq) return;
       fail(err);
       showSkeletonError(devices, "Couldn't load devices.", () => {
         replace(devices, skeletonLines(["50%", "82%", "64%"], { compact: true, label: "Loading devices" }));
@@ -395,10 +421,12 @@ function buildSettingsContent(s: State): {
     }
   };
 
+  let usersSeq = 0;
   const loadUsers = async (): Promise<void> => {
+    const seq = ++usersSeq;
     try {
       const r = await api.get<{ users: UserInfo[]; current: UserInfo }>("/api/users");
-      if (disposed) return;
+      if (disposed || seq !== usersSeq) return;
       const prevMulti = knownUsersCount > 1;
       knownUsersCount = r.users.length;
       const current = r.current;
@@ -460,7 +488,7 @@ function buildSettingsContent(s: State): {
         : h("p", { class: "muted" }, "No people yet."));
       if (lastDevices && prevMulti !== (knownUsersCount > 1)) renderDevicesList(lastDevices);
     } catch (err) {
-      if (disposed) return;
+      if (disposed || seq !== usersSeq) return;
       fail(err);
       showSkeletonError(people, "Couldn't load people.", () => {
         replace(people, skeletonLines(["42%", "78%", "60%"], { compact: true, label: "Loading people" }));
@@ -817,14 +845,6 @@ function isIosBrowserNotStandalone(): boolean {
   return !standalone;
 }
 
-function browserTimeZone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
-}
-
 function notificationsView(
   isDisposed: () => boolean,
   onPausedChange?: (paused: boolean) => void,
@@ -833,7 +853,6 @@ function notificationsView(
   const host = h("div", { class: "push-settings" },
     skeletonLines(["46%", "78%", "62%"], { compact: true, label: "Loading notification settings" }));
 
-  const tz = browserTimeZone();
   let promptDismissed = false;
 
   const browserPushSubscription = async (): Promise<{ checked: boolean; hasSub: boolean }> => {
@@ -850,17 +869,8 @@ function notificationsView(
     }
   };
 
-  const render = (info: PushStatus, hasBrowserSub: boolean): void => {
+  const render = (info: PushStatus, hasBrowserSub: boolean, readAt: number): void => {
     if (isDisposed()) return;
-    let prefs: PushPrefs = {
-      asks: info.prefs.asks,
-      waiting: info.prefs.waiting,
-      replies: info.prefs.replies,
-      failures: info.prefs.failures,
-      ...(typeof info.prefs.brief === "boolean" ? { brief: info.prefs.brief } : {}),
-      quiet: info.prefs.quiet ? { ...info.prefs.quiet } : null,
-    };
-
     const iosNotInstalled = isIosBrowserNotStandalone();
     const hasPush = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
     const permission = hasPush ? Notification.permission : "default";
@@ -1027,139 +1037,16 @@ function notificationsView(
       : stateOn ? "On for this device"
       : "Off on this device");
 
-    const makeKindSwitch = (key: "asks" | "waiting" | "replies" | "failures" | "brief", label: string): HTMLElement => {
-      const sw = h("button", {
-        type: "button",
-        class: ["switch", prefs[key] && "on"],
-        role: "switch",
-        dataset: { tap: "extended", pushKind: key },
-        "aria-checked": prefs[key] ? "true" : "false",
-        "aria-label": label,
-        onclick: async () => {
-          const prev = prefs[key];
-          const next = !prev;
-          prefs = { ...prefs, [key]: next };
-          sw.classList.toggle("on", next);
-          sw.setAttribute("aria-checked", next ? "true" : "false");
-          try {
-            const res = await api.patch<{ prefs: PushPrefs }>("/api/push/prefs", { [key]: next });
-            if (!isDisposed() && res.prefs) prefs = res.prefs;
-          } catch (err) {
-            if (!isDisposed() && prev !== undefined) {
-              prefs = { ...prefs, [key]: prev };
-              sw.classList.toggle("on", prev);
-              sw.setAttribute("aria-checked", prev ? "true" : "false");
-            }
-            fail(err);
-          }
-        },
-      }) as HTMLButtonElement;
-      return h("div", { class: "switch-row" },
-        h("div", { class: "switch-info" }, h("div", { class: "switch-label" }, label)),
-        sw);
-    };
-
-    const switches = h("div", { class: ["push-switches", unavailable && "is-unavailable"] },
-      unavailable ? h("p", { class: "push-paused-note" }, "Saved preferences — delivery is paused until notifications are enabled.") : null,
-      makeKindSwitch("asks", "An agent asks a question"),
-      makeKindSwitch("waiting", "An agent needs your OK"),
-      makeKindSwitch("replies", "An agent replied"),
-      makeKindSwitch("failures", "A run failed"),
-      typeof prefs.brief === "boolean" ? makeKindSwitch("brief", "Morning brief") : null);
-
-    let quietEnabled = Boolean(prefs.quiet);
-    const fromInput = h("input", {
-      type: "time",
-      value: prefs.quiet?.from ?? "22:00",
-      disabled: !quietEnabled,
-      "aria-label": "Quiet hours from",
-    }) as HTMLInputElement;
-    const toInput = h("input", {
-      type: "time",
-      value: prefs.quiet?.to ?? "07:00",
-      disabled: !quietEnabled,
-      "aria-label": "Quiet hours to",
-    }) as HTMLInputElement;
-    const tzText = h("p", { class: "push-quiet-tz" }, `Time zone: ${tz}`);
-
-    const quietFields = h("div", { class: ["push-quiet-fields", !quietEnabled && "is-off"] },
-      h("div", { class: "field" }, h("label", null, "From"), fromInput),
-      h("div", { class: "field" }, h("label", null, "To"), toInput));
-
-    const syncQuietUi = (): void => {
-      quietSw.classList.toggle("on", quietEnabled);
-      quietSw.setAttribute("aria-checked", quietEnabled ? "true" : "false");
-      fromInput.disabled = !quietEnabled;
-      toInput.disabled = !quietEnabled;
-      quietFields.classList.toggle("is-off", !quietEnabled);
-    };
-
-    const saveQuiet = async (enabled: boolean): Promise<void> => {
-      const from = fromInput.value || "22:00";
-      const to = toInput.value || "07:00";
-      if (enabled && from === to) {
-        toast("Quiet hours start and end must be different", { error: true });
-        return;
-      }
-      const prevQuiet = prefs.quiet;
-      const prevEnabled = quietEnabled;
-      quietEnabled = enabled;
-      syncQuietUi();
-      try {
-        const res = await api.patch<{ prefs: PushPrefs }>("/api/push/prefs", {
-          quiet: enabled ? { from, to, tz } : null,
-        });
-        if (!isDisposed() && res.prefs) {
-          prefs = res.prefs;
-          quietEnabled = Boolean(res.prefs.quiet);
-          syncQuietUi();
-        }
-      } catch (err) {
-        if (!isDisposed()) {
-          prefs = { ...prefs, quiet: prevQuiet };
-          quietEnabled = prevEnabled;
-          if (prevQuiet) {
-            fromInput.value = prevQuiet.from;
-            toInput.value = prevQuiet.to;
-          }
-          syncQuietUi();
-        }
-        fail(err);
-      }
-    };
-
-    const quietSw = h("button", {
-      type: "button",
-      class: ["switch", quietEnabled && "on"],
-      role: "switch",
-      dataset: { tap: "extended", pushQuiet: "1" },
-      "aria-checked": quietEnabled ? "true" : "false",
-      "aria-label": "Quiet hours",
-      onclick: () => void saveQuiet(!quietEnabled),
-    }) as HTMLButtonElement;
-
-    fromInput.addEventListener("change", () => { if (quietEnabled) void saveQuiet(true); });
-    toInput.addEventListener("change", () => { if (quietEnabled) void saveQuiet(true); });
-
-    const quietBlock = h("div", { class: ["push-quiet", unavailable && "is-unavailable"] },
-      h("div", { class: "switch-row" },
-        h("div", { class: "switch-info" },
-          h("div", { class: "switch-label" }, "Quiet hours"),
-          h("span", { class: "switch-desc" }, "Hold notifications until quiet hours end.")),
-        quietSw),
-      quietFields,
-      tzText);
-
     replace(host,
       stateLine,
       errorLine,
       actions.length ? h("div", { class: "push-actions" }, ...actions) : null,
-      switches,
-      quietBlock);
+      pushPreferences(info.prefs, unavailable, readAt));
   };
 
   const load = async (): Promise<void> => {
     try {
+      const readAt = preferenceRevision();
       let info = await api.get<PushStatus>("/api/push");
       if (isDisposed()) return;
       // WebKit can stall the whole page querying PushManager on an unpaired
@@ -1175,7 +1062,7 @@ function notificationsView(
         const { last_error: _ignored, ...rest } = info;
         info = { ...rest, subscribed: false };
       }
-      render(info, browserSub.hasSub);
+      render(info, browserSub.hasSub, readAt);
     } catch (err) {
       if (isDisposed()) return;
       fail(err);
@@ -1216,14 +1103,18 @@ function signInView(onSignedInChange?: () => void): { el: HTMLElement; dispose: 
     skeletonLines(["48%", "76%"], { compact: true, label: "Checking sign-ins" }));
   let timer: number | undefined;
   let disposed = false;
+  let loadSeq = 0;
+  let lastSig: string | null = null;
+  const codeDrafts = new Map<string, string>();
   const prevSignedIn = new Map<string, boolean>();
   const prevLoginStatus = new Map<string, string | undefined>();
   const load = async (): Promise<void> => {
     clearTimeout(timer);
     if (disposed || (!host.isConnected && timer !== undefined)) return;
+    const seq = ++loadSeq;
     try {
       const r = await api.get<{ providers: Agent[] }>("/api/providers");
-      if (disposed) return;
+      if (disposed || seq !== loadSeq) return;
       let becameSignedIn = false;
       for (const a of r.providers) {
         const prev = prevSignedIn.get(a.provider);
@@ -1233,15 +1124,36 @@ function signInView(onSignedInChange?: () => void): { el: HTMLElement; dispose: 
         }
         prevSignedIn.set(a.provider, a.signed_in);
         prevLoginStatus.set(a.provider, a.login?.status);
+        if (!a.login?.needs_code) codeDrafts.delete(a.provider);
       }
       if (becameSignedIn) onSignedInChange?.();
-      replace(host, r.providers.map(row));
+      const sig = JSON.stringify(r.providers);
+      if (sig !== lastSig) {
+        // Keep focus and typed OAuth code if the provider state changed while editing.
+        const focused = document.activeElement instanceof HTMLInputElement && host.contains(document.activeElement)
+          ? {
+              provider: document.activeElement.dataset.signinCodeProvider ?? "",
+              start: document.activeElement.selectionStart,
+              end: document.activeElement.selectionEnd,
+            }
+          : null;
+        lastSig = sig;
+        replace(host, r.providers.map(row));
+        if (focused?.provider) {
+          const next = host.querySelector<HTMLInputElement>(`input[data-signin-code-provider="${CSS.escape(focused.provider)}"]`);
+          if (next) {
+            next.focus({ preventScroll: true });
+            if (focused.start !== null && focused.end !== null) next.setSelectionRange(focused.start, focused.end);
+          }
+        }
+      }
       // While a sign-in waits, look again; it finishes on another device or tab.
       if (r.providers.some((a) => a.login?.status === "waiting" || a.login?.status === "starting")) timer = window.setTimeout(() => void load(), 2000);
     } catch (err) {
-      if (disposed) return;
+      if (disposed || seq !== loadSeq) return;
       fail(err);
       showSkeletonError(host, "Couldn't check sign-ins.", () => {
+        lastSig = null;
         replace(host,
           h("p", { class: "muted" }, h("span", { class: "shimmer-text" }, "Checking sign-ins…")),
           skeletonLines(["48%", "76%"], { compact: true, label: "Checking sign-ins" }));
@@ -1258,6 +1170,7 @@ function signInView(onSignedInChange?: () => void): { el: HTMLElement; dispose: 
   const cancel = async (p: Agent["provider"]): Promise<void> => {
     try {
       await api.post(`/api/providers/${p}/cancel`);
+      codeDrafts.delete(p);
       await load();
     } catch (err) { fail(err); }
   };
@@ -1289,7 +1202,16 @@ function signInView(onSignedInChange?: () => void): { el: HTMLElement; dispose: 
         const placeholder = a.provider === "antigravity"
           ? "Paste the code or callback URL"
           : "Paste the code from the page";
-        codeInput = h("input", { placeholder, "aria-label": "Sign-in code", autocomplete: "off" }) as HTMLInputElement;
+        codeInput = h("input", {
+          placeholder,
+          "aria-label": "Sign-in code",
+          autocomplete: "off",
+          dataset: { signinCodeProvider: a.provider },
+          value: codeDrafts.get(a.provider) ?? "",
+          oninput: () => {
+            if (codeInput) codeDrafts.set(a.provider, codeInput.value);
+          },
+        }) as HTMLInputElement;
         const submitBtn = h("button", { type: "button", class: "btn primary" }, "Sign in") as HTMLButtonElement;
         const submit = async (): Promise<void> => {
           if (!codeInput?.value.trim()) return;
@@ -1297,6 +1219,7 @@ function signInView(onSignedInChange?: () => void): { el: HTMLElement; dispose: 
             try {
               await api.post(`/api/providers/${a.provider}/code`, { code: codeInput!.value.trim() });
               codeInput!.value = "";
+              codeDrafts.delete(a.provider);
               toast("Checking the code…");
               await load();
             } catch (err) { fail(err); }

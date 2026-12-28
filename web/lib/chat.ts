@@ -1,7 +1,22 @@
 /**
  * Pure rules for the phone chat form and shared chat composer (LAYOUT.md C15.3).
  */
-import type { BotStatus, ThreadView } from "../types.ts";
+import type { BotStatus, ChatAttachment, ThreadView } from "../types.ts";
+
+/** The agent can be waiting in a different conversation (#11). The live
+ * status and this reader's list arrive separately. Only link when they agree. */
+export function otherWaitingChats(
+  bot: Pick<BotStatus, "id" | "active_threads" | "needs_review" | "paused" | "archived">,
+  threads: readonly Pick<ThreadView, "id" | "bot_id" | "archived" | "state">[],
+  selected: string | null,
+): string[] {
+  if (!selected || bot.needs_review || bot.paused || bot.archived) return [];
+  const waiting = new Set(bot.active_threads?.filter(t => t.state === "waiting").map(t => t.thread_id));
+  if (!waiting.size || waiting.has(selected)) return [];
+  const visible = threads.filter(t => !t.archived && t.bot_id === bot.id && t.state === "waiting");
+  return visible.length === waiting.size && visible.every(t => waiting.has(t.id))
+    ? visible.map(t => t.id) : [];
+}
 
 type PhoneAlertInput = {
   bot: Pick<BotStatus, "state" | "needs_review" | "open_asks" | "last_error" | "paused">;
@@ -156,36 +171,97 @@ export function shouldOpenCreatedThread(origin: string, current: string | null):
 }
 
 type FailedSend = { order: number; text: string };
-type StoredChatDraft = MergedChatDraft & { restored: FailedSend[] };
+export const MAX_CHAT_FILES = 6;
+type DraftFile = { file: ChatAttachment; order?: number } | { file?: undefined; thread: string; order?: undefined };
+const NO_FILES: readonly DraftFile[] = [];
+type StoredChatDraft = MergedChatDraft & { restored: FailedSend[]; files: readonly DraftFile[] };
 
-/** Composer text and selection, owned by the conversation that was open when it was typed. */
+function mergeFiles(first: readonly DraftFile[], second: readonly DraftFile[]): readonly DraftFile[] {
+  if (!first.length) return second;
+  if (!second.length) return first;
+  // A retry can fail after more files have been picked. Keep every file and
+  // order failed sends by when they started, even if responses arrived reversed.
+  const seen = new Set<string>();
+  return [...first, ...second].filter(({ file }) => {
+    if (!file) return true;
+    if (seen.has(file.id)) return false;
+    seen.add(file.id);
+    return true;
+  }).sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER));
+}
+
+/** Text, selection and files belong to the originating conversation (#11). */
 export class ChatDrafts {
   private readonly byBot = new Map<string, Map<string, StoredChatDraft>>();
+
+  has(bot: string, thread: string): boolean {
+    return this.byBot.get(bot)?.has(thread) ?? false;
+  }
 
   read(bot: string, thread: string | null): MergedChatDraft {
     const draft = thread ? this.byBot.get(bot)?.get(thread) : undefined;
     return { text: draft?.text ?? "", selectionStart: draft?.selectionStart ?? 0, selectionEnd: draft?.selectionEnd ?? 0 };
   }
 
-  save(bot: string, thread: string, draft: MergedChatDraft): void {
+  files(bot: string, thread: string | null): readonly DraftFile[] {
+    return (thread && this.byBot.get(bot)?.get(thread)?.files) || NO_FILES;
+  }
+
+  private write(bot: string, thread: string, draft: StoredChatDraft): void {
     let drafts = this.byBot.get(bot);
-    if (!draft.text) {
+    if (!draft.text && !draft.files.length) {
       drafts?.delete(thread);
+      if (!drafts?.size) this.byBot.delete(bot);
       return;
     }
     if (!drafts) {
       drafts = new Map();
       this.byBot.set(bot, drafts);
     }
+    drafts.set(thread, draft);
+  }
+
+  private setFiles(bot: string, thread: string, files: readonly DraftFile[]): void {
+    const draft = this.byBot.get(bot)?.get(thread) ?? { ...this.read(bot, thread), restored: [] };
+    this.write(bot, thread, { ...draft, files: files.length ? files : NO_FILES });
+  }
+
+  /** Reserve the batch before any await. Each completion follows its own
+   * pending slot if the first message gives the draft a permanent ID. */
+  reserveUploads(bot: string, thread: string, count: number): ((file?: ChatAttachment) => void)[] {
+    const files = this.files(bot, thread);
+    const size = Math.max(0, Math.min(count, MAX_CHAT_FILES - files.length));
+    if (!size) return [];
+    const pending = Array.from({ length: size }, () => ({ thread }));
+    this.setFiles(bot, thread, [...files, ...pending]);
+    return pending.map(slot => file => {
+      const current = this.files(bot, slot.thread);
+      if (!current.includes(slot)) return;
+      const next = file && !current.some(item => item.file?.id === file.id)
+        ? current.map(item => item === slot ? { file } : item)
+        : current.filter(item => item !== slot);
+      this.setFiles(bot, slot.thread, next);
+    });
+  }
+
+  removeFile(bot: string, thread: string, id: string): void {
+    this.setFiles(bot, thread, this.files(bot, thread).filter(item => item.file?.id !== id));
+  }
+
+  clearFiles(bot: string, thread: string): void {
+    this.setFiles(bot, thread, NO_FILES);
+  }
+
+  save(bot: string, thread: string, draft: MergedChatDraft): void {
     // Keep the relative order of restored sends while their prefix is still intact.
     const restored = [];
     let rest = draft.text;
-    for (const sent of drafts.get(thread)?.restored ?? []) {
+    for (const sent of this.byBot.get(bot)?.get(thread)?.restored ?? []) {
       if (rest !== sent.text && !rest.startsWith(`${sent.text}\n\n`)) break;
       restored.push(sent);
       rest = rest.slice(sent.text.length + 2);
     }
-    drafts.set(thread, { ...draft, restored });
+    this.write(bot, thread, { ...draft, restored, files: this.files(bot, thread) });
   }
 
   localThreads(bot: string): string[] {
@@ -199,15 +275,20 @@ export class ChatDrafts {
     if (!drafts || !draft || from === to) return;
     const existing = drafts.get(to);
     drafts.delete(from);
+    for (const item of draft.files) if (!item.file) item.thread = to;
     if (!existing) {
       drafts.set(to, draft);
       return;
     }
     const merged = mergeFailedChatDraft(existing.text, draft.text, existing.selectionStart, existing.selectionEnd);
-    drafts.set(to, { ...merged, restored: draft.restored });
+    drafts.set(to, { ...merged, restored: draft.restored, files: mergeFiles(draft.files, existing.files) });
   }
 
-  restore(bot: string, thread: string, failed: string, order: number): void {
+  restore(bot: string, thread: string, failed: string, order: number, files?: readonly ChatAttachment[]): void {
+    if (files?.length) {
+      this.setFiles(bot, thread, mergeFiles(files.map(file => ({ file, order })), this.files(bot, thread)));
+    }
+    if (!failed) return;
     const draft = this.read(bot, thread);
     const restored = this.byBot.get(bot)?.get(thread)?.restored ?? [];
     const earlier = restored.filter((send) => send.order < order);
@@ -305,6 +386,17 @@ export function workPhase(input: WorkPhaseInput): WorkPhase {
     && input.now - input.lastSendAt < SENDING_GRACE_MS;
   if (pendingSend || recentSend) return "sending";
   return "none";
+}
+
+/** Preserve the line breaks of short instructions. Longer ones get a single
+ * excerpt with an explicit control for revealing the original in the thread. */
+export function triggerExcerpt(text: string): string | undefined {
+  if (text.length <= 400 && text.split("\n", 7).length < 7) return undefined;
+  const flat = text.replace(/\s+/g, " ").trim();
+  const head = /^.{0,160}/u.exec(flat)![0];
+  if (head.length === flat.length) return flat;
+  const lastSpace = head.lastIndexOf(" ");
+  return (lastSpace > 96 && flat[head.length] !== " " ? head.slice(0, lastSpace) : head.trimEnd()) + "…";
 }
 
 /** Trim live thinking text to its last ~maxChars on a clean word boundary for inline preview. */

@@ -22,7 +22,6 @@ import { VaultApp } from "../src/vault/app.ts";
 import { DemoEngine } from "../src/vault/engine.ts";
 import { VaultServer } from "../src/vault/server.ts";
 import {
-  countNeeds,
   createVapidToken,
   encryptPushPayload,
   generateVapidKeys,
@@ -834,16 +833,16 @@ test("quiet hours with fixed clock: crosses midnight (22:00 to 07:00), sends one
         await fx.app.push.flush();
         assert.equal(deliveries.length, 0, "nothing sent at 02:00 across midnight during quiet hours");
 
-        // Advance to 07:00 UTC (quiet hours end): tick kicks off ONE summary ("2 things need you") without blocking
+        // Advance to 07:00 UTC (quiet hours end): tick kicks off ONE summary ("2 updates in Peers") without blocking
         fx.clock.advance(5 * 3600_000);
         await fx.app.tick();
         await fx.app.push.whenIdle();
         assert.equal(deliveries.length, 1, "one summary notification when quiet hours end");
         assert.equal(deliveries[0]!.kind, "summary");
-        assert.equal(deliveries[0]!.title, "2 things need you");
+        assert.equal(deliveries[0]!.title, "2 updates in Peers");
         assert.equal(deliveries[0]!.url, "/#/today");
         assert.equal(deliveries[0]!.tag, "peers-quiet-summary");
-        assert.equal(deliveries[0]!.badge, 2);
+        assert.equal(deliveries[0]!.badge, 0, "#37 two ordinary replies notify without adding decisions");
 
         // Subsequent ticks & flushes do NOT resend the summary or the quiet-hours items
         fx.clock.advance(5 * 60_000);
@@ -1477,6 +1476,61 @@ test("F1-5: a failure is not told again after archiving and unarchiving the conv
   );
 });
 
+test("#37 device badges respect reader, approval access and reviews beyond the first page", async (t) => {
+  const sub = makeSubscriber();
+  const delivered: PushPayload[] = [];
+  await withLocalPushServer(
+    (req, res) => {
+      delivered.push(JSON.parse(decryptAes128Gcm(req.body, sub.uaPrivate, sub.uaPublic, sub.auth).toString("utf8")));
+      res.writeHead(201);
+      res.end();
+    },
+    async (baseUrl) => {
+      const extraFiles: Record<string, string> = { "Hidden/Private.md": "Hidden" };
+      for (let i = 0; i < 70; i++) extraFiles[`Projects/Alpha/Flag${i}.md`] = "Changed";
+      const fx = await makePushVault({ allowedHosts: [baseUrl], burstMs: 60_000, extraFiles });
+      try {
+        const { app } = fx;
+        const owner = app.primaryOwnerId;
+        const member = app.createUser("Jo", "member").id;
+        const other = app.createUser("Sam", "owner").id;
+        app.updateLayout({ ...app.layout, hidden: ["Hidden"] });
+        app.updateBot(botFor(app, "Projects/Beta"), { needs_review: true });
+        await app.conversations.hold(app.requireBot(botFor(app, "Projects/Alpha")), "waiting");
+        await app.conversations.hold(app.requireBot(botFor(app, "Areas/Finances")), "replied");
+        app.db.exec("DELETE FROM vault_user_seen");
+        app.db.exec("UPDATE vault_files SET outside_scope=1, author='vault' WHERE path GLOB 'Projects/Alpha/Flag*.md' OR path='Hidden/Private.md'");
+        const home = app.today(owner).needs_you as { outside_scope: { path: string; hash: string }[]; outside_remaining: number };
+        assert.equal(home.outside_scope.length, 60);
+        assert.equal(home.outside_remaining, 10);
+        for (const id of [owner, member, other]) {
+          fx.registerDevice(id, id);
+          app.push.subscribe(id, id, { endpoint: `${baseUrl}/${id}`, keys: sub.keys }, { enforceStandardHosts: false });
+        }
+        const check = async (id: string, expected: number) => {
+          assert.equal((await app.push.sendTest(id, id)).ok, true);
+          const payload = delivered.pop()!;
+          assert.equal(payload.kind, "test");
+          assert.equal(payload.badge, expected);
+          assert.doesNotMatch(JSON.stringify(payload), /Hidden|Private|Proposal|Flag/);
+        };
+        await check(owner, 71);
+        await check(member, 70);
+        const first = home.outside_scope[0]!;
+        assert.ok(app.markSeen(first.path, first.hash, member));
+        await check(member, 69);
+        await check(owner, 71);
+        t.mock.getter(app, "t3Available", () => true);
+        t.mock.method(app.assistants.proposals, "list", (id: string) => id === owner
+          ? [{ id: "p", path: "Private.md", summary: "Proposal", state: "pending" }] : []);
+        await check(owner, 73);
+        await check(other, 72);
+        await check(member, 69);
+      } finally { await fx.close(); }
+    },
+  );
+});
+
 test("F1-6: one push check builds each conversation view once, matches Home badge count, and caches thread-state misses for the check", async () => {
   const deliveries: PushPayload[] = [];
   const subOwner = makeSubscriber();
@@ -1534,11 +1588,15 @@ test("F1-6: one push check builds each conversation view once, matches Home badg
           assert.equal(buildsByThread.get(id), 1, `conversation ${id} should be built exactly once`);
         }
 
-        const expectedBadge = countNeeds(fx.app.today(owner));
+        const needs = fx.app.today(owner).needs_you as Record<string, unknown[]>;
+        assert.equal(needs.replies!.length, 2);
+        assert.equal(needs.waiting!.length, 1);
+        assert.equal(fx.app.t3Available, false);
+        const expectedBadge = needs.asks!.length + needs.failures!.length + needs.review!.length;
+        assert.equal(expectedBadge, 3, "#37 one question, a failure and a definition review");
         assert.ok(deliveries.length >= 4, "delivered notifications for the new items");
-        assert.ok(expectedBadge >= 6, `badge includes both thread needs and non-thread needs (${expectedBadge})`);
         for (const d of deliveries) {
-          assert.equal(d.badge, expectedBadge, "badge count computed from existing thread list matches today().needs_you");
+          assert.equal(d.badge, expectedBadge, "the badge counts actionable items only");
         }
 
         // Now add a second subscribed user so one check evaluates 2 users over the same threads:
@@ -1727,8 +1785,8 @@ for (const scenario of ["when written", "at the end of quiet hours", "with the r
         if (quiet) app.push.updatePrefs(owner, { quiet: { from: "22:00", to: "07:00", tz: "UTC" } });
         if (off) app.push.updatePrefs(owner, { brief: false });
         app.updateSettings({ brief: { enabled: true, at: "07:00" } });
-        const badge = countNeeds(app.today());
-        assert.ok(badge > 0, "exercise a nonzero badge and a quiet summary that would normally send");
+        app.updateBot(botFor(app, "Projects/Beta"), { needs_review: true });
+        const badge = 1; // #37 the definition review counts, the wait without T3 access does not.
         assert.equal(await app.morningBrief.start(true), "started");
         await fx.settle();
         await app.morningBrief.tick();
@@ -1770,3 +1828,29 @@ for (const scenario of ["when written", "at the end of quiet hours", "with the r
     });
   });
 }
+
+test("sendWebPush classifies oversized (>8KB) 410 Gone responses as gone instead of transient", async () => {
+  const sub = makeSubscriber();
+  await withLocalPushServer(
+    (_req, res) => {
+      res.writeHead(410, { "content-type": "text/html" });
+      res.end("x".repeat(20_000));
+    },
+    async (baseUrl) => {
+      const fx = await makePushVault({ allowedHosts: [baseUrl] });
+      try {
+        const owner = fx.app.primaryOwnerId;
+        const alphaId = botFor(fx.app, "Projects/Alpha");
+        fx.registerDevice("dev-big-410", owner);
+        fx.app.push.subscribe("dev-big-410", owner, { endpoint: `${baseUrl}/gone-big`, keys: sub.keys }, { enforceStandardHosts: false });
+        fx.clock.advance(1_000);
+        await fx.app.send({ botId: alphaId, text: "Trigger big 410" });
+        await fx.settle();
+        await fx.app.push.flush();
+        assert.equal(fx.app.push.isSubscribed("dev-big-410"), false, "oversized 410 body must still remove expired subscription");
+      } finally {
+        await fx.close();
+      }
+    },
+  );
+});

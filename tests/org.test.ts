@@ -6,6 +6,11 @@ import { join } from "node:path";
 import { plainText, type MdBlock } from "../src/vault/markdown.ts";
 import { orgLinkTarget, orgTasks, parseOrg, parseOrgInline } from "../src/vault/org.ts";
 import { locate } from "../src/vault/annotations.ts";
+import { pageTasks } from "../src/vault/apps.ts";
+import { applyTaskAction } from "../src/vault/task-actions.ts";
+import { citesOf, wikiResolver } from "../src/vault/citations.ts";
+import { extractPageHeading } from "../src/vault/search.ts";
+import { displayName } from "../src/vault/bots.ts";
 import { makeVault } from "./helpers.ts";
 
 const PROJECT = `#+TITLE: Kitchen Renovation
@@ -128,6 +133,126 @@ test("notes on an Org page are sent with their Org lines and applied", async () 
     writeFileSync(join(fx.root, "Projects/Kitchen/Notes.org"), "* Grout colour\nWarm grey.\n");
     fx.app.scan();
     assert.ok(fx.app.search("warm grey").some((x) => x.path === "Projects/Kitchen/Notes.org"));
+  } finally {
+    await fx.close();
+  }
+});
+
+test("Org habits, non-English weekdays, ARCHIVE/COMMENT subtrees, tables, drawers, comments, links, and Org-roam headers", async () => {
+  // 1. Org-habit range repeaters advance instead of closing as DONE.
+  const habit = "* TODO Exercise\nSCHEDULED: <2026-11-09 Mon .+1d/3d>\n";
+  const habitTasks = pageTasks("Habits.org", parseOrg(habit).blocks);
+  assert.equal(habitTasks[0]?.repeater, ".+1d/3d");
+  const habitDone = applyTaskAction(habit, "Habits.org", { action: "done", line: 1, title: "Exercise" }, {
+    now: new Date("2026-11-09T10:00:00Z"), tz: "UTC",
+  });
+  assert.ok(habitDone.ok && habitDone.repeated);
+  assert.match(habitDone.text, /^\* TODO Exercise\nSCHEDULED: <2026-11-10 Tue \.\+1d\/3d>\n$/);
+
+  // 2. Non-English & dotted weekday names do not get corrupted when updating timestamps.
+  const jp = "* TODO Call\nSCHEDULED: <2026-11-09 月 10:00 +1w>\n";
+  const jpDone = applyTaskAction(jp, "Plan.org", { action: "done", line: 1, title: "Call" }, {
+    now: new Date("2026-11-09T10:00:00Z"), tz: "UTC",
+  });
+  assert.ok(jpDone.ok && jpDone.repeated);
+  assert.match(jpDone.text, /SCHEDULED: <2026-11-16 Mon 10:00 \+1w>/);
+  const es = "* TODO Review\nSCHEDULED: <2026-11-09 lun. 10:00>\n";
+  const esMoved = applyTaskAction(es, "Plan.org", { action: "postpone", line: 1, title: "Review", date: "2026-11-12" });
+  assert.ok(esMoved.ok);
+  assert.match(esMoved.text, /SCHEDULED: <2026-11-12 Thu 10:00>/);
+
+  // 3. :ARCHIVE: and COMMENT subtrees are excluded from active pageTasks.
+  const archivedDoc = [
+    "* Active",
+    "** TODO Keep me",
+    "* Old :ARCHIVE:",
+    "** TODO Archived task",
+    "- [ ] Archived box",
+    "* COMMENT Draft ideas",
+    "** TODO Secret draft",
+    "- [ ] Draft box",
+    "* Next active",
+    "** TODO Also keep",
+  ].join("\n");
+  assert.deepEqual(pageTasks("Work.org", parseOrg(archivedDoc).blocks).map((t) => t.title), ["Keep me", "Also keep"]);
+
+  // 4. #+BEGIN_COMMENT is hidden; unclosed :note: does not swallow a later :LOGBOOK: drawer.
+  const commentAndDrawer = [
+    "* Section",
+    "#+BEGIN_COMMENT",
+    "Hidden note",
+    "#+END_COMMENT",
+    ":note:",
+    "Important text",
+    ":LOGBOOK:",
+    "- Logged entry",
+    ":END:",
+  ].join("\n");
+  const cdDoc = parseOrg(commentAndDrawer);
+  assert.equal(cdDoc.blocks.some((b) => b.t === "code"), false);
+  assert.ok(cdDoc.blocks.some((b) => b.t === "para" && plainText(b.c).includes("Important text")));
+  const logbook = cdDoc.blocks.find((b) => b.t === "drawer");
+  assert.equal(logbook?.t === "drawer" ? logbook.name : null, "LOGBOOK");
+
+  // 5. Org tables keep +/- data rows and pipes inside =code=.
+  const tblSrc = "| Opt | Score | Expr |\n|-----+-------+------|\n| +   | -     | =a|b= |\n| -   | -     | ~c|d~ |\n";
+  const [tbl] = parseOrg(tblSrc).blocks;
+  assert.equal(tbl?.t, "table");
+  assert.equal(tbl.rows.length, 2);
+  assert.deepEqual(tbl.rows[0]!.map(plainText), ["+", "-", "a|b"]);
+  assert.deepEqual(tbl.rows[1]!.map(plainText), ["-", "-", "c|d"]);
+
+  // 6. Org links: relative ::*Heading, empty file:, escaped/nested brackets, angle URLs, balanced parens, italic around link, bare target + citations.
+  assert.deepEqual(orgLinkTarget("./foo.org::*Phase 1 - Overview"), { href: "./foo.org", kind: "vault", heading: "Phase 1 - Overview" });
+  assert.deepEqual(orgLinkTarget("notes/foo.org::*Sec"), { href: "notes/foo.org", kind: "vault", heading: "Sec" });
+  assert.equal(orgLinkTarget("file:"), undefined);
+  assert.deepEqual(orgLinkTarget("Other Note"), { href: "#other-note", kind: "anchor", target: "Other Note" });
+
+  const nested = parseOrgInline("Read [[https://example.com][RFC [2026]]] and [[file:my \\[draft\\].org][See \\[1\\]]]");
+  const nestedLinks = nested.filter((n): n is Extract<typeof n, { t: "link" }> => n.t === "link");
+  assert.equal(nestedLinks.length, 2);
+  assert.equal(plainText(nestedLinks[0]!.c), "RFC [2026]");
+  assert.equal(nestedLinks[1]!.href, "my [draft].org");
+  assert.equal(plainText(nestedLinks[1]!.c), "See [1]");
+
+  const urls = parseOrgInline("See <https://example.com/a> and HTTPS://EXAMPLE.COM/b and https://en.wikipedia.org/wiki/Org-mode_(Emacs) now");
+  const urlLinks = urls.filter((n): n is Extract<typeof n, { t: "link" }> => n.t === "link");
+  assert.deepEqual(urlLinks.map((l) => l.href), [
+    "https://example.com/a",
+    "HTTPS://EXAMPLE.COM/b",
+    "https://en.wikipedia.org/wiki/Org-mode_(Emacs)",
+  ]);
+
+  const emLink = parseOrgInline("/see [[https://example.com/][site]]/");
+  assert.equal(emLink.length, 1);
+  assert.equal(emLink[0]!.t, "em");
+  assert.equal(emLink[0]!.c.some((n) => n.t === "link" && n.href === "https://example.com/"), true);
+
+  // Bare Org links contribute citations & dots in .org filenames resolve via WikiIndex.
+  const files = ["Projects/A.org", "Projects/Dr. Smith.org", "Projects/v2.0 Plan.org", "Resources/Reading Notes.org"];
+  const res = wikiResolver(files, "Projects/A.org");
+  assert.equal(res("Dr. Smith"), "Projects/Dr. Smith.org");
+  assert.equal(res("v2.0 Plan"), "Projects/v2.0 Plan.org");
+  const cites = citesOf("Projects/A.org", "See [[Reading Notes][my notes]] and [[Dr. Smith]].\n", res);
+  assert.deepEqual(cites.map((c) => c.target), ["Resources/Reading Notes.org", "Projects/Dr. Smith.org"]);
+
+  // 7. Org-roam leading :PROPERTIES: drawer preserves #+TITLE: in search heading extraction.
+  const roam = ":PROPERTIES:\n:ID: abc-123\n:END:\n#+TITLE: My Roam Note\n\n* First Section\nBody text.\n";
+  const heading = extractPageHeading("Notes/roam.org", roam);
+  assert.equal(heading.heading, "My Roam Note");
+  assert.equal(heading.titleLineIndex, 3);
+  assert.equal(heading.bodyStartIndex, 5);
+
+  // 8. Multiple #+FILETAGS: lines accumulate and Unicode heading tags parse.
+  const multiTags = parseOrg("#+FILETAGS: :work:\n#+FILETAGS: :été:home:\n* Plan :büro:\n");
+  assert.deepEqual(multiTags.tags, ["work", "été", "home"]);
+  const hBlock = multiTags.blocks.find((b) => b.t === "heading");
+  assert.deepEqual(hBlock?.t === "heading" ? hBlock.tags : [], ["büro"]);
+
+  // 9. displayName() does not treat Org comment headers like `# -*- mode: org -*-` as a title.
+  const fx = await makeVault({ files: { "Projects/Garden.org": "# -*- mode: org; fill-column: 80 -*-\n* Tasks\n" } });
+  try {
+    assert.equal(displayName(fx.root, "Projects/Garden.org", "Projects/Garden.org"), "Garden");
   } finally {
     await fx.close();
   }

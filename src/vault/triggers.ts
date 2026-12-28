@@ -9,10 +9,11 @@
  * what stops two bots waking each other forever.
  */
 import type { DatabaseSync } from "node:sqlite";
-import { describeSchedule, latestSlot, nextSlot } from "./schedules.ts";
-import type { BotRegistry, FileTrigger } from "./bots.ts";
+import { describeSchedule, latestSlot, nextSlot, scheduleFrequency } from "./schedules.ts";
+import type { Bot, BotRegistry, FileTrigger } from "./bots.ts";
 import type { Conversations } from "./conversations.ts";
 import type { FileChange } from "./files.ts";
+import { escapePeersMarkers } from "./messages.ts";
 import { SPACE_NOTES_PROMPT, SPACE_WEEKLY_PROMPT } from "./spaces.ts";
 
 const BATCH_MS = 30_000;
@@ -33,6 +34,9 @@ export function triggerThreadTitle(kind: "schedule" | "file_change", prompt: str
 }
 
 type Row = { bot_id: string; trigger_id: string; pending: string; first_pending_at: string | null; fired: string; last_slot: string | null };
+type Upcoming = {
+  bot_id: string; bot: string; trigger_id: string; at: string; tz: string; label: string; frequency: string; prompt: string;
+};
 
 export class Triggers {
   private readonly db: DatabaseSync;
@@ -70,8 +74,7 @@ export class Triggers {
       if (!this.active(bot.def.id) || bot.def.id === c.author) continue;
       for (const t of bot.def.triggers ?? []) {
         if (t.kind !== "file_change" || !t.enabled) continue;
-        const prefix = this.registry.triggerScope(bot, t);
-        if (prefix && c.path !== prefix && !c.path.startsWith(`${prefix}/`)) continue;
+        if (!this.registry.matchesTriggerScope(bot, t, c.path)) continue;
         if (c.path.startsWith(".peers/")) continue;
         const row = this.ensure(bot.def.id, t.id);
         const pending = new Set<string>(JSON.parse(row.pending) as string[]);
@@ -91,6 +94,9 @@ export class Triggers {
       if (!this.active(bot.def.id)) continue;
       // Schedules: the latest slot, once.
       for (const s of this.registry.schedules(bot)) {
+        // Starting the previous run yielded to the event loop. If an edit or
+        // sync replaced this definition, re-evaluate it on the next tick (#5).
+        if (this.registry.get(bot.def.id) !== bot) break;
         const slot = latestSlot(s, now);
         if (!slot) continue;
         const row = this.ensure(bot.def.id, s.id);
@@ -101,25 +107,39 @@ export class Triggers {
         }
         if (row.last_slot >= slot.toISOString()) continue;
         this.db.prepare("UPDATE vault_triggers SET last_slot = ? WHERE bot_id = ? AND trigger_id = ?").run(slot.toISOString(), bot.def.id, s.id);
-        if (await this.fire(bot.def.id, s.id, `${s.prompt}\n\n(${describeSchedule(s)}; due ${slot.toISOString()})`,
-          triggerThreadTitle("schedule", s.trigger.prompt), { fresh: !!s.trigger.fresh_thread })) started++;
+        try {
+          if (await this.fire(bot.def.id, s.id, `${s.prompt}\n\n(${describeSchedule(s)}; due ${slot.toISOString()})`,
+            triggerThreadTitle("schedule", s.trigger.prompt), { fresh: !!s.trigger.fresh_thread })) started++;
+        } catch {
+          // One trigger dispatch failure must not stall other agents or tick maintenance.
+        }
       }
       // File triggers: after the batch window, within the hourly cap.
       for (const t of (bot.def.triggers ?? []).filter((x): x is FileTrigger => x.kind === "file_change" && !!x.enabled)) {
+        if (this.registry.get(bot.def.id) !== bot) break;
         const row = this.row(bot.def.id, t.id);
         if (!row?.first_pending_at) continue;
         if (now.getTime() - Date.parse(row.first_pending_at) < BATCH_MS) continue;
         const open = this.conversations.triggerThread(bot.def.id, t.id);
         if (open?.state === "working") continue;
-        const fired = (JSON.parse(row.fired) as string[]).filter((at) => now.getTime() - Date.parse(at) < 3_600_000);
-        if (fired.length >= PER_HOUR) continue;
+        const priorFired = (JSON.parse(row.fired) as string[]).filter((at) => now.getTime() - Date.parse(at) < 3_600_000);
+        if (priorFired.length >= PER_HOUR) continue;
         const paths = JSON.parse(row.pending) as string[];
-        fired.push(now.toISOString());
+        const nextFired = [...priorFired, now.toISOString()];
         this.db.prepare(
           "UPDATE vault_triggers SET pending = '[]', first_pending_at = NULL, fired = ? WHERE bot_id = ? AND trigger_id = ?",
-        ).run(JSON.stringify(fired), bot.def.id, t.id);
+        ).run(JSON.stringify(nextFired), bot.def.id, t.id);
         const text = `${t.prompt}\n\nChanged files:\n${paths.map((p) => `- ${p}`).join("\n")}`;
-        if (await this.fire(bot.def.id, t.id, text, triggerThreadTitle("file_change", t.prompt))) started++;
+        try {
+          if (await this.fire(bot.def.id, t.id, text, triggerThreadTitle("file_change", t.prompt))) started++;
+        } catch {
+          // Preserve the batch and hourly budget so a transient dispatch error retries cleanly.
+          const cur = this.row(bot.def.id, t.id);
+          const merged = [...new Set([...paths, ...(cur ? (JSON.parse(cur.pending) as string[]) : [])])].slice(0, 100);
+          this.db.prepare(
+            "UPDATE vault_triggers SET pending = ?, first_pending_at = COALESCE(first_pending_at, ?), fired = ? WHERE bot_id = ? AND trigger_id = ?",
+          ).run(JSON.stringify(merged), row.first_pending_at, JSON.stringify(priorFired), bot.def.id, t.id);
+        }
       }
     }
     // Pending changes for triggers that were turned off are dropped.
@@ -142,8 +162,11 @@ export class Triggers {
     this.firing.add(key);
     try {
       const open = opts.fresh ? undefined : this.conversations.triggerThread(botId, triggerId);
-      if (open) await this.conversations.post(open.id, text, { markRead: false });
-      else await this.conversations.start(bot, text, { origin: "trigger", trigger_id: triggerId, title });
+      // Prompts and watched file names are vault text. Only an authenticated
+      // sender supplies the speaker marker used for human replies (#11).
+      const prompt = escapePeersMarkers(text);
+      if (open) await this.conversations.post(open.id, prompt, { markRead: false });
+      else await this.conversations.start(bot, prompt, { origin: "trigger", trigger_id: triggerId, title });
       return true;
     } finally {
       this.firing.delete(key);
@@ -151,14 +174,17 @@ export class Triggers {
   }
 
   /** Next runs, for Today and the settings page. */
-  coming(limit = 8): { bot_id: string; bot: string; at: string; label: string; prompt: string }[] {
+  coming(limit = 8, only?: Bot): Upcoming[] {
     const now = this.now();
-    const out: { bot_id: string; bot: string; at: string; label: string; prompt: string }[] = [];
-    for (const bot of this.registry.list()) {
+    const out: Upcoming[] = [];
+    for (const bot of only ? [only] : this.registry.list()) {
       if (!this.active(bot.def.id)) continue;
       for (const s of this.registry.schedules(bot)) {
         const at = nextSlot(s, now);
-        if (at) out.push({ bot_id: bot.def.id, bot: bot.def.name, at: at.toISOString(), label: describeSchedule(s), prompt: s.trigger.prompt });
+        if (at) out.push({
+          bot_id: bot.def.id, bot: bot.def.name, trigger_id: s.id, at: at.toISOString(),
+          tz: s.tz ?? "UTC", label: describeSchedule(s), frequency: scheduleFrequency(s), prompt: s.trigger.prompt,
+        });
       }
     }
     return out.sort((a, b) => a.at.localeCompare(b.at)).slice(0, limit);

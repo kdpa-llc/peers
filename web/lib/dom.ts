@@ -78,7 +78,7 @@ export function s<K extends keyof SVGElementTagNameMap>(
 }
 
 export function clear(el: Element): void {
-  while (el.firstChild) el.removeChild(el.firstChild);
+  el.replaceChildren();
 }
 
 /**
@@ -93,8 +93,28 @@ export function setText(el: Element, text: string): void {
 }
 
 export function replace(el: Element, ...children: Child[]): void {
-  clear(el);
-  for (const c of children) append(el, c);
+  if (children.length === 0) {
+    el.replaceChildren();
+    return;
+  }
+  if (children.length === 1) {
+    const only = children[0];
+    if (only === null || only === undefined || only === false) {
+      el.replaceChildren();
+      return;
+    }
+    if (only instanceof Node) {
+      el.replaceChildren(only);
+      return;
+    }
+    if (!Array.isArray(only)) {
+      el.replaceChildren(document.createTextNode(String(only)));
+      return;
+    }
+  }
+  const f = document.createDocumentFragment();
+  for (const c of children) append(f, c);
+  el.replaceChildren(f);
 }
 
 /** Insert fresh siblings in their new order while leaving one child attached. */
@@ -116,11 +136,18 @@ export function frag(...children: Child[]): DocumentFragment {
 }
 
 export function onOutside(el: Element, fn: () => void): () => void {
+  let active = true;
   const handler = (e: PointerEvent): void => {
     if (!el.contains(e.target as Node)) fn();
   };
-  setTimeout(() => document.addEventListener("pointerdown", handler, true), 0);
-  return () => document.removeEventListener("pointerdown", handler, true);
+  const timer = setTimeout(() => {
+    if (active) document.addEventListener("pointerdown", handler, true);
+  }, 0);
+  return () => {
+    active = false;
+    clearTimeout(timer);
+    document.removeEventListener("pointerdown", handler, true);
+  };
 }
 
 export function isTyping(target: EventTarget | null): boolean {

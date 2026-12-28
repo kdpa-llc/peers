@@ -86,20 +86,29 @@ const DOTS: Record<string, { r: number; pts: readonly [number, number][] }> = {
   grip: { r: 1.35, pts: [[9, 6], [15, 6], [9, 12], [15, 12], [9, 18], [15, 18]] },
 };
 
+const ICON_TEMPLATES = new Map<string, SVGSVGElement>();
+
 export function icon(name: string, size = 16, extraClass = ""): SVGSVGElement {
-  const dots = DOTS[name];
-  if (dots) {
-    return s("svg", {
-      class: ["icon", `icon-${name}`, extraClass],
-      width: size, height: size, viewBox: "0 0 24 24", fill: "currentColor",
-      stroke: "none", "aria-hidden": "true", focusable: "false",
-    }, dots.pts.map(([cx, cy]) => s("circle", { cx, cy, r: dots.r, fill: "currentColor", stroke: "none" })));
+  const key = `${name}\0${size}\0${extraClass}`;
+  let tpl = ICON_TEMPLATES.get(key);
+  if (!tpl) {
+    const dots = DOTS[name];
+    if (dots) {
+      tpl = s("svg", {
+        class: ["icon", `icon-${name}`, extraClass],
+        width: size, height: size, viewBox: "0 0 24 24", fill: "currentColor",
+        stroke: "none", "aria-hidden": "true", focusable: "false",
+      }, dots.pts.map(([cx, cy]) => s("circle", { cx, cy, r: dots.r, fill: "currentColor", stroke: "none" })));
+    } else {
+      const paths = P[name] ?? P.file!;
+      tpl = s("svg", {
+        class: ["icon", extraClass],
+        width: size, height: size, viewBox: "0 0 24 24", fill: "none",
+        stroke: "currentColor", "stroke-width": 1.75, "stroke-linecap": "round",
+        "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false",
+      }, paths.map((d) => s("path", { d })));
+    }
+    if (ICON_TEMPLATES.size < 256) ICON_TEMPLATES.set(key, tpl);
   }
-  const paths = P[name] ?? P.file!;
-  return s("svg", {
-    class: ["icon", extraClass],
-    width: size, height: size, viewBox: "0 0 24 24", fill: "none",
-    stroke: "currentColor", "stroke-width": 1.75, "stroke-linecap": "round",
-    "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false",
-  }, paths.map((d) => s("path", { d })));
+  return tpl.cloneNode(true) as SVGSVGElement;
 }
