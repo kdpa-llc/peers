@@ -76,9 +76,10 @@ pre.source {
 .md mark { background: var(--highlight); color: inherit; border-radius: var(--r-tiny); padding: 0 2px; }
 .md .tag { font: 0.85em var(--font-ui); color: var(--accent-text); background: var(--accent-soft); padding: 1px 6px; border-radius: var(--r-pill); }
 .md .md-table { overflow-x: auto; margin: 0 0 1.1em; border: 1px solid var(--line); border-radius: var(--r-control); }
-.md table { border-collapse: collapse; width: 100%; font: var(--fs-body)/1.45 var(--font-ui); }
+.md table { border-collapse: collapse; width: 100%; font: var(--fs-body)/1.45 var(--font-ui); overflow-wrap: normal; }
 .md th, .md td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 .md th { background: var(--surface-2); font-weight: 600; color: var(--text-2); }
+.md td :is(a, code) { overflow-wrap: anywhere; }
 .md tr:last-child td { border-bottom: 0; }
 .md .md-img { max-width: 100%; height: auto; border-radius: var(--r-control); border: 1px solid var(--line); display: block; margin: 0.4em 0 1em; }
 .md .props {

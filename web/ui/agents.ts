@@ -4,7 +4,7 @@ import {
   agentTreeDescendantState, agentTreeHasDescendant, buildAgentTree, findTreeNode, groupAgents,
   needsYouAgentCount, type AgentTreeNode,
 } from "../lib/agents.ts";
-import { h } from "../lib/dom.ts";
+import { h, setText } from "../lib/dom.ts";
 import { icon } from "../lib/icons.ts";
 import { sidebarRequestFor } from "../lib/request-card.ts";
 import { canEditSharedBotSettings, teamAgentSummary, teamAgentThreads, teamAttentionIssues } from "../lib/team.ts";
@@ -337,17 +337,55 @@ function appendAgentTree(
   for (const node of nodes) appendAgentNode(parent, node, ctx);
 }
 
+let lastAgentsHost: HTMLElement | null = null;
+let lastAgentsFilterHost: HTMLElement | null = null;
+let lastAgentsStructSig = "";
+let lastAgentsTodayNeeds: unknown;
+let lastAgentsTodaySpaces: unknown;
+let lastAgentsFiles: unknown[] = [];
+let lastBotActivityMap = new Map<string, string>();
+let lastBotThreadCountMap = new Map<string, number>();
+
+/** What the file rows under an agent are drawn from. The store keeps these values when a refresh changed nothing. */
+function agentFilesInputs(s: State): unknown[] {
+  return [s.tree, s.expanded, s.owners, s.changed, s.fronts, s.apps, s.readonly, s.sources, s.inbox, s.archive, s.pinned];
+}
+
+function botActivityKey(b: BotStatus): string {
+  const th = b.active_threads;
+  if (!th?.length) return b.activity ?? "";
+  let out = b.activity ?? "";
+  for (const t of th) out += `\0${t.thread_id}:${t.activity ?? ""}`;
+  return out;
+}
+
+function agentsStructureSig(s: State, phoneTab: boolean, selectedId: string | null, current: string, shouldScroll: boolean): string {
+  const parts: string[] = [
+    phoneTab ? "1" : "0",
+    phoneFilter ?? "",
+    selectedId ?? "",
+    isMobile() ? "" : current,
+    shouldScroll ? "1" : "0",
+    s.agentFilter ?? "",
+    s.duo.mode,
+    s.user?.role ?? "",
+    agentGroups().join(","),
+    sidebarForm(s),
+    JSON.stringify(s.agentExpanded),
+  ];
+  for (const b of s.bots) {
+    const th = b.active_threads?.map((t) => `${t.thread_id}:${t.state}`).join(",") ?? "";
+    // The words on the row, such as a question or "Updated 5 min ago". A live step is patched in place instead.
+    const { stateWord, detail, shimmer } = teamAgentSummary(b, s.today);
+    parts.push(`${stateWord}|${shimmer ? "" : detail}|${b.id}|${b.name}|${b.path}|${b.kind}|${b.color}|${b.state}|${b.unread}|${b.archived ? 1 : 0}|${b.paused ? 1 : 0}|${b.needs_review ? 1 : 0}|${b.open_asks ?? 0}|${b.last_error ?? ""}|${b.last_active ?? ""}|${b.space?.entry ?? ""}|${b.space?.ok ?? ""}|${b.space?.status ?? ""}|${b.space?.stale ?? ""}|${th}`);
+  }
+  return parts.join("\x1f");
+}
+
 export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean; filterHost?: HTMLElement } = {}): void {
   const s = store.get();
   const phoneTab = Boolean(opts.phoneTab);
   const current = s.route.view === "page" ? s.route.path : "";
-  const { active, quiet, archived } = groupAgents(s.bots, {});
-  const activeIds = new Set(active.map((b) => b.id));
-  const frag = document.createDocumentFragment();
-  const stateRows: HTMLElement[] = [];
-  let selectedRow: HTMLElement | undefined;
-  const recordSelected = (row: HTMLElement): void => { selectedRow = row; };
-
   const routeKey = s.route.view === "page"
     ? (s.page?.path === s.route.path ? `p:${s.route.path}` : "")
     : s.route.view === "sources"
@@ -356,9 +394,59 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean; filt
       ? `b:${s.route.id}`
       : s.route.view;
   const shouldScroll = Boolean(routeKey && routeKey !== lastRouteKey);
-  if (routeKey) lastRouteKey = routeKey;
-
   const selectedId = selectedAgentId(s);
+  const structSig = agentsStructureSig(s, phoneTab, selectedId, current, shouldScroll);
+
+  // Fast path: live bot.activity tick where structure, order, states and Home needs are unchanged.
+  const filterHost = opts.filterHost ?? null;
+  if (
+    host === lastAgentsHost
+    && filterHost === lastAgentsFilterHost
+    && (!filterHost || Boolean(filterHost.querySelector(".room-team-toggle")))
+    && structSig === lastAgentsStructSig
+    && s.today?.needs_you === lastAgentsTodayNeeds
+    && s.today?.spaces === lastAgentsTodaySpaces
+    && agentFilesInputs(s).every((value, i) => value === lastAgentsFiles[i])
+    && Boolean(host.querySelector(".agent-row"))
+  ) {
+    let patchedAll = true;
+    const updates: { id: string; actKey: string; lastEl: HTMLElement | null; text: string; shimmer: boolean }[] = [];
+    for (const b of s.bots) {
+      const actKey = botActivityKey(b);
+      if (actKey === lastBotActivityMap.get(b.id)) continue;
+      const summary = teamAgentSummary(b, s.today);
+      const threadLinks = teamAgentThreads(b, s.today);
+      if (threadLinks.length > 1 || threadLinks.length !== (lastBotThreadCountMap.get(b.id) ?? 0)) {
+        patchedAll = false;
+        break;
+      }
+      const btn = host.querySelector<HTMLElement>(`[data-team-target="agent:${CSS.escape(b.id)}"]`);
+      if (!btn) { patchedAll = false; break; }
+      const lastEl = btn.querySelector<HTMLElement>(".last");
+      const text = summary.detail ?? "";
+      if (Boolean(text) !== Boolean(lastEl)) { patchedAll = false; break; }
+      updates.push({ id: b.id, actKey, lastEl, text, shimmer: Boolean(summary.shimmer) });
+    }
+    if (patchedAll) {
+      for (const u of updates) {
+        if (u.lastEl) {
+          setText(u.lastEl, u.text);
+          u.lastEl.classList.toggle("shimmer-text", u.shimmer);
+          u.lastEl.classList.toggle("working", u.shimmer);
+        }
+        lastBotActivityMap.set(u.id, u.actKey);
+      }
+      return;
+    }
+  }
+
+  if (routeKey) lastRouteKey = routeKey;
+  const { active, quiet, archived } = groupAgents(s.bots, {});
+  const activeIds = new Set(active.map((b) => b.id));
+  const frag = document.createDocumentFragment();
+  const stateRows: HTMLElement[] = [];
+  let selectedRow: HTMLElement | undefined;
+  const recordSelected = (row: HTMLElement): void => { selectedRow = row; };
   const expandedMap: Record<string, boolean> = { ...s.agentExpanded };
   const revealAncestors = (roots: readonly AgentTreeNode<BotStatus>[]): void => {
     if (!shouldScroll || !selectedId) return;
@@ -576,18 +664,28 @@ export function renderAgents(host: HTMLElement, opts: { phoneTab?: boolean; filt
   if (listCard.childNodes.length) frag.append(listCard);
 
   const kept = repaintSidebarAgents(host, frag);
+  lastAgentsHost = host;
+  lastAgentsFilterHost = filterHost;
+  lastAgentsStructSig = agentsStructureSig(s, phoneTab, selectedId, current, false);
+  lastAgentsTodayNeeds = s.today?.needs_you;
+  lastAgentsTodaySpaces = s.today?.spaces;
+  lastAgentsFiles = agentFilesInputs(s);
+  lastBotActivityMap = new Map(s.bots.map((b) => [b.id, botActivityKey(b)]));
+  lastBotThreadCountMap = new Map(s.bots.map((b) => [b.id, teamAgentThreads(b, s.today).length]));
   if (stateRows.length || (shouldScroll && selectedRow)) {
     requestAnimationFrame(() => {
-      if (!isMobile()) {
+      if (!isMobile() && host.isConnected && host.clientWidth > 0 && !host.closest("[inert]")) {
+        const toCompact: HTMLElement[] = [];
         for (const fresh of stateRows) {
           const row = kept.get(fresh) ?? fresh;
           if (!row.isConnected) continue;
           const n = row.querySelector<HTMLElement>(".n");
           const last = row.querySelector<HTMLElement>(".last");
           if ((n && n.scrollWidth > n.clientWidth) || (last && last.scrollWidth > last.clientWidth)) {
-            row.classList.add("dot-only");
+            toCompact.push(row);
           }
         }
+        for (const row of toCompact) row.classList.add("dot-only");
       }
       const selected = selectedRow && (kept.get(selectedRow) ?? selectedRow);
       if (shouldScroll && selected?.isConnected) {

@@ -11,6 +11,7 @@ export type Roots = Partial<Record<RootKind, string>>;
 export type FileKind = "page" | "image" | "svg" | "pdf" | "audio" | "video" | "text" | "app" | "other";
 export type WalkOptions = {
   skipDir?: (rel: string) => boolean;
+  fileFilter?: (name: string) => boolean;
   onUnreadableDir?: (rel: string, err: unknown) => void;
 };
 
@@ -26,6 +27,11 @@ export type TreeNode = {
 };
 
 const ROOT_ORDER: RootKind[] = ["inbox", "projects", "areas", "resources", "archive"];
+const NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true });
+const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
+const AUDIO_EXTS = new Set([".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac"]);
+const VIDEO_EXTS = new Set([".mp4", ".webm", ".mov"]);
+const TEXT_EXTS = new Set([".txt", ".csv", ".json"]);
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 /** Maximum number of parent folders for a visible vault file or folder (matches `depth > 12` at 72abe44). */
 export const MAX_TREE_DEPTH = 13;
@@ -49,13 +55,13 @@ export function isVisibleVaultFile(rel: string, size?: number): boolean {
 export function kindOf(rel: string): FileKind {
   const ext = extname(rel);
   if (ext === ".md" || ext === ".markdown" || ext === ".org") return "page";
-  if ([".png", ".jpg", ".jpeg", ".gif", ".webp"].includes(ext)) return "image";
+  if (IMAGE_EXTS.has(ext)) return "image";
   if (ext === ".svg") return "svg";
   if (ext === ".pdf") return "pdf";
-  if ([".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac"].includes(ext)) return "audio";
-  if ([".mp4", ".webm", ".mov"].includes(ext)) return "video";
+  if (AUDIO_EXTS.has(ext)) return "audio";
+  if (VIDEO_EXTS.has(ext)) return "video";
   if (ext === ".html" || ext === ".htm" || ext === ".openui") return "app";
-  if ([".txt", ".csv", ".json"].includes(ext)) return "text";
+  if (TEXT_EXTS.has(ext)) return "text";
   return "other";
 }
 
@@ -110,8 +116,6 @@ export class Vault {
 
   /** The whole visible tree. Links, dot entries and oversized files are left out. */
   tree(opts?: WalkOptions): TreeNode {
-    const roots = this.roots();
-    const rootOf = new Map(Object.entries(roots).map(([k, v]) => [v, k as RootKind]));
     const skipDir = opts?.skipDir;
     const onUnreadableDir = opts?.onUnreadableDir;
     const walk = (rel: string, depth: number): TreeNode[] => {
@@ -122,22 +126,38 @@ export class Vault {
         onUnreadableDir?.(rel, err);
         return [];
       }
+      const rootOf = depth === 0 ? new Map<string, RootKind>() : undefined;
+      if (rootOf) {
+        const claimed = new Set<RootKind>();
+        const topDirs = entries
+          .filter((e) => e.isDirectory() && !e.isSymbolicLink() && visibleName(e.name))
+          .map((e) => e.name)
+          .sort((a, b) => a.localeCompare(b));
+        for (const name of topDirs) {
+          const kind = rootKindOf(name);
+          if (kind && !claimed.has(kind)) {
+            claimed.add(kind);
+            rootOf.set(name, kind);
+          }
+        }
+      }
       const nodes: TreeNode[] = [];
       for (const e of entries) {
         if (!visibleName(e.name) || e.isSymbolicLink()) continue;
         const path = rel ? `${rel}/${e.name}` : e.name;
         if (e.isDirectory()) {
           if (depth + 1 > MAX_TREE_DEPTH || skipDir?.(path)) continue;
+          const root = rootOf?.get(e.name);
           nodes.push({
             name: e.name, path, type: "dir",
-            ...(depth === 0 && rootOf.has(e.name) ? { root: rootOf.get(e.name) } : {}),
+            ...(root ? { root } : {}),
             children: walk(path, depth + 1),
           });
         } else if (e.isFile()) {
+          if (e.name.endsWith(".peers-tmp")) continue;
           let st;
           try { st = statSync(join(this.root, path)); } catch { continue; }
           if (st.size > MAX_FILE_BYTES) continue;
-          if (path.endsWith(".peers-tmp")) continue;
           nodes.push({ name: e.name, path, type: "file", kind: kindOf(path), size: st.size, mtime: st.mtimeMs });
         }
       }
@@ -148,21 +168,44 @@ export class Vault {
           if (ra !== rb) return ra - rb;
         }
         if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
-        return a.name.localeCompare(b.name, undefined, { numeric: true });
+        return NAME_COLLATOR.compare(a.name, b.name);
       });
       return nodes;
     };
     return { name: "", path: "", type: "dir", children: walk("", 0) };
   }
 
-  /** Every visible file path, for scans. */
+  /** Every visible file path, for scans. Avoids tree-node allocations and collator sorting. */
   files(opts?: WalkOptions): { path: string; size: number; mtime: number }[] {
+    const skipDir = opts?.skipDir;
+    const fileFilter = opts?.fileFilter;
+    const onUnreadableDir = opts?.onUnreadableDir;
     const out: { path: string; size: number; mtime: number }[] = [];
-    const visit = (node: TreeNode): void => {
-      if (node.type === "file") out.push({ path: node.path, size: node.size ?? 0, mtime: node.mtime ?? 0 });
-      for (const c of node.children ?? []) visit(c);
+    const walk = (rel: string, depth: number): void => {
+      let entries;
+      try {
+        entries = readdirSync(join(this.root, rel), { withFileTypes: true });
+      } catch (err) {
+        onUnreadableDir?.(rel, err);
+        return;
+      }
+      for (const e of entries) {
+        if (!visibleName(e.name) || e.isSymbolicLink()) continue;
+        const path = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) {
+          if (depth + 1 > MAX_TREE_DEPTH || skipDir?.(path)) continue;
+          walk(path, depth + 1);
+        } else if (e.isFile()) {
+          if (e.name.endsWith(".peers-tmp")) continue;
+          if (fileFilter && !fileFilter(e.name)) continue;
+          let st;
+          try { st = statSync(join(this.root, path)); } catch { continue; }
+          if (st.size > MAX_FILE_BYTES) continue;
+          out.push({ path, size: st.size, mtime: st.mtimeMs });
+        }
+      }
     };
-    visit(this.tree(opts));
+    walk("", 0);
     return out;
   }
 }

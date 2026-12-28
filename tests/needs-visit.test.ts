@@ -23,8 +23,42 @@ test("#18 actions, messages, role-gated waits and unresolved work have distinct 
   const repair = { key: "source", urgent: true, open: () => {} };
   const withLater = classifyWork([...items, repair], true, true, 61);
   assert.equal(withLater.action[0], repair);
+  assert.equal(withLater.workCount, 65);
   assert.equal(withLater.count, 65);
   assert.equal(withLater.headline, "65 need attention");
+});
+
+test("Home sidebar count and headline share one count including pending assistant reviews", () => {
+  const question = (key: string): DecisionItem => ({
+    key,
+    kind: "question",
+    answers: { messageId: key },
+    conversation: { threadId: "t" + key },
+  });
+  const repair: DecisionItem = { key: "review:a", urgent: true, open: () => {} };
+
+  // 2 work items + 1 pending assistant review -> Home count 3 and "3 need attention" (never "Home 3" beside "2 need attention").
+  const mixed = classifyWork([repair, question("q1")], true, true, 0, 1);
+  assert.equal(mixed.workCount, 2);
+  assert.equal(mixed.count, 3);
+  assert.equal(mixed.headline, "3 need attention");
+
+  // 2 questions + 1 pending assistant review -> also 3 need attention.
+  const questionsPlusReview = classifyWork([question("q1"), question("q2")], true, true, 0, 1);
+  assert.equal(questionsPlusReview.workCount, 2);
+  assert.equal(questionsPlusReview.count, 3);
+  assert.equal(questionsPlusReview.headline, "3 need attention");
+
+  // Only pending assistant reviews -> specific assistant review headline with matching count.
+  const oneReview = classifyWork([], true, true, 0, 1);
+  assert.equal(oneReview.workCount, 0);
+  assert.equal(oneReview.count, 1);
+  assert.equal(oneReview.headline, "1 assistant review");
+
+  const twoReviews = classifyWork([], true, true, 0, 2);
+  assert.equal(twoReviews.workCount, 0);
+  assert.equal(twoReviews.count, 2);
+  assert.equal(twoReviews.headline, "2 assistant reviews");
 });
 
 test("a review counts answers, read updates and outstanding items separately and freezes on Finish", () => {

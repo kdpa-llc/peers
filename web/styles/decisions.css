@@ -9,6 +9,7 @@
   min-width: 0; color: var(--muted); font: 550 .925rem/1.35 var(--font-ui);
 }
 .room-when { min-height: 44px; }
+.room-when-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
 :is(.room-columns,.room-primary,.room-secondary,.room-continue) { min-width: 0; }
 :root[data-duo-mode] .rooms-home .home-title {
   margin: 9px 0 18px; text-wrap: balance; letter-spacing: -.035em; color: var(--text);
@@ -114,8 +115,27 @@
 .room-choice:active, .room-choice.is-loading, :root[data-duo-mode] .quick-replies.room-chat-question .btn:active { background: var(--accent-soft); }
 .bot-pane .quick-replies.room-chat-question {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px;
-  width: 100%; max-width: 440px; align-self: stretch; padding: 16px; margin-inline: 0; border-radius: 22px;
+  width: 100%; max-width: 440px; align-self: stretch; padding: 16px; margin: 0; border-radius: 22px;
   background: var(--active); color: var(--text); overflow-wrap: anywhere;
+  container: chat-question / inline-size;
+}
+.room-chat-question :is(.chat-prompt, .chat-answers) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
+.room-chat-question .room-pick > span { min-width: 0; }
+.app:is([data-duo-mode="folded-l"],[data-duo-mode="closed-landscape"]) .quick-replies.room-chat-question {
+  max-width: none; padding: 9px 14px; gap: 6px; border-radius: 16px;
+  & .room-question-title { font-size: 1.12rem; }
+  & .chat-prompt { gap: 4px 12px; }
+  & .room-recipient { margin: 0; }
+}
+@container chat-question (min-width: 27rem) {
+  .chat-answers:has(> :last-child:nth-child(2)) { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .chat-prompt:has(.room-see) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    & > :is(.room-question-title, .room-explanation) { grid-column: 1; }
+    & .room-evidence-wrap { display: contents; }
+    & .room-see { grid-column: 2; grid-row: 1 / 3; align-self: center; }
+    & .room-evidence { grid-column: 1 / -1; }
+  }
 }
 .room-chat-question .room-question-title {
   font-size: 1.23rem; margin: 0; letter-spacing: -.02em;
@@ -147,6 +167,16 @@
 }
 .room-row + .room-row { border-top: 1px solid var(--line); }
 .room-row > svg { flex: none; color: var(--muted); }
+.upcoming-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.upcoming-head small, .room-upcoming time span {
+  color: var(--muted); font: 500 .83rem/1.3 var(--font-ui); letter-spacing: 0; overflow-wrap: anywhere;
+}
+.room-upcoming time { display: grid; gap: 3px; flex: 0 0 5rem; font-variant-numeric: tabular-nums; }
+.room-upcoming time strong { font: 650 1.03rem/1.25 var(--font-ui); color: var(--accent-text); }
+@container room-home (max-width: 20rem) {
+  .room-upcoming { gap: 8px; }
+  .room-upcoming .crew { display: none; }
+}
 .room-description { flex: 1; min-width: 0; display: grid; gap: 3px; }
 .room-description strong {
   color: var(--text); font: 600 1rem/1.25 var(--font-ui); letter-spacing: -.014em; overflow-wrap: anywhere;
@@ -289,6 +319,24 @@
 }
 @container room-question (min-width: 27rem) {
   .room-question .room-answers:has(> :last-child:nth-child(2)) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+/* Short screens have room across the top for the date and decision count.
+   Leave the next request in sight above the hinge. Let large type wrap. */
+.app:is([data-duo-mode="closed-landscape"],[data-duo-mode="folded-l"]) .rooms-home {
+  & .room-inner { padding-block-start: 7px; }
+  & .room-when { margin-bottom: 10px; }
+  & .room-day-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-width: 0; }
+  & h1.home-title { margin: 0; white-space: normal; }
+  & .room-day { font-size: .875rem; }
+  & .room-question { padding-top: 7px; }
+  & .room-story { isolation: auto; min-height: 105px; padding-bottom: 4px; margin-bottom: 6px; }
+  & .room-story .room-coast { top: -7px; width: 196px; }
+  & .room-face { margin: 19px 16px 6px; }
+  & .room-face .crew { width: 68px; height: 68px; }
+  & .room-question-title { margin-top: 0; margin-right: 108px; font-size: 1.5rem; }
+  & .room-project { min-height: 46px; max-width: calc(100% - 104px); }
+  & .room-open { min-height: 46px; margin-block: 5px 9px; }
+  & .room-group { margin-top: 16px; }
 }
 @container room-home (min-width: 840px) {
   .room-columns:not(.is-book) {

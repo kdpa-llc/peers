@@ -12,6 +12,7 @@ import { orgDateLabel } from "./tasks.ts";
 export type RenderHooks = {
   /** Resolve a wikilink target to a vault path, or undefined when it does not exist. */
   resolveWiki(target: string): string | undefined;
+  pendingWikiTree?(): Promise<void> | null;
   /** Resolve a relative vault link or image path against the page's folder. */
   resolveVault(href: string): string;
   /** Open a vault path (and optional heading). */
@@ -26,7 +27,7 @@ export type RenderHooks = {
   streaming?: boolean;
 };
 
-type RenderCtx = RenderHooks & { headingIds: Set<string> };
+type RenderCtx = RenderHooks & { headingIds: Set<string>; usedHeadingIds?: boolean };
 
 const lineAttr = (line: [number, number]): string => `${line[0]}-${line[1]}`;
 
@@ -61,7 +62,7 @@ export type BlockRenderer = {
  * above the growing tail keep their exact DOM nodes, selection, and interactive state.
  */
 export function createBlockRenderer(hooks: RenderHooks, container = h("div", { class: "md" })): BlockRenderer {
-  let prev: { sig: string; node: HTMLElement }[] = [];
+  let prev: { sig: string; node: HTMLElement; usedHeadingIds: boolean }[] = [];
   let prevHeadingKey = "";
 
   return {
@@ -70,27 +71,34 @@ export function createBlockRenderer(hooks: RenderHooks, container = h("div", { c
       const headingIds = new Set<string>();
       collectHeadingIds(blocks, headingIds);
       const headingKey = [...headingIds].sort().join("\0");
-      const ctx: RenderCtx = { ...hooks, headingIds };
+      const headingsChanged = headingKey !== prevHeadingKey;
       const sigs = blocks.map((b) => JSON.stringify(b));
 
       let diffAt = 0;
-      if (headingKey === prevHeadingKey) {
-        const minLen = Math.min(prev.length, sigs.length);
-        while (diffAt < minLen && prev[diffAt]!.sig === sigs[diffAt]) diffAt++;
+      const minLen = Math.min(prev.length, sigs.length);
+      while (diffAt < minLen && prev[diffAt]!.sig === sigs[diffAt] && !(headingsChanged && prev[diffAt]!.usedHeadingIds)) {
+        diffAt++;
       }
 
-      if (diffAt === prev.length && diffAt === sigs.length) return;
+      if (diffAt === prev.length && diffAt === sigs.length) {
+        prevHeadingKey = headingKey;
+        return;
+      }
 
       for (let i = prev.length - 1; i >= diffAt; i--) {
         prev[i]!.node.remove();
       }
       prev.length = diffAt;
 
+      const frag = blocks.length - diffAt > 1 ? document.createDocumentFragment() : null;
       for (let i = diffAt; i < blocks.length; i++) {
+        const ctx: RenderCtx = { ...hooks, headingIds, usedHeadingIds: false };
         const node = renderBlock(blocks[i]!, ctx);
-        container.append(node);
-        prev.push({ sig: sigs[i]!, node });
+        if (frag) frag.append(node);
+        else container.append(node);
+        prev.push({ sig: sigs[i]!, node, usedHeadingIds: Boolean(ctx.usedHeadingIds) });
       }
+      if (frag) container.append(frag);
       prevHeadingKey = headingKey;
     },
     reset(): void {
@@ -106,12 +114,21 @@ function renderBlock(b: MdBlock, hooks: RenderCtx): HTMLElement {
   switch (b.t) {
     case "heading": {
       const tag = (`h${Math.min(6, Math.max(1, b.level))}`) as "h1";
-      // Org headings carry a task state, a priority and tags.
-      return h(tag, { class: ["md-block", b.todo && "task-heading", b.done && "task-done"], id: `h-${b.id}`, dataset: data },
-        b.todo ? h("span", { class: ["todo-kw", `todo-${b.todo.toLowerCase()}`, b.done && "done"] }, b.todo) : null,
-        b.priority ? h("span", { class: "todo-pri" }, `#${b.priority}`) : null,
-        inline(b.c, hooks),
-        b.tags?.length ? h("span", { class: "heading-tags" }, b.tags.map((t) => h("span", { class: "tag" }, t))) : null);
+      // Org headings carry a task state, a priority and tags. Separate them with
+      // text spaces so DOM text selection and comment anchoring match source text.
+      const kids: (Node | string | null)[] = [];
+      if (b.todo) kids.push(h("span", { class: ["todo-kw", `todo-${b.todo.toLowerCase()}`, b.done && "done"] }, b.todo), " ");
+      if (b.priority) kids.push(h("span", { class: "todo-pri" }, `#${b.priority}`), " ");
+      kids.push(...inline(b.c, hooks));
+      if (b.tags?.length) {
+        const tagEls: (Node | string)[] = [];
+        b.tags.forEach((t, idx) => {
+          if (idx > 0) tagEls.push(" ");
+          tagEls.push(h("span", { class: "tag" }, t));
+        });
+        kids.push(" ", h("span", { class: "heading-tags" }, ...tagEls));
+      }
+      return h(tag, { class: ["md-block", b.todo && "task-heading", b.done && "task-done"], id: `h-${b.id}`, dataset: data }, ...kids);
     }
     case "drawer":
       return h("details", { class: "md-block org-drawer", dataset: data },
@@ -173,8 +190,10 @@ function renderBlock(b: MdBlock, hooks: RenderCtx): HTMLElement {
     case "table":
       return h("div", { class: "md-block md-table", dataset: data },
         h("table", null,
-          h("thead", null, h("tr", b.headLine === undefined ? null : { dataset: { line: lineAttr([b.headLine, b.headLine]) } }, b.head.map((cell, i) =>
-            h("th", { style: { textAlign: b.align[i] ?? undefined } }, inline(cell, hooks))))),
+          b.head.length
+            ? h("thead", null, h("tr", b.headLine === undefined ? null : { dataset: { line: lineAttr([b.headLine, b.headLine]) } }, b.head.map((cell, i) =>
+                h("th", { style: { textAlign: b.align[i] ?? undefined } }, inline(cell, hooks)))))
+            : null,
           h("tbody", null, b.rows.map((row, rowIndex) => h("tr", { dataset: { line: lineAttr([b.rowLines[rowIndex]!, b.rowLines[rowIndex]!]) } }, row.map((cell, i) =>
             h("td", { style: { textAlign: b.align[i] ?? undefined } }, inline(cell, hooks))))))));
     case "hr":
@@ -216,6 +235,58 @@ function inline(nodes: MdInline[], hooks: RenderCtx): Node[] {
   return nodes.map((n) => inlineNode(n, hooks));
 }
 
+// The tree and the current note can arrive in either order (#39). Keep the
+// enclosing block, selection and any open comment when the file list changes.
+const wikiUpdates = new WeakMap<Element, () => void>();
+export function refreshWikiLinks(root: ParentNode): void {
+  for (const node of root.querySelectorAll(".wiki")) wikiUpdates.get(node)?.();
+}
+
+function wikiLink(
+  target: string, label: string | Node[], hooks: RenderCtx,
+  opts: { heading?: string; anchor?: boolean; embed?: boolean } = {},
+): HTMLElement {
+  const link = h("a", {
+    href: "#", class: ["int", "wiki", opts.embed && "embed"],
+    onclick: async (e: Event) => {
+      e.preventDefault();
+      const pending = hooks.pendingWikiTree?.();
+      if (pending) {
+        if (link.hasAttribute("aria-busy")) return;
+        const route = location.hash;
+        link.setAttribute("aria-busy", "true");
+        try { await pending; } catch { return; } finally { link.removeAttribute("aria-busy"); }
+        if (!link.isConnected || location.hash !== route) return;
+      }
+      const path = hooks.resolveWiki(target);
+      if (path) hooks.open(path, opts.heading);
+      else hooks.onMissing?.(target);
+    },
+  }, opts.embed ? icon(/\.pdf$/i.test(target) ? "pdf" : "file", 14) : null, label);
+  let shown: HTMLElement = link;
+  const refresh = () => {
+    const path = hooks.resolveWiki(target);
+    if (opts.embed && path && /\.(png|jpe?g|gif|webp|svg)$/i.test(path)) {
+      const src = hooks.rawUrl(path);
+      if (shown.getAttribute("src") === src) return;
+      const img = h("img", { class: "wiki md-img", src, alt: String(label), loading: "lazy" });
+      wikiUpdates.set(img, refresh);
+      shown.replaceWith(img);
+      shown = img;
+      return;
+    }
+    const loading = !path && Boolean(hooks.pendingWikiTree?.());
+    link.classList.toggle("missing", !path && !loading);
+    link.title = path ?? (loading ? "Loading files…" : opts.anchor
+      ? `${target} (no matching heading or page)` : `${target} (no such page yet)`);
+    if (shown !== link) shown.replaceWith(link);
+    shown = link;
+  };
+  wikiUpdates.set(link, refresh);
+  refresh();
+  return shown;
+}
+
 function inlineNode(n: MdInline, hooks: RenderCtx): Node {
   switch (n.t) {
     case "text": return document.createTextNode(n.v);
@@ -231,6 +302,7 @@ function inlineNode(n: MdInline, hooks: RenderCtx): Node {
         return h("a", { href: n.href, target: "_blank", rel: "noopener noreferrer nofollow", class: "ext" }, inline(n.c, hooks));
       }
       if (n.kind === "anchor") {
+        hooks.usedHeadingIds = true;
         const id = n.href.slice(1);
         if (hooks.headingIds.has(id)) {
           return h("a", {
@@ -238,18 +310,8 @@ function inlineNode(n: MdInline, hooks: RenderCtx): Node {
             onclick: (e: Event) => { e.preventDefault(); document.getElementById(`h-${id}`)?.scrollIntoView({ behavior: "smooth" }); },
           }, inline(n.c, hooks));
         }
-        const labelText = plainText(n.c).trim() || id;
-        const wikiPath = hooks.resolveWiki(labelText);
-        if (wikiPath) {
-          return h("a", {
-            href: "#", class: ["int", "wiki"], title: wikiPath,
-            onclick: (e: Event) => { e.preventDefault(); hooks.open(wikiPath); },
-          }, inline(n.c, hooks));
-        }
-        return h("a", {
-          href: "#", class: ["int", "missing"], title: `${labelText} (no matching heading or page)`,
-          onclick: (e: Event) => { e.preventDefault(); hooks.onMissing?.(labelText); },
-        }, inline(n.c, hooks));
+        const targetText = n.target ?? (plainText(n.c).trim() || id);
+        return wikiLink(targetText, inline(n.c, hooks), hooks, { anchor: true });
       }
       const target = hooks.resolveVault(decodeSafe(n.href));
       return h("a", {
@@ -258,8 +320,8 @@ function inlineNode(n: MdInline, hooks: RenderCtx): Node {
       }, inline(n.c, hooks));
     }
     case "wikilink": {
-      const path = n.target ? hooks.resolveWiki(n.target) : undefined;
       if (!n.target && n.heading) {
+        hooks.usedHeadingIds = true;
         const hid = slug(n.heading);
         const exists = hooks.headingIds.has(hid);
         return h("a", {
@@ -273,32 +335,11 @@ function inlineNode(n: MdInline, hooks: RenderCtx): Node {
           },
         }, n.label);
       }
-      return h("a", {
-        href: "#", class: ["int", "wiki", !path && "missing"],
-        title: path ? path : `${n.target} (no such page yet)`,
-        onclick: (e: Event) => {
-          e.preventDefault();
-          if (path) hooks.open(path, n.heading);
-          else hooks.onMissing?.(n.target);
-        },
-      }, n.label);
+      return wikiLink(n.target, n.label, hooks, { heading: n.heading });
     }
     case "img":
       return image(n.src, n.kind === "url", n.alt, hooks);
-    case "embed": {
-      const path = hooks.resolveWiki(n.target);
-      if (path && /\.(png|jpe?g|gif|webp|svg)$/i.test(path)) {
-        return h("img", { class: "md-img", src: hooks.rawUrl(path), alt: n.label ?? n.target, loading: "lazy" });
-      }
-      return h("a", {
-        href: "#", class: ["int", "wiki", "embed", !path && "missing"],
-        onclick: (e: Event) => {
-          e.preventDefault();
-          if (path) hooks.open(path);
-          else hooks.onMissing?.(n.target);
-        },
-      }, icon(path?.endsWith(".pdf") ? "pdf" : "file", 14), n.label ?? n.target);
-    }
+    case "embed": return wikiLink(n.target, n.label ?? n.target, hooks, { embed: true });
   }
 }
 

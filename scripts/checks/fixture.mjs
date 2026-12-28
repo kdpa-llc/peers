@@ -97,3 +97,47 @@ export async function shot(page, name) {
   mkdirSync(out, { recursive: true });
   await page.screenshot({ path: join(out, name + ".png"), animations: "disabled" });
 }
+
+/** Emulate fold segments and safe-area insets without changing browser identity. */
+export function installPosture(env) {
+  return (page) => page.addInitScript((initial) => {
+    Object.defineProperty(navigator, "standalone", { configurable: true, get: () => Boolean(initial.standalone) });
+    Object.defineProperty(navigator, "devicePosture", {
+      configurable: true,
+      value: {
+        get type() { return initial.segments ? "folded" : "continuous"; },
+        addEventListener() {},
+        removeEventListener() {},
+      },
+    });
+    Object.defineProperty(window, "viewport", {
+      configurable: true,
+      value: { get segments() { return initial.segments; } },
+    });
+    Object.defineProperty(screen, "orientation", {
+      configurable: true,
+      value: {
+        get angle() { return initial.angle ?? 0; },
+        type: initial.angle === 90 ? "landscape-primary" : "portrait-primary",
+        addEventListener() {},
+        removeEventListener() {},
+      },
+    });
+    const computed = window.getComputedStyle;
+    window.getComputedStyle = function (el, ...rest) {
+      const style = computed.call(this, el, ...rest);
+      if (!el?.style?.cssText.includes("safe-area-inset")) return style;
+      const s = initial.safe ?? {};
+      return new Proxy(style, {
+        get(target, key) {
+          if (key === "paddingTop") return `${s.top ?? 0}px`;
+          if (key === "paddingRight") return `${s.right ?? 0}px`;
+          if (key === "paddingBottom") return `${s.bottom ?? 0}px`;
+          if (key === "paddingLeft") return `${s.left ?? 0}px`;
+          const value = target[key];
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    };
+  }, env);
+}

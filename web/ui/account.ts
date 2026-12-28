@@ -10,7 +10,7 @@ import {
   accountLine, initialOf, pairCodeFrom, pairFailureCopy, pairFailureKind,
   type Section, type SectionId,
 } from "../lib/account.ts";
-import { go, isPhoneTabMode, persist, showTab, sidebarForm, store } from "../state.ts";
+import { go, persist, showTab, sidebarForm, store, usesPhoneDirectory } from "../state.ts";
 import { withButtonLoading } from "./common.ts";
 
 // ------------------------------------------------------------------ pairing
@@ -171,7 +171,7 @@ function showFirstVisit(): void {
   const previous = document.activeElement as HTMLElement | null;
   const browse = (tab: "files" | "agents") => {
     close();
-    if (isPhoneTabMode()) { showTab(tab); return; }
+    if (usesPhoneDirectory()) { showTab(tab); return; }
     store.set({ sideView: tab, treeOpen: sidebarForm() === "narrow" });
     persist("sideView", tab);
     queueMicrotask(() => document.querySelector<HTMLElement>('.side-switch [aria-selected="true"]')?.focus());

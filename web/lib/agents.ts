@@ -2,6 +2,7 @@
 import type { BotStatus, LiveThreadUpdate, PageData, Route, SourceRow, TreeNode } from "../types.ts";
 import type { DuoMode } from "./duo.ts";
 import { ago } from "./time.ts";
+import { nextRunTime } from "./triggers.ts";
 
 type AgentTone = "attention" | "error" | "working" | "unread" | "";
 
@@ -61,10 +62,7 @@ function classify(
     }
   }
   if (bot.next_run) {
-    const time = new Date(bot.next_run.at).toLocaleTimeString(undefined, {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    const time = nextRunTime(bot.next_run);
     return { row: 7, text: `Next run ${time} · ${bot.next_run.label}`, tone: "", quiet: false };
   }
   return { row: 8, text: "", tone: "", quiet: true };
@@ -146,6 +144,8 @@ export function groupAgents(
   };
 }
 
+/** Activity that can keep a quiet-hours summary visible, including replies.
+ * The app badge uses the decision count from Home (#37). */
 export function needsCount(today: any): number {
   const n = today?.needs_you;
   if (!n || typeof n !== "object") return 0;

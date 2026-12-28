@@ -653,3 +653,22 @@ test("#12: a missing projection is read at most once a minute unless completion 
   assert.equal(reads, 3);
   assert.ok(fx.app.morningBrief.today());
 });
+
+test("#12: hidden pages are excluded from morning brief changed-page facts", async (t) => {
+  const fx = await fixture(t, "2026-11-06T06:59:59Z", false);
+  fx.app.updateLayout({ ...fx.app.layout, hidden: ["Private"] });
+  await writeFiles(fx.root, { "Private/Secret.md": "# Secret\n\nHidden content.\n", "Visible.md": "# Visible\n\nPublic content.\n" });
+  fx.app.scan();
+  let capturedPrompt = "";
+  const launch = fx.engine.launch.bind(fx.engine);
+  fx.engine.launch = (args) => {
+    capturedPrompt = args.text;
+    return launch(args);
+  };
+  turnOn(fx);
+  fx.clock.advance(MINUTE);
+  await fx.app.tick();
+  await settle(fx);
+  assert.match(capturedPrompt, /Visible\.md/);
+  assert.doesNotMatch(capturedPrompt, /Private\/Secret\.md/);
+});

@@ -58,6 +58,7 @@ Each record says what was decided, why, and what follows from it. A later record
 - [0050](adr/0050-task-revisions.md) Keep an action on the task the reader saw
 - [0051](adr/0051-agenda.md) Look ahead even when earlier work is still open
 - [0054](adr/0054-task-dates.md) Plan work separately from its deadline
+- [0066](adr/0066-live-wiki-links.md) Resolve wiki links from the current file list
 
 ### Spaces and apps
 
@@ -91,6 +92,14 @@ Each record says what was decided, why, and what follows from it. A later record
 - [0044](adr/0044-installed-rooms-default.md) Let one installation open Rooms from its usual address (replaced by 0059)
 - [0052](adr/0052-personal-home-pins.md) Give each reader their own shortcuts on Home
 - [0059](adr/0059-one-design.md) Rooms is the only design
+- [0069](adr/0069-first-request-and-named-files.md) Ask for state early and name the packaged files by content
+- [0060](adr/0060-settings-and-review-on-duo-and-phone.md) Visible Settings across Duo postures and phone agent review
+- [0061](adr/0061-agent-review.md) Confirm the agent settings the owner saw
+- [0062](adr/0062-home-badge.md) Keep the app badge in step with Home
+- [0068](adr/0068-quiet-hours.md) Keep quiet hours in the saved time zone
+- [0063](adr/0063-chat-on-short-screens.md) Keep a question with its answers
+- [0064](adr/0064-upcoming-runs.md) Open a scheduled run from Home
+- [0065](adr/0065-memory-edits.md) Keep new facts when someone edits an agent's memory
 
 ### Running it and keeping it safe
 
@@ -100,3 +109,4 @@ Each record says what was decided, why, and what follows from it. A later record
 - [0030](adr/0030-browser-journey-deadlines.md) Browser journey deadlines
 - [0057](adr/0057-assistant-connections.md) External assistants need their own consent and review
 - [0058](adr/0058-first-device-pairing.md) Stop issuing startup links after the first device pairs
+- [0067](adr/0067-reader-change.md) Keep open tabs with the reader who opened them

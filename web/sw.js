@@ -1,7 +1,7 @@
 // Service worker: cache the app shell so the installed app opens instantly, and handle
 // Web Push notifications and icon badge updates (TECHNICAL.md §12, ADR 0020). Data and
 // script modules are never cached: /api, .ts, and .js stay network-only.
-const VERSION = "peers-shell-v62";
+const VERSION = "peers-shell-v66";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(VERSION).then(async (c) => {
@@ -10,12 +10,13 @@ self.addEventListener("install", (event) => {
     if (!html.ok) return;
     await c.put("/", html.clone());
     const pictures = new Set();
-    for (const [, href] of (await html.text()).matchAll(/<link rel="stylesheet" href="([^"]+)">/g)) {
+    const hrefs = [...(await html.text()).matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map((m) => m[1]);
+    await Promise.all(hrefs.map(async (href) => {
       const css = await fetch(href, { cache: "no-cache" });
-      if (!css.ok) continue;
+      if (!css.ok) return;
       await c.put(href, css.clone());
       for (const [url] of (await css.text()).matchAll(/\/web\/crew\/[a-z-]+\.(?:png|webp\?v=[0-9a-f]{16})/g)) pictures.add(url);
-    }
+    }));
     await c.addAll([...pictures]);
   }).catch(() => {}));
   self.skipWaiting();
@@ -51,14 +52,25 @@ self.addEventListener("fetch", (event) => {
   const isShell = url.pathname === "/" || url.pathname === "/index.html";
   const art = url.pathname.startsWith("/web/crew/");
   const version = url.searchParams.get("v") || "";
-  const cacheKey = isShell ? "/" : art && /^[0-9a-f]{16}$/.test(version) ? url.pathname + "?v=" + version : url.pathname;
+  // The packaged art and stylesheet carry the hash of their content, so a kept copy is always right.
+  const versioned = url.pathname.startsWith("/web/") && /^[0-9a-f]{16}$/.test(version);
+  const cacheKey = isShell ? "/" : versioned ? url.pathname + "?v=" + version : url.pathname;
   const cacheMode = event.request.mode === "navigate" ? "no-store" : "no-cache";
-  if (art) {
+  if (art || versioned) {
     event.respondWith(
       caches.match(cacheKey).then((hit) => hit ?? fetch(event.request.url).then((res) => {
-        if (res.ok) {
+        // A tab from before an update can ask for a version that is gone. The answer is then the
+        // current file without "immutable", and must not be kept under the old address.
+        if (res.ok && (!versioned || /\bimmutable\b/.test(res.headers.get("Cache-Control") || ""))) {
           const copy = res.clone();
-          caches.open(VERSION).then((c) => c.put(cacheKey, copy)).catch(() => {});
+          event.waitUntil(caches.open(VERSION).then(async (c) => {
+            await c.put(cacheKey, copy);
+            const old = (await c.keys()).filter((r) => {
+              const kept = new URL(r.url);
+              return kept.pathname === url.pathname && kept.pathname + kept.search !== cacheKey;
+            });
+            await Promise.all(old.map((r) => c.delete(r)));
+          }).catch(() => {}));
         }
         return res;
       })),
@@ -175,7 +187,12 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil((async () => {
     const list = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const sameOrigin = list.filter((c) => {
-      try { return new URL(c.url).origin === self.location.origin; } catch { return false; }
+      try {
+        const u = new URL(c.url);
+        return u.origin === self.location.origin
+          && !u.pathname.startsWith("/api/")
+          && !u.pathname.startsWith("/apps/");
+      } catch { return false; }
     });
     const client = sameOrigin.find((c) => c.focused) || sameOrigin.find((c) => c.visibilityState === "visible") || sameOrigin[0];
     if (client) {

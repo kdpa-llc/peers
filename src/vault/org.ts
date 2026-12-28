@@ -340,7 +340,10 @@ export function parseOrg(source: string): MdDocument {
       const key = k[1]!.toUpperCase();
       const value = k[2]!.trim();
       if (key === "TITLE") title = value;
-      else if (key === "FILETAGS") tags = value.split(":").map((t) => t.trim()).filter(Boolean);
+      else if (key === "FILETAGS") {
+        const next = value.split(/[:\s]+/).map((t) => t.trim()).filter(Boolean);
+        tags = [...new Set([...(tags ?? []), ...next])];
+      }
       else if (key === "TODO" || key === "SEQ_TODO" || key === "TYP_TODO") {
         // Already collected file-wide by orgKeywords().
       } else props.push([key.toLowerCase(), value]);
@@ -387,14 +390,14 @@ class Parser {
   blocks(from: number, to: number, inList = false): MdBlock[] {
     const out: MdBlock[] = [];
     const L = this.lines;
-    let drawerScan = -1;
-    const findDrawerStop = (start: number): number => {
-      if (drawerScan <= start) {
-        let k = start + 1;
-        while (k < to && !DRAWER_END.test(L[k]!) && !HEADING.test(L[k]!)) k++;
-        drawerScan = k;
+    const findDrawerStop = (start: number, isProperties: boolean): number => {
+      let k = start + 1;
+      while (k < to && !DRAWER_END.test(L[k]!) && !HEADING.test(L[k]!)) {
+        if (!isProperties && DRAWER.test(L[k]!)) break;
+        if (isProperties && /^\s*:(?:PROPERTIES|LOGBOOK):\s*$/i.test(L[k]!)) break;
+        k++;
       }
-      return drawerScan;
+      return k;
     };
     let i = from;
     while (i < to) {
@@ -417,11 +420,11 @@ class Parser {
 
       const d = DRAWER.exec(line);
       if (d && !DRAWER_END.test(line)) {
-        // A drawer belongs to this heading. Never borrow a later task's
-        // :END: or merge that task's properties into the current task.
-        const end = findDrawerStop(i);
-        const closed = end < to && DRAWER_END.test(L[end]!);
+        // A drawer belongs to this heading. Never borrow a later task's or
+        // later drawer's :END: or merge its properties into the current task.
         const name = d[1]!.toUpperCase();
+        const end = findDrawerStop(i, name === "PROPERTIES");
+        const closed = end < to && DRAWER_END.test(L[end]!);
         let stop = closed ? end : i + 1;
         if (!closed && name === "PROPERTIES") {
           // Keep only the contiguous property rows. Prose after an omitted
@@ -451,7 +454,9 @@ class Parser {
         });
         const stop = end >= 0 ? end : to;
         const body = L.slice(i + 1, stop);
-        if (kind === "quote" || kind === "verse" || kind === "center") {
+        if (kind === "comment") {
+          // Org comment blocks stay hidden, matching `# ...` comment lines.
+        } else if (kind === "quote" || kind === "verse" || kind === "center") {
           const c = this.depth < MAX_QUOTE_DEPTH
             ? this.blocksOf(body, i + 1)
             : (() => {
@@ -533,7 +538,7 @@ class Parser {
     const pr = /^\[#([A-Z0-9])\]\s*(.*)$/.exec(text);
     if (pr) { priority = pr[1]; text = pr[2]!; }
     let tags: string[] | undefined;
-    const tg = /^(.*?)\s+(:[\w@#%:]+:)\s*$/.exec(text);
+    const tg = /^(.*?)\s+(:[\p{L}\p{N}\p{M}_@#%:]+:)\s*$/u.exec(text);
     if (tg) { text = tg[1]!; tags = tg[2]!.split(":").filter(Boolean); }
     const c = parseOrgInline(text);
     return {
@@ -546,8 +551,8 @@ class Parser {
 
   private table(from: number, to: number): MdBlock {
     const rows = this.lines.slice(from, to);
-    const cells = (l: string): string[] => l.trim().replace(/^\|/, "").replace(/\|\s*$/, "").split("|").map((c) => c.trim());
-    const isRule = (l: string): boolean => /^\s*\|[-+:\s|]*$/.test(l) && l.includes("-");
+    const cells = (l: string): string[] => splitOrgTableRow(l);
+    const isRule = (l: string): boolean => /^\s*\|-/.test(l);
     const dataRows = rows.map((text, i) => ({ text, line: from + i + 1 })).filter((row) => !isRule(row.text));
     const hasHead = rows.length > 1 && !isRule(rows[0]!) && isRule(rows[1]!);
     const head = hasHead ? cells(rows[0]!) : [];
@@ -638,11 +643,57 @@ function dedent(lines: string[]): string[] {
   return lines.map((l) => l.slice(n));
 }
 
+function splitOrgTableRow(line: string): string[] {
+  const s = line.trim().replace(/^\|/, "").replace(/\|\s*$/, "");
+  const out: string[] = [];
+  let cell = "";
+  let codeMark = "";
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (codeMark) {
+      cell += ch;
+      if (ch === codeMark && !/\s/.test(s[i - 1] ?? "") && (i + 1 === s.length || POST.test(s[i + 1]!) || s[i + 1] === "|")) {
+        codeMark = "";
+      }
+      continue;
+    }
+    if (s.startsWith("[[", i)) {
+      const scanned = scanOrgLink(s, i);
+      if (scanned) {
+        cell += s.slice(i, scanned.end);
+        i = scanned.end - 1;
+        continue;
+      }
+    }
+    if ((ch === "=" || ch === "~") && (i === 0 || PRE.test(s[i - 1]!) || s[i - 1] === "|") && s[i + 1] && !/\s/.test(s[i + 1]!)) {
+      codeMark = ch;
+      cell += ch;
+      continue;
+    }
+    if (ch === "|") {
+      out.push(cell.trim());
+      cell = "";
+      continue;
+    }
+    cell += ch;
+  }
+  out.push(cell.trim());
+  return out;
+}
+
 function shift(b: MdBlock, offset: number): MdBlock {
   const line: Lines = [b.line[0] + offset, b.line[1] + offset];
   if (b.t === "quote" || b.t === "callout") return { ...b, line, c: b.c.map((x) => shift(x, offset)) };
   if (b.t === "list") {
     return { ...b, line, items: b.items.map((it) => ({ ...it, line: [it.line[0] + offset, it.line[1] + offset] as Lines, c: it.c.map((x) => shift(x, offset)) })) };
+  }
+  if (b.t === "table") {
+    return {
+      ...b,
+      line,
+      ...(b.headLine !== undefined ? { headLine: b.headLine + offset } : {}),
+      rowLines: b.rowLines.map((n) => n + offset),
+    };
   }
   return { ...b, line };
 }
@@ -655,18 +706,72 @@ const EMPHASIS: Record<string, "strong" | "em" | "del" | "code" | "u"> = {
 const PRE = /[\s('"{\-]/;
 const POST = /[\s\-.,;:!?'")}\]]/;
 
+function scanOrgLink(src: string, start: number): { target: string; label: string; hasLabel: boolean; end: number } | undefined {
+  if (!src.startsWith("[[", start)) return undefined;
+  let target = "";
+  let p = start + 2;
+  while (p < src.length) {
+    if (src[p] === "\n" && src[p + 1] === "\n") return undefined;
+    if (src[p] === "\\" && (src[p + 1] === "[" || src[p + 1] === "]")) {
+      target += src[p + 1]!;
+      p += 2;
+      continue;
+    }
+    if (src.startsWith("]]", p)) return { target, label: "", hasLabel: false, end: p + 2 };
+    if (src.startsWith("][", p)) {
+      let label = "";
+      let q = p + 2;
+      let depth = 0;
+      while (q < src.length) {
+        if (src[q] === "\n" && src[q + 1] === "\n") return undefined;
+        if (src[q] === "\\" && (src[q + 1] === "[" || src[q + 1] === "]")) {
+          label += src[q + 1]!;
+          q += 2;
+          continue;
+        }
+        if (src[q] === "[") {
+          depth++;
+          label += "[";
+          q++;
+          continue;
+        }
+        if (src[q] === "]" && depth > 0) {
+          depth--;
+          label += "]";
+          q++;
+          continue;
+        }
+        if (depth === 0 && src.startsWith("]]", q)) {
+          return { target, label, hasLabel: true, end: q + 2 };
+        }
+        label += src[q]!;
+        q++;
+      }
+      return undefined;
+    }
+    target += src[p]!;
+    p++;
+  }
+  return undefined;
+}
+
+function splitOrgVaultTarget(body: string): { path: string; heading?: string } {
+  const sep = body.indexOf("::");
+  const path = (sep >= 0 ? body.slice(0, sep) : body).trim();
+  const spec = sep >= 0 ? body.slice(sep + 2).trim() : "";
+  const heading = spec ? spec.replace(/^[*#]\s*/, "").trim() || undefined : undefined;
+  return { path, ...(heading ? { heading } : {}) };
+}
+
 /** A link target as the page view understands it. */
-export function orgLinkTarget(raw: string): { href: string; kind: "url" | "vault" | "anchor"; heading?: string } | undefined {
+export function orgLinkTarget(raw: string): { href: string; kind: "url" | "vault" | "anchor"; heading?: string; target?: string } | undefined {
   const t = raw.trim();
+  if (!t) return undefined;
   if (/^(https?|mailto):/i.test(t)) return { href: t, kind: "url" };
   if (/^file:/i.test(t)) {
-    const body = t.slice(5);
-    const sep = body.indexOf("::");
-    const path = sep >= 0 ? body.slice(0, sep) : body;
-    const spec = sep >= 0 ? body.slice(sep + 2).trim() : "";
-    const heading = spec ? spec.replace(/^[*#]\s*/, "").trim() || undefined : undefined;
-    // Absolute and home paths point outside the vault.
-    if (/^[/~]/.test(path)) return undefined;
+    const { path, heading } = splitOrgVaultTarget(t.slice(5));
+    // Empty, absolute, and home paths do not target a vault file.
+    if (!path || /^[/~]/.test(path)) return undefined;
     return classifyHref(path) === "vault"
       ? { href: path, kind: "vault", ...(heading ? { heading } : {}) }
       : undefined;
@@ -674,8 +779,11 @@ export function orgLinkTarget(raw: string): { href: string; kind: "url" | "vault
   if (t.startsWith("*") || t.startsWith("#")) return { href: `#${slugify(t.replace(/^[*#]\s*/, ""))}`, kind: "anchor" };
   if (/^[a-z][\w+.-]*:/i.test(t)) return undefined; // id:, elisp:, shell: and other schemes are not followed
   if (/^[/~]/.test(t)) return undefined;
-  if (/^\.{1,2}\//.test(t) || /\.\w{1,5}$/.test(t)) return classifyHref(t) === "vault" ? { href: t, kind: "vault" } : undefined;
-  return { href: `#${slugify(t)}`, kind: "anchor" };
+  const { path, heading } = splitOrgVaultTarget(t);
+  if (path && (/^\.{1,2}\//.test(path) || /\.\w{1,5}$/.test(path))) {
+    return classifyHref(path) === "vault" ? { href: path, kind: "vault", ...(heading ? { heading } : {}) } : undefined;
+  }
+  return { href: `#${slugify(t)}`, kind: "anchor", target: t };
 }
 
 export function parseOrgInline(src: string): MdInline[] {
@@ -688,36 +796,50 @@ export function parseOrgInline(src: string): MdInline[] {
     if (ch === "\n") { text += " "; i++; continue; }
     if (src.startsWith("\\\\", i) && (src[i + 2] === "\n" || i + 2 === src.length)) { flush(); out.push({ t: "br" }); i += 2; continue; }
     if (src.startsWith("[[", i)) {
-      const close = src.indexOf("]]", i + 2);
-      if (close > 0) {
-        const inner = src.slice(i + 2, close);
-        const sep = inner.indexOf("][");
-        const target = sep >= 0 ? inner.slice(0, sep) : inner;
-        const label = sep >= 0 ? inner.slice(sep + 2) : "";
+      const scanned = scanOrgLink(src, i);
+      if (scanned) {
+        const { target, label, hasLabel, end } = scanned;
         const link = orgLinkTarget(target);
         flush();
-        if (link && !label && link.kind !== "anchor" && IMAGE_EXT.test(link.href)) {
+        if (link && !hasLabel && link.kind !== "anchor" && IMAGE_EXT.test(link.href)) {
           out.push({ t: "img", src: link.href, kind: link.kind, alt: link.href.split("/").pop()! });
         } else if (link) {
-          const shown = label || target.replace(/^file:/i, "").replace(/::.*$/, "").replace(/^[*#]\s*/, "");
+          const shown = hasLabel ? label : target.replace(/^file:/i, "").replace(/::.*$/, "").replace(/^[*#]\s*/, "");
           out.push({
             t: "link",
             href: link.href,
             kind: link.kind,
             ...(link.heading ? { heading: link.heading } : {}),
-            c: label ? parseOrgInline(label) : [{ t: "text", v: shown }],
+            ...(link.target ? { target: link.target } : {}),
+            c: hasLabel ? parseOrgInline(label) : [{ t: "text", v: shown }],
           });
         } else {
-          out.push({ t: "text", v: label || target });
+          out.push({ t: "text", v: hasLabel ? label : target });
         }
-        i = close + 2;
+        i = end;
         continue;
       }
     }
-    if (ch === "h" && /^https?:\/\/[^\s<>\]]+/.test(src.slice(i)) && (i === 0 || /[\s(]/.test(src[i - 1]!))) {
-      const m = /^https?:\/\/[^\s<>\]]+/.exec(src.slice(i))!;
+    if (ch === "<") {
+      const angle = /^<((?:https?:\/\/|mailto:)[^\s<>]+)>/i.exec(src.slice(i));
+      if (angle) {
+        const url = angle[1]!;
+        flush();
+        out.push({ t: "link", href: url, kind: "url", c: [{ t: "text", v: url }] });
+        i += angle[0].length;
+        continue;
+      }
+    }
+    if ((ch === "h" || ch === "H") && /^https?:\/\/[^\s<>\]]+/i.test(src.slice(i)) && (i === 0 || /[\s(]/.test(src[i - 1]!))) {
+      const m = /^https?:\/\/[^\s<>\]]+/i.exec(src.slice(i))!;
       let url = m[0];
-      while (/[.,;:!?)]$/.test(url)) url = url.slice(0, -1);
+      while (/[.,;:!?]$/.test(url)) url = url.slice(0, -1);
+      while (url.endsWith(")")) {
+        const opens = (url.match(/\(/g) ?? []).length;
+        const closes = (url.match(/\)/g) ?? []).length;
+        if (closes > opens) url = url.slice(0, -1);
+        else break;
+      }
       flush();
       out.push({ t: "link", href: url, kind: "url", c: [{ t: "text", v: url }] });
       i += url.length;
@@ -729,6 +851,10 @@ export function parseOrgInline(src: string): MdInline[] {
       let j = i + 1;
       let found = -1;
       while (j < src.length && j - i < 400) {
+        if (kind !== "code" && src.startsWith("[[", j)) {
+          const scanned = scanOrgLink(src, j);
+          if (scanned) { j = scanned.end; continue; }
+        }
         if (src[j] === ch && !/\s/.test(src[j - 1]!) && (j + 1 === src.length || POST.test(src[j + 1]!))) { found = j; break; }
         if (src[j] === "\n" && src[j + 1] === "\n") break;
         j++;
@@ -773,12 +899,12 @@ export function orgHidden(source: string): Uint8Array {
   for (const line of source.split("\n")) {
     const mark = (a: number, b: number): void => { for (let k = a; k < b; k++) hide[off + k] = 1; };
     let m: RegExpExecArray | null;
-    if (/^\s*\|[-+:\s|]*$/.test(line) && line.includes("-")) mark(0, line.length);
+    if (/^\s*\|-/.test(line)) mark(0, line.length);
     else if ((m = /^#\+\w+:\s?/.exec(line))) mark(0, m[0].length);
     else if ((m = /^(\*+\s+)(?:\S+\s+)?(\[#[A-Z0-9]\]\s*)?/.exec(line)) && /^\*+\s/.test(line)) {
       mark(0, m[1]!.length);
       if (m[2]) { const at = line.indexOf(m[2]); mark(at, at + m[2].length); }
-      const tags = /\s+(:[\w@#%:]+:)\s*$/.exec(line);
+      const tags = /\s+(:[\p{L}\p{N}\p{M}_@#%:]+:)\s*$/u.exec(line);
       if (tags) { const at = line.length - tags[0].length; for (let k = at; k < line.length; k++) if (line[k] === ":") hide[off + k] = 1; }
     } else if ((m = /^(\s*(?:[-+]|\d+[.)]|\*(?=\s))\s+)(\[[ Xx-]\]\s+)?/.exec(line)) && !/^\*/.test(line)) {
       mark(0, m[0].length);

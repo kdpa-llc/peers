@@ -6,11 +6,43 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A card for each trigger.** Schedules and file triggers in an agent's settings show their full
+  prompt, the newest conversation they started and, for a schedule, the next run. **Coming up** on Home
+  opens the matching trigger. Times use the vault's time zone (ADR 0064).
+- **Review shows what you confirm.** Before you confirm an agent that changed outside Peers, the
+  card lists where it can write and which triggers will run. If the settings change while the card
+  is open, Peers asks you to read them again (ADR 0061).
+- **Memory edits keep what the agent learned meanwhile.** Add its new lines to your draft, or
+  compare the two copies before you replace the saved one (ADR 0065).
+- An approval that waits in another chat has a banner that opens that chat and keeps your draft.
+
 ### Changed
 
+- **API.** Changing an agent's triggers, instructions or memory, confirming an agent, and moving
+  quiet hours to another time zone now need the version you last read. Peers answers `409` when it
+  is missing or old. See [the technical design](docs/design/TECHNICAL.md).
+- The app badge shows the same number of decisions as Home (ADR 0062).
+- Quiet hours stay in the time zone you saved them in when you travel (ADR 0068).
+- Settings has a visible button in every iPhone Duo position and on phones (ADR 0060). On short
+  screens a chat opens at the question that waits for you (ADR 0063).
+- Peers opens faster away from home. A later visit downloads about 22 kB instead of 165 kB, the
+  first request no longer waits for the whole app to load, and a refresh that changed nothing no
+  longer redraws the screen (ADR 0069).
 - The README is shorter and opens with a picture of the app. The how-to parts moved to a
   [guide](docs/GUIDE.md) and a [configuration page](docs/CONFIGURATION.md), which the package now
   includes. The [documentation index](docs/README.md) lists every decision record by subject.
+
+### Fixed
+
+- A draft, its files and a failed send stay with the chat they belong to. After a different person
+  pairs in another tab, an open tab can no longer send the earlier person's draft (ADR 0067).
+- Links to other notes no longer stay marked missing when the note loads before the file list, and
+  they find `.org` files (ADR 0066).
+- If one trigger fails to start, the others still run, and its file changes are sent again later.
+- Org notes recognise habits and weekday names in other languages, and leave the tasks of archived
+  and commented sections out of the task list.
 
 ## [0.2.0] - 2026-12-22
 

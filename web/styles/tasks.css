@@ -1235,12 +1235,16 @@
    surface as other sheets, clear of the cover controls and the hinge. */
 :root[data-duo-rail="left"] :is(.rt-sheet,.rt-sheet-scrim) { left: var(--duo-rail-w); }
 :root[data-duo-rail="right"] :is(.rt-sheet,.rt-sheet-scrim) { right: var(--duo-rail-w); }
-:root[data-duo-mode="folded-book"] .rt-sheet {
+:root[data-duo-mode="folded-book"] :is(.rt-sheet,.rt-sheet-scrim) {
   right: auto;
   width: var(--duo-seg-left-w, calc((100vw - var(--duo-hinge-w, 24px)) / 2));
 }
 :root[data-duo-mode="folded-l"] .rt-sheet {
   max-height: min(var(--duo-seg-bottom-h, calc((100dvh - var(--duo-hinge-h, 20px)) / 2)), 680px);
+}
+:root[data-duo-mode="folded-l"] .rt-sheet-scrim {
+  top: auto;
+  height: var(--duo-seg-bottom-h, calc((100dvh - var(--duo-hinge-h, 20px)) / 2));
 }
 
 @starting-style {

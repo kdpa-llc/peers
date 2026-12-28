@@ -2,18 +2,19 @@
 import { isCommenting } from "./lib/comments.ts";
 import { frag, h, isTyping, mod, readingAnchor, replace, replaceAround } from "./lib/dom.ts";
 import { icon } from "./lib/icons.ts";
+import { refreshWikiLinks } from "./lib/md-dom.ts";
 import { setUnauthorizedHandler } from "./lib/api.ts";
 import { companionFormFor, coverCapsuleCount, coverNeedsLabel, crewPose, needsCount, type CoverCapsuleMetrics } from "./lib/agents.ts";
 import { hasCaptureDrafts } from "./ui/newsheet.ts";
 import { clearReadingDrafts, hasReadingDrafts } from "./lib/reading.ts";
-import { roomCount } from "./ui/home-view.ts";
+import { firstHomeNeed, roomCount } from "./ui/home-view.ts";
 import { vaultTodayIso } from "./lib/tasks.ts";
 import { newTabButtonLabel } from "./lib/newsheet.ts";
 import { applyDuoToDom, watchCoverKeyboard, watchDuo } from "./lib/duo-browser.ts";
 import { connect } from "./lib/events.ts";
 import {
   applyRoute, applyTheme, forgetDecisions, finishLevelSwitch, botById, closeCompanion, currentPlaceBot, fail, go, goBack, isChatVisible, isCompanionOpen, isDuoOpenRail, isMobile, isOrdinaryMode, isPhoneTabMode, isTreeFloating, sidebarForm, loadBotsSoon, loadConversation, loadNotes, loadState, loadTasks, loadThreads, loadToday, loadTree,
-  markVisibleThreadRead, tasksFromPage, openCompanion, openThread, persist, refreshPage, restoreFilesVisit, routeFromHash, routeHash, selectBot, setToast, showChat, showTab, store, syncDuo, updateBotActivity, updateThreadStream, type State,
+  markVisibleThreadRead, tasksFromPage, openCompanion, openThread, persist, refreshPage, restoreFilesVisit, routeFromHash, routeHash, selectBot, setToast, showChat, showTab, store, syncDuo, treePathsVersion, updateBotActivity, updateThreadStream, type State,
 } from "./state.ts";
 import { appFilesChanged } from "./ui/apppage.ts";
 import { dismissBotChat, invalidateModelsCache, mountBot, startNewBotConversation, toggleBotPane } from "./ui/bot.ts";
@@ -29,9 +30,8 @@ import { mountCommentRecovery } from "./ui/comment-recovery.ts";
 import { mountPage, syncPageHeader } from "./ui/page.ts";
 import { handleNeedsKeys } from "./ui/needs.ts";
 import { showPairing } from "./ui/account.ts";
-import { closePalette, isPaletteOpen, openPalette, paletteMode } from "./ui/palette.ts";
+import { closePalette, isPaletteOpen, openPalette } from "./ui/palette.ts";
 import { mountRail } from "./ui/rail.ts";
-import { homeAsks } from "./ui/today.ts";
 import { closeTreePane, mountTree, toggleTreePane } from "./ui/tree.ts";
 
 function setBootStage(stage: string): void {
@@ -69,6 +69,13 @@ function shell(): HTMLElement {
   mountTree(tree, rail);
   mountPage(page);
   mountBot(bot);
+  let lastWikiVer = -1;
+  store.on(["tree"], () => {
+    const ver = treePathsVersion();
+    if (ver === lastWikiVer && ver > 0) return;
+    lastWikiVer = ver;
+    refreshWikiLinks(root);
+  });
   watchCoverKeyboard(root);
   resizable(r1, "--tree-w", 240, 360, "treeW", 1);
   resizable(r2, "--bot-w", 320, 520, "botW", -1);
@@ -219,27 +226,6 @@ function shell(): HTMLElement {
     const isChat = s.screen === "chat";
     const isLandscape = s.duo.mode === "closed-landscape";
     const marking = !isLandscape && isPage && isCommenting(s);
-    const searchOpen = isPaletteOpen() && paletteMode() !== "capture";
-    const makeSearchBtn = (): HTMLElement =>
-      h("button", {
-        class: searchOpen ? "active" : undefined,
-        type: "button",
-        "aria-current": searchOpen ? "page" : undefined,
-        "aria-label": "Search",
-        title: "Search",
-        onclick: () => {
-          if (isPaletteOpen()) {
-            if (paletteMode() === "capture") {
-              closePalette({ restoreFocus: false });
-              openPalette("", { mode: "search" });
-            } else {
-              closePalette();
-            }
-          } else {
-            openPalette();
-          }
-        },
-      }, icon("search", 20), h("span", null, "Search"));
 
     const makeNewBtn = (): HTMLElement => {
       return h("button", {
@@ -360,56 +346,72 @@ function shell(): HTMLElement {
     } else {
       actions.push(makeNewBtn());
       if (needs > 0 && s.today) {
-        const firstAsk = homeAsks(s.today)[0];
-        if (firstAsk) {
-          const name = firstAsk.bot?.name ?? firstAsk.name;
-          const label = coverNeedsLabel(name, needs);
-          const botId = firstAsk.bot?.id ?? firstAsk.answers?.botId;
-          actions.push(h("button", {
-            class: "duo-rail-btn duo-rail-needs",
-            type: "button",
-            dataset: botId ? { bot: botId } : undefined,
-            "aria-label": label,
-            title: label,
-            onclick: () => {
-              closePalette();
-              showTab("home");
-              store.set({ layoutTick: store.get().layoutTick + 1 });
-              const focusFirst = (): void => {
-                void page.offsetHeight;
-                const sc = page.querySelector<HTMLElement>(".page-scroll");
-                if (sc) sc.scrollTop = 0;
-                const btn = page.querySelector<HTMLButtonElement>(".today .room-choice, .today .room-row");
-                if (btn) btn.focus();
-                else page.querySelector<HTMLElement>(".today h1.home-title")?.focus();
-              };
-              queueMicrotask(focusFirst);
-            },
+        const firstAsk = firstHomeNeed(s.today);
+        // A private assistant proposal may be the only decision on Home.
+        // An unrelated reply must never supply its name or destination.
+        const label = firstAsk ? coverNeedsLabel(firstAsk.bot?.name ?? firstAsk.name, needs)
+          : needs === 1 ? "1 assistant review" : `${needs} assistant reviews`;
+        const botId = firstAsk?.bot?.id ?? firstAsk?.answers?.botId;
+        actions.push(h("button", {
+          class: "duo-rail-btn duo-rail-needs",
+          type: "button",
+          dataset: botId ? { bot: botId } : undefined,
+          "aria-label": label,
+          title: label,
+          onclick: () => {
+            closePalette();
+            showTab("home");
+            store.set({ layoutTick: store.get().layoutTick + 1 });
+            const focusFirst = (): void => {
+              void page.offsetHeight;
+              const sc = page.querySelector<HTMLElement>(".page-scroll");
+              if (sc) sc.scrollTop = 0;
+              const btn = page.querySelector<HTMLButtonElement>(firstAsk
+                ? ".today .room-choice, .today .room-row" : ".today .conn-home-row");
+              if (btn) btn.focus();
+              else page.querySelector<HTMLElement>(".today h1.home-title")?.focus();
+            };
+            queueMicrotask(focusFirst);
           },
-            crew(firstAsk.bot, 30, { pose: firstAsk.pose }),
-            h("span", { class: "duo-rail-badge", "aria-hidden": "true" }, String(needs))));
-        }
+        },
+          firstAsk ? crew(firstAsk.bot, 30, { pose: firstAsk.pose }) : icon("link", 22),
+          h("span", { class: "duo-rail-badge", "aria-hidden": "true" }, String(needs))));
       }
     }
+
+    const tasksActive = !isChat && !isPaletteOpen() && s.route.view === "tasks";
+    const tasksBtn = h("button", {
+      class: tasksActive ? "tab-item active" : "tab-item",
+      type: "button", "aria-label": "Tasks",
+      "aria-current": tasksActive ? "page" : undefined,
+      title: "Tasks", onclick: () => { closePalette(); go({ view: "tasks" }); },
+    }, icon("tasks", 20), h("span", null, "Tasks"));
 
     if (isPage || isChat) {
       const activeBot = isChat ? botById(s.botId) : owner;
       navItems = [
         h("button", {
+          class: "tab-item",
           type: "button",
+          dataset: { tab: "home" },
           "aria-label": "Home",
           title: "Home",
           onclick: () => { closePalette(); showTab("home"); },
         }, icon("home", 20), h("span", null, "Home"),
           needs > 0 ? h("span", { class: "tab-dot", role: "img", "aria-label": needs === 1 ? "1 thing needs you" : `${needs} things need you` }) : null),
         h("button", {
+          class: "tab-item",
           type: "button",
+          dataset: { tab: "agents" },
           "aria-label": "Team",
           title: "Team",
           onclick: () => { closePalette(); showTab("agents"); },
         }, icon("agents", 20), h("span", null, "Team")),
+        tasksBtn,
         h("button", {
+          class: "tab-item",
           type: "button",
+          dataset: { tab: "files" },
           "aria-label": "Files",
           title: "Files",
           onclick: () => {
@@ -419,23 +421,15 @@ function shell(): HTMLElement {
             else showTab("files");
           },
         }, icon("folder", 20), h("span", null, "Files")),
-        makeSearchBtn(),
       ];
     } else {
       navItems = [
         tabFn("home", icon("home", 20), "Home", needs),
         tabFn("agents", icon("agents", 20), "Team", 0),
+        tasksBtn,
         tabFn("files", icon("folder", 20), "Files", 0),
-        makeSearchBtn(),
       ];
     }
-
-    // In the short sideways strip retain all four destinations. Search stays in the
-    // header there. On a taller strip it remains available as an extra shortcut.
-    navItems.splice(2, 0, h("button", {
-      type: "button", "aria-label": "Tasks", "aria-current": s.route.view === "tasks" ? "page" : undefined,
-      title: "Tasks", onclick: () => { closePalette(); go({ view: "tasks" }); },
-    }, icon("tasks", 20), h("span", null, "Tasks")));
     const clearTop = h("div", { class: "duo-rail-clear-top", "aria-hidden": "true" });
     const actionsWrap = actions.length ? h("div", { class: "duo-rail-actions" }, ...actions) : null;
     const spacer = h("div", { class: "duo-rail-spacer", "aria-hidden": "true" });
@@ -492,7 +486,7 @@ function shell(): HTMLElement {
   };
   const tab = (id: State["tab"], glyph: Node, label: string, needs: number): HTMLElement => {
     const s = store.get();
-    const active = !(s.duo.coverRail !== "none" && isPaletteOpen()) && s.screen === "root" && s.tab === id;
+    const active = !(s.duo.coverRail !== "none" && isPaletteOpen()) && s.route.view === "today" && s.screen === "root" && s.tab === id;
     return h("button", {
       class: active ? "tab-item active" : "tab-item",
       type: "button",
@@ -520,7 +514,7 @@ function shell(): HTMLElement {
     }
   };
   onNewSheetUnsentChange(syncNewTabButton);
-  store.on(["treeCollapsed", "treeMode", "botCollapsed", "companionPinned", "companionAgent", "treeOpen", "duoInlineTreeHidden", "sideView", "tab", "screen", "chatFrom", "connection", "bots", "botId", "owners", "today", "tasks", "route", "homeChat", "duo", "page", "pageError", "tool", "notes", "space", "showSource", "editingPage", "layoutTick"], renderLayout);
+  store.on(["vault", "user", "treeCollapsed", "treeMode", "botCollapsed", "companionPinned", "companionAgent", "treeOpen", "duoInlineTreeHidden", "sideView", "tab", "screen", "chatFrom", "connection", "bots", "botId", "owners", "today", "t3Available", "tasks", "route", "homeChat", "duo", "page", "pageError", "tool", "notes", "space", "showSource", "editingPage", "layoutTick"], renderLayout);
   onCommentDraftsChanged(() => { if (store.get().duo.coverRail !== "none") renderLayout(); });
   renderLayout();
   root.addEventListener("click", (e) => {
@@ -631,31 +625,39 @@ function onLive(type: string, data: any): void {
       loadBotsSoon();
       break;
   }
-  if (["today.changed", "thread.updated", "annotation.updated", "bots.changed", "seen.changed"].includes(type) && (s.route.view === "today" || s.route.view === "needs")) {
+  if (["today.changed", "thread.updated", "annotation.updated", "bots.changed", "seen.changed", "users.changed"].includes(type)
+      && (s.route.view === "today" || s.route.view === "needs" || showsHomeCount(s))) {
     clearTimeout(todayTimer);
-    todayTimer = window.setTimeout(() => void loadToday().catch(() => {}), 250);
+    // A request started before this event may already contain the old snapshot.
+    todayTimer = window.setTimeout(() => void loadToday(true).catch(() => {}), 250);
   } else if (type === "today.changed") {
     if (s.route.view === "settings" && s.briefSettings?.enabled) loadBotsSoon();
     clearTimeout(todayTimer);
-    todayTimer = window.setTimeout(() => void loadToday().catch(() => {}), 400);
+    todayTimer = window.setTimeout(() => void loadToday(true).catch(() => {}), 400);
   }
 }
 
-function sidebarUsesToday(s = store.get()): boolean {
-  return sidebarForm(s) !== "compact"
-    && (s.bots.some((bot) => (bot.open_asks ?? 0) > 0) || Boolean(s.today?.needs_you?.asks?.length));
+function showsHomeCount(s: State): boolean {
+  return s.duo.coverRail !== "none" || (s.duo.standalone && typeof navigator.setAppBadge === "function");
+}
+
+function needsHomeData(s = store.get()): boolean {
+  return showsHomeCount(s) || (sidebarForm(s) !== "compact"
+    && (s.bots.some((bot) => (bot.open_asks ?? 0) > 0) || Boolean(s.today?.needs_you?.asks?.length)));
 }
 
 async function resync(): Promise<void> {
   try {
-    if (!(await loadState())) return;
-    await loadTree();
+    const includeHome = store.get().route.view === "today";
+    if (!(await loadState({ includeHome }))) return;
     const s = store.get();
-    if (s.route.view !== "today" && sidebarUsesToday(s)) await loadToday().catch(() => {});
-    if (s.route.view === "page") await refreshPage();
-    else if (s.route.view === "today" || s.route.view === "needs") await loadToday();
-    else if (s.route.view === "tasks") await loadTasks();
-    if (s.botId) await loadThreads(s.botId);
+    const jobs: Promise<unknown>[] = [loadTree()];
+    if (s.route.view === "page") jobs.push(refreshPage());
+    else if (s.route.view === "needs" || (s.route.view !== "today" && needsHomeData(s))) jobs.push(loadToday().catch(() => {}));
+    else if (s.route.view === "today" && !includeHome) jobs.push(loadToday());
+    else if (s.route.view === "tasks") jobs.push(loadTasks());
+    if (s.botId) jobs.push(loadThreads(s.botId));
+    await Promise.all(jobs);
   } catch { /* the next event or foregrounding tries again */ }
 }
 
@@ -723,10 +725,18 @@ function onKey(e: KeyboardEvent): void {
   }
   if (handleNeedsKeys(e)) { e.preventDefault(); return; }
   if (handlePageKeys(e)) { e.preventDefault(); return; }
-  if (!isTyping(e.target) && e.key === "g") {
-    const next = (ev: KeyboardEvent): void => {
+  if (!isTyping(e.target) && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === "g") {
+    const clear = (): void => {
+      clearTimeout(timer);
       document.removeEventListener("keydown", next, true);
-      if (ev.key === "t") { ev.preventDefault(); go({ view: "today" }); }
+    };
+    const timer = window.setTimeout(clear, 1500);
+    const next = (ev: KeyboardEvent): void => {
+      clear();
+      if (!isTyping(ev.target) && !ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.key === "t") {
+        ev.preventDefault();
+        go({ view: "today" });
+      }
     };
     document.addEventListener("keydown", next, true);
   }
@@ -833,6 +843,7 @@ async function boot(): Promise<void> {
     });
   }
   let disconnectEvents: (() => void) | undefined;
+  let readerTabs: BroadcastChannel | undefined;
   // In-page navigation preserves these drafts. Reloading or closing the tab
   // would discard them. A revoked session clears them before its forced reload.
   addEventListener("beforeunload", (event) => {
@@ -842,6 +853,9 @@ async function boot(): Promise<void> {
     }
   });
   setUnauthorizedHandler(() => {
+    void writeAppBadge(0);
+    readerTabs?.close();
+    readerTabs = undefined;
     disconnectEvents?.();
     disconnectEvents = undefined;
     forgetDecisions();
@@ -863,36 +877,52 @@ async function boot(): Promise<void> {
   const start = async (): Promise<void> => {
     try {
       setBootStage("state");
-      // Give the state request a connection before loading pictures, which can stall.
+      // Let state finish first, then queue route data before crew pictures so HTTP/1.1 slots aren't starved.
       const includeHome = routeFromHash().view === "today" && !store.get().today;
-      const stateReady = loadState({ timeoutMs: 10_000, includeHome });
-      void preloadCrew();
-      if (!(await stateReady)) {
+      if (!(await loadState({ timeoutMs: 10_000, includeHome }))) {
         removeBootLoaders();
         markBooted();
         showPairing(() => void start());
         return;
       }
+      const since = store.get().eventCursor;
       try { sessionStorage.removeItem("peers.swRecover"); } catch { /* private mode */ }
+      // Choose the route before the panes exist, so that they draw the right page once.
+      const route = routeFromHash();
+      const vaultBot = store.get().bots.find((b) => b.kind === "vault");
+      if (vaultBot && (route.view === "tasks" || route.view === "settings" || route.view === "needs")) {
+        selectBot(vaultBot.id);
+      }
+      const routed = applyRoute(route, undefined, includeHome).catch(fail);
+      // The store tells its listeners in a microtask. Let that pass before the panes subscribe.
+      await Promise.resolve();
       setBootStage("shell");
       if (!hasMountedShell()) {
         mountedShell = shell();
         replace(root, mountedShell);
+        // Pairing links redirect to Home. Ask existing tabs to check their
+        // own session without posting a reader ID or draft to another tab.
+        try {
+          readerTabs = new BroadcastChannel("peers-reader");
+          readerTabs.onmessage = () => loadBotsSoon();
+          readerTabs.postMessage("check");
+        } catch { /* Foreground refresh and the API still verify the reader. */ }
       }
       removeBootLoaders();
       markBooted();
-      const vaultBot = store.get().bots.find((b) => b.kind === "vault");
-      if (vaultBot) selectBot(vaultBot.id);
-      const route = routeFromHash();
-      await Promise.all([
+      const bootData = Promise.all([
         loadTree().catch(fail),
-        applyRoute(route, undefined, includeHome).catch(fail),
-        ...(route.view !== "today" && sidebarUsesToday() ? [loadToday().catch(() => {})] : []),
+        routed,
+        ...(route.view !== "today" && needsHomeData() ? [loadToday().catch(() => {})] : []),
       ]);
+      void preloadCrew();
+      await bootData;
+      if (!store.get().botId && vaultBot) selectBot(vaultBot.id);
       resumeCommentDrafts();
       openPushChatFromHash();
       disconnectEvents?.();
       disconnectEvents = connect({
+        since,
         onEvent: onLive,
         onResync: () => void resync(),
         onStatus: (connection) => store.set({ connection }),
@@ -906,6 +936,9 @@ async function boot(): Promise<void> {
       else fail(err);
     }
   };
+  window.addEventListener("pageshow", event => {
+    if (event.persisted && hasMountedShell()) void resync();
+  });
   addEventListener("popstate", finishLevelSwitch);
   addEventListener("popstate", restoreFilesVisit);
   addEventListener("hashchange", () => {
@@ -966,7 +999,7 @@ async function boot(): Promise<void> {
     });
   });
   store.on(["duo"], (s) => {
-    if (s.ready && s.route.view !== "today" && sidebarUsesToday(s)) void loadToday().catch(() => {});
+    if (s.ready && s.route.view !== "today" && needsHomeData(s)) void loadToday().catch(() => {});
   });
   syncDuo();
   await start();
@@ -1027,22 +1060,16 @@ function openPushUrl(rawUrl: string): void {
 }
 
 let lastAppBadge: number | null = null;
-function syncAppBadge(s: State): void {
-  if (!s.today) return;
-  const nav = navigator as Navigator & {
-    setAppBadge?: (count?: number) => Promise<void>;
-    clearAppBadge?: () => Promise<void>;
-  };
-  if (typeof nav.setAppBadge !== "function") return;
-  const count = needsCount(s.today);
-  if (count === lastAppBadge) return;
+
+async function writeAppBadge(count: number): Promise<void> {
+  if (typeof navigator.setAppBadge !== "function" || count === lastAppBadge) return;
   lastAppBadge = count;
-  if (count > 0) {
-    void nav.setAppBadge(count).catch(() => {});
-  } else if (typeof nav.clearAppBadge === "function") {
-    void nav.clearAppBadge().catch(() => {});
-  } else {
-    void nav.setAppBadge(0).catch(() => {});
+  try {
+    if (count === 0 && typeof navigator.clearAppBadge === "function") await navigator.clearAppBadge();
+    else await navigator.setAppBadge(count);
+  } catch {
+    // A denied or temporarily unavailable API should not suppress the next attempt.
+    if (count === lastAppBadge) lastAppBadge = null;
   }
 }
 
@@ -1068,6 +1095,7 @@ async function closeSeenNotifications(): Promise<void> {
         }
       }
     }
+    // A summary can include replies even when Home has zero decisions (#37).
     const totalNeeds = s.today ? needsCount(s.today) : null;
     for (const n of list) {
       const data = (n.data ?? {}) as { kind?: unknown; tag?: unknown };
@@ -1090,12 +1118,28 @@ async function closeSeenNotifications(): Promise<void> {
 }
 
 function setupNotifications(): void {
-  store.on(["today"], (s) => {
-    syncAppBadge(s);
-    void closeSeenNotifications();
+  let lastRole: NonNullable<State["user"]>["role"] | undefined;
+  store.on(["today", "needsPairing", "user", "t3Available"], (s, changed) => {
+    if (typeof navigator.setAppBadge !== "function") return;
+    const roleChanged = lastRole !== s.user?.role;
+    lastRole = s.user?.role;
+    if (s.needsPairing) void writeAppBadge(0);
+    else if (s.today && s.user && document.visibilityState === "visible"
+      && (changed.has("today") || changed.has("t3Available") || roleChanged)) void writeAppBadge(roomCount(s.today));
   });
-  store.on(["conversation", "screen", "route", "botCollapsed", "homeChat", "paneTab", "trail", "showThreads"], () => {
+  let lastSeenNotifThread: string | null = null;
+  let lastSeenNotifToday: State["today"] | undefined;
+  const closeSeenIfChanged = (force = false): void => {
+    const s = store.get();
+    const visibleThread = isChatVisible(s) ? s.conversation?.thread.id ?? null : null;
+    if (!force && visibleThread === lastSeenNotifThread && s.today === lastSeenNotifToday) return;
+    lastSeenNotifThread = visibleThread;
+    lastSeenNotifToday = s.today;
     void closeSeenNotifications();
+  };
+  store.on(["today"], () => { closeSeenIfChanged(); });
+  store.on(["conversation", "screen", "route", "botCollapsed", "homeChat", "paneTab", "trail", "showThreads"], () => {
+    closeSeenIfChanged();
   });
   // Home can stay open overnight. Refresh a passed vault day once, including
   // on wake from a suspended phone tab. A skewed device must not poll Today.
@@ -1112,7 +1156,10 @@ function setupNotifications(): void {
   window.setInterval(refreshAgendaDay, 30_000);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
-      void closeSeenNotifications();
+      // The worker may have written a different value while the app was asleep.
+      // Let the foreground resync replace it even if Home returns the same count.
+      lastAppBadge = null;
+      closeSeenIfChanged(true);
       refreshAgendaDay();
     }
   });

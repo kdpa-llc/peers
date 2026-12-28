@@ -406,7 +406,9 @@ async function stripClearance(page, g, label) {
     const r = bar?.getBoundingClientRect();
     const buttons = bar ? [...bar.querySelectorAll("button")].filter((b) => b.getClientRects().length && getComputedStyle(b).visibility !== "hidden")
       .map((b) => { const q = b.getBoundingClientRect(); return { name: (b.getAttribute("aria-label") ?? b.textContent).trim().slice(0, 24), x: q.left, right: q.right, top: q.top, bottom: q.bottom }; }) : [];
-    return { bar: r ? { x: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width } : null, buttons };
+    const navButtons = bar ? [...bar.querySelectorAll(".duo-rail-nav button")].filter((b) => b.getClientRects().length && getComputedStyle(b).visibility !== "hidden")
+      .map((b) => (b.getAttribute("aria-label") ?? b.textContent).trim()) : [];
+    return { bar: r ? { x: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width } : null, buttons, navButtons };
   });
   const stripX = s.side === "right" ? g.width - s.width : 0;
   check(`${label}: navigation owns the ${s.side} strip (${s.width} wide)`, facts.bar && Math.abs(facts.bar.x - stripX) <= 1 && Math.abs(facts.bar.width - s.width) <= 1,
@@ -414,6 +416,58 @@ async function stripClearance(page, g, label) {
   const intrude = facts.buttons.filter((b) => b.top < s.top - 0.5 || b.bottom > g.height - s.bottom + 0.5 || b.x < stripX - 0.5 || b.right > stripX + s.width + 0.5);
   check(`${label}: strip keeps the first ${s.top} and last ${s.bottom} clear`, facts.buttons.length > 0 && intrude.length === 0,
     { selector: "#app > .tabbar button", expected: `${s.top} ≤ top, bottom ≤ ${g.height - s.bottom}, inside the strip`, actual: intrude.length ? intrude : facts.buttons });
+  check(`${label}: cover capsule keeps at most 4 primary icons (ADR 0060)`, facts.navButtons.length <= 4,
+    { selector: "#app > .tabbar .duo-rail-nav button", expected: "≤ 4 icons", actual: facts.navButtons });
+}
+
+/** ADR 0060: every posture exposes one visible >= 44x44 Settings gear from Home. */
+async function settingsOnHome(page, label) {
+  const found = await page.evaluate(() => {
+    const vis = (el) => {
+      if (!el || !el.getClientRects().length || el.closest("[inert], [aria-hidden='true']")) return false;
+      for (let c = el; c instanceof Element; c = c.parentElement) {
+        const cs = getComputedStyle(c);
+        if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) === 0 || cs.pointerEvents === "none") return false;
+      }
+      return true;
+    };
+    const owns = (el, x, y) => {
+      if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false;
+      const hit = document.elementFromPoint(x, y);
+      return Boolean(hit && (hit === el || el.contains(hit)));
+    };
+    return [...document.querySelectorAll("#app button")].filter(vis).filter((b) => {
+      const name = (b.getAttribute("aria-label") || b.textContent || "").trim();
+      return name === "Settings";
+    }).map((b) => {
+      const r = b.getBoundingClientRect();
+      const cx = Math.min(Math.max(r.left + r.width / 2, 1), innerWidth - 1);
+      const cy = Math.min(Math.max(r.top + r.height / 2, 1), innerHeight - 1);
+      const run = (dx, dy) => {
+        let n = 0;
+        for (let d = 1; d <= 48; d++) {
+          if (!owns(b, cx + dx * d, cy + dy * d)) break;
+          n = d;
+        }
+        return n;
+      };
+      return {
+        cls: [...b.classList].join("."),
+        hasSvg: Boolean(b.querySelector("svg")),
+        hitW: owns(b, cx, cy) ? run(-1, 0) + run(1, 0) + 1 : 0,
+        hitH: owns(b, cx, cy) ? run(0, -1) + run(0, 1) + 1 : 0,
+      };
+    });
+  });
+  const ok = found.length === 1 && found[0].hasSvg && found[0].hitW >= 44 && found[0].hitH >= 44;
+  check(`${label}: visible >= 44x44 Settings gear on Home (ADR 0060)`, ok,
+    { selector: '#app button[aria-label="Settings"]', expected: "1 visible button with SVG and usable hit >= 44x44", actual: found });
+  if (ok) {
+    await page.locator('#app button[aria-label="Settings"]:visible').first().click();
+    await page.locator(".rooms-settings").waitFor({ timeout: STEP });
+    check(`${label}: Settings opens in 1 tap from Home (ADR 0060)`, decodeURI(new URL(page.url()).hash) === "#/settings",
+      { selector: ".rooms-settings", expected: "#/settings", actual: new URL(page.url()).hash });
+  }
 }
 
 // ------------------------------------------------------------------ overlays
@@ -534,6 +588,7 @@ for (const g of [G.deskHome, G.deskReading, G.deskTasks]) {
       await invariants(page, g, g.id);
       await tabWalk(page, g.id, {});
       await shot(page, `${current.browser}-${g.id}`);
+      if (g === G.deskHome) await settingsOnHome(page, g.id);
       check("no page errors", errors.length === 0, { selector: "pageerror", expected: "none", actual: errors });
     } finally { await ctx.close(); }
   });
@@ -565,7 +620,10 @@ add("tablet-chat", async (b, fx) => {
     });
     check("chat opens as a right drawer over an inert canvas", d.drawer && d.pageInert && Math.abs(d.scrimLeft - d.railRight) <= 1 && d.botRight >= d.w - 13,
       { selector: "#app.companion-drawer .bot-pane, .companion-scrim, .page-pane[inert]", expected: "drawer, page inert, scrim starts at rail edge, drawer at right", actual: d });
-    for (const width of [1024, 1100, 1180]) {
+    // Cross the level switch's row boundary twice in both directions.
+    // Changing the header height during resize delivery used to trip WebKit's loop guard.
+    const levelRows = [];
+    for (const width of [g.width, 1100, 1180, g.width, 1180, g.width]) {
       await page.setViewportSize({ width, height: g.height });
       await settle(page);
       const edges = await page.evaluate(() => {
@@ -574,15 +632,19 @@ add("tablet-chat", async (b, fx) => {
           text: right(".note-frame .md.page-body"),
           history: right(".note-frame .rooms-history-btn"),
           levels: right(".page-head .level-seg"),
+          ownRow: Boolean(document.querySelector(".page-head > .level-row > .level-seg")),
           chat: document.querySelector(".bot-pane").getBoundingClientRect().left,
         };
       });
       check(`full note and history visible beside the drawer at ${width}`,
         edges.text < edges.chat && edges.history < edges.chat && edges.levels < edges.chat,
         { selector: ".page-body, .rooms-history-btn, .level-seg", expected: "all end before the drawer", actual: edges });
+      levelRows.push(edges.ownRow);
     }
-    await page.setViewportSize({ width: g.width, height: g.height });
-    await settle(page);
+    const expectedRows = [true, true, false, true, false, true];
+    check("the level switch returns to its own row on every narrow resize",
+      levelRows.every((ownRow, i) => ownRow === expectedRows[i]),
+      { selector: ".page-head > .level-row > .level-seg", expected: expectedRows, actual: levelRows });
     await invariants(page, g, "tablet chat open");
     await tabWalk(page, "tablet chat open", { forbid: ".page-pane" });
     await shot(page, `${current.browser}-tablet-chat`);
@@ -695,6 +757,34 @@ for (const g of [G.book, G.laptop, G.cover, G.coverBrowser, G.coverMirror, G.sid
             { selector: ".page-scroll first visible .md-block", expected: before, actual: after });
         }
         await shot(page, `${current.browser}-${g.id}-${screen}`);
+        if (hash === HOME) await settingsOnHome(page, `${g.id} home`);
+        if (g === G.sidewaysBrowser && hash === HOME) {
+          await page.evaluate(() => { location.hash = "#/tasks"; });
+          await page.waitForSelector(".rooms-tasks", { timeout: STEP });
+          await settle(page);
+          const bar = await page.evaluate(() => {
+            const t = document.querySelector("#app > .tabbar");
+            const r = t?.getBoundingClientRect();
+            const clipped = t ? [...t.querySelectorAll("button")].filter((b) => {
+              const q = b.getBoundingClientRect();
+              return b.getClientRects().length && (q.left < -0.5 || q.right > innerWidth + 0.5);
+            }).length : -1;
+            return { w: r ? Math.round(r.width) : 0, overflow: t ? t.scrollWidth > t.clientWidth + 1 : true, clipped };
+          });
+          check("sideways-browser Tasks: left tabbar stays visible and unclipped", bar.w >= 50 && !bar.overflow && bar.clipped === 0,
+            { selector: "#app > .tabbar on #/tasks", expected: "width >= 50, no overflow, 0 clipped buttons", actual: bar });
+        }
+        if (g === G.sideways && hash === NOTE) {
+          await openChat(page);
+          const scrim = await page.evaluate(() => {
+            const el = document.querySelector(".chat-scrim");
+            if (!el || !el.getClientRects().length || getComputedStyle(el).display === "none") return null;
+            const r = el.getBoundingClientRect();
+            return { left: Math.round(r.left), right: Math.round(r.right) };
+          });
+          check("sideways Note chat: scrim stops before the 84pt cover rail", !scrim || scrim.right <= g.width - 84 + 1,
+            { selector: ".chat-scrim", expected: `right <= ${g.width - 84}`, actual: scrim });
+        }
         check("no page errors", errors.length === 0, { selector: "pageerror", expected: "none", actual: errors });
       } finally { await ctx.close(); }
     });
@@ -846,6 +936,7 @@ for (const g of [G.phone, G.phoneSmall]) {
           }
         }
         await shot(page, `${current.browser}-${g.id}-${screen}`);
+        if (hash === HOME) await settingsOnHome(page, `${g.id} home`);
         check("no page errors", errors.length === 0, { selector: "pageerror", expected: "none", actual: errors });
       } finally { await ctx.close(); }
     });

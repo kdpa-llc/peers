@@ -157,6 +157,7 @@ export class T3Runtime {
       } catch { /* not up yet */ }
       await new Promise((r) => setTimeout(r, 500));
     }
+    await this.stop();
     throw new Error("T3 did not start within 90 seconds");
   }
 

@@ -17,6 +17,7 @@ import {
   buildBatchOutcome,
   classifyMutationError,
   countDateBuckets,
+  countTasksByAgent,
   DEFAULT_TASK_FILTERS,
   describeBatchActionReview,
   filterTasks,
@@ -2086,12 +2087,15 @@ function createTasksShell(): TasksShell {
     const ref = taskRef(task);
     const closedHeading = taskClosedHeading(task);
     const closedLabel = taskClosedHeadingLabel(task);
-    const meta = taskDateMeta(task, todayIso);
-    if (agendaDate) {
-      meta.rowLabel = agendaDates({ task, date: agendaDate, deadline: meta.deadlineIso, scheduled: meta.scheduledIso }, todayIso);
-      meta.overdue = !!meta.deadlineIso && meta.deadlineIso < todayIso;
-      delete meta.lateLabel;
-    }
+    const baseMeta = taskDateMeta(task, todayIso);
+    const meta = agendaDate
+      ? {
+          ...baseMeta,
+          rowLabel: agendaDates({ task, date: agendaDate, deadline: baseMeta.deadlineIso, scheduled: baseMeta.scheduledIso }, todayIso),
+          overdue: !!baseMeta.deadlineIso && baseMeta.deadlineIso < todayIso,
+          lateLabel: undefined,
+        }
+      : baseMeta;
     const tag = taskTag(task.todo);
     const isSelected = selectedByKey.has(key);
     const isBusy = busyKeys.has(key);
@@ -2384,8 +2388,11 @@ function createTasksShell(): TasksShell {
     const calendar = mode ? taskAgenda(nonDateFiltered, todayIso, range) : undefined;
     drawCalendar(calendar);
     dateChipsHost.classList.toggle("hidden", !!mode);
-    const visible = mode && calendar ? calendar[mode].map(row => row.task)
-      : filterTasks(data.tasks, filters, todayIso, matchesAgentFilter);
+    const visible = mode && calendar
+      ? calendar[mode].map(row => row.task)
+      : filters.date === "all"
+        ? nonDateFiltered
+        : nonDateFiltered.filter((t) => taskDateMeta(t, todayIso).bucket === filters.date);
     currentVisible = visible;
     selectToggleBtn.classList.toggle("hidden", !hasTasks || (!visible.length && !selectMode));
     const filtered = hasActiveTaskFilters(filters);
@@ -2669,8 +2676,13 @@ function createTasksShell(): TasksShell {
           onClose: (closeOpts) => closeDetail({ restoreFocus: true, ...closeOpts }),
         }));
       } else {
-        const unscoped = filterTasks(data.tasks, { ...filters, botId: "" }, todayIso, matchesAgentFilter, { ignoreDate: !!mode });
-        const available = mode ? taskAgenda(unscoped, todayIso, range)[mode].map(row => row.task) : unscoped;
+        const unscoped = !filters.botId
+          ? (mode ? nonDateFiltered : visible)
+          : filterTasks(data.tasks, { ...filters, botId: "" }, todayIso, matchesAgentFilter, { ignoreDate: !!mode });
+        const available = mode
+          ? (!filters.botId && calendar ? calendar[mode].map(row => row.task) : taskAgenda(unscoped, todayIso, range)[mode].map(row => row.task))
+          : unscoped;
+        const availableCounts = countTasksByAgent(available, store.get().bots);
         const projects = [{ id: "", name: "All projects" }, ...agentOpts];
         const focused = detailPane.contains(document.activeElement)
           ? (document.activeElement as HTMLElement).dataset.project : undefined;
@@ -2679,7 +2691,7 @@ function createTasksShell(): TasksShell {
           data.truncated || available.length !== data.tasks.length
             ? h("p", null, `Of ${available.length} ${data.truncated ? "shown" : "matching"} tasks`) : null,
           projects.map(({ id, name }) => {
-            const count = id ? available.filter((t) => matchesAgentFilter(t, id)).length : available.length;
+            const count = id ? (availableCounts.get(id) ?? 0) : available.length;
             return h("button", {
               type: "button", class: "rt-project", dataset: { project: id },
               "aria-pressed": id === filters.botId ? "true" : "false",
@@ -2732,18 +2744,32 @@ function createTasksShell(): TasksShell {
     }
   }, 30_000);
 
-  // Keep desktop split vs phone sheet synchronized on viewport resize.
+  // Keep desktop split vs phone sheet synchronized on viewport resize without redrawing 500 rows on unrelated resizes.
+  let lastWideDesktop = isWideDesktopLayout(root);
+  let resizeRaf: number | undefined;
   const onResize = (): void => {
     if (!root.isConnected) {
+      if (resizeRaf !== undefined) cancelAnimationFrame(resizeRaf);
       window.removeEventListener("resize", onResize);
       return;
     }
-    if (detailReview && isWideDesktopLayout(root) && sheetCloseFn) {
-      const keepReview = detailReview;
-      sheetCloseFn({ restoreFocus: false, immediate: true });
-      detailReview = keepReview;
-    }
-    redraw();
+    if (resizeRaf !== undefined) return;
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = undefined;
+      if (!root.isConnected) return;
+      const wideNow = isWideDesktopLayout(root);
+      let sheetClosed = false;
+      if (detailReview && wideNow && sheetCloseFn) {
+        const keepReview = detailReview;
+        sheetCloseFn({ restoreFocus: false, immediate: true });
+        detailReview = keepReview;
+        sheetClosed = true;
+      }
+      if (wideNow !== lastWideDesktop || sheetClosed) {
+        lastWideDesktop = wideNow;
+        redraw();
+      }
+    });
   };
   window.addEventListener("resize", onResize);
 

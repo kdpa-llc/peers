@@ -139,7 +139,7 @@ try {
       let releaseTree;
       const heldTree = new Promise(resolve => { releaseTree = resolve; });
       const slowTree = async route => {
-        const response = await route.fetch();
+        const response = await route.fetch({ maxRetries: 2 }); // a reused connection can be reset
         await heldTree;
         await route.fulfill({ response });
       };

@@ -1326,7 +1326,7 @@ function buildSheet(initial: NewSheetOptions): void {
     if (sheetForm) {
       const { room, kb, kbOpen } = readKeyboardViewport();
       sheet.style.setProperty("--rc-bottom", `${kb}px`);
-      sheet.style.setProperty("--rc-max-h", `${Math.max(240, Math.floor(room - 12))}px`);
+      sheet.style.setProperty("--rc-max-h", `${Math.max(120, Math.floor(room - 12))}px`);
       sheet.classList.toggle("kb-open", kbOpen);
     } else {
       const region = dialogRegion();

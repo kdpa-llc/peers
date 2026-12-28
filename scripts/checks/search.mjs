@@ -497,7 +497,13 @@ try {
     await typeQuery(p, "launch");
     const r = await rows(p);
     assert.equal(r[0].key, "file:Inbox/Launch.md");
+    assert.ok(r.some((x) => x.group === "In text"), "full-text hits appear for launch");
     assert.ok(r.some((x) => x.group === "Do"), "actions are under Do");
+    // Shortening below the 2-char full-text minimum must clear prior body hits immediately.
+    await p.locator(".palette .cb-input").fill("l");
+    const shortRows = await rows(p);
+    assert.ok(!shortRows.some((x) => x.group === "In text"), "prior In text results must not linger on a 1-char query");
+    await typeQuery(p, "launch");
     await shot(p, "search-desktop-launch-day");
     await p.keyboard.press("Escape");
     await setTheme(p, "night");

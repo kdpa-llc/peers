@@ -9,11 +9,11 @@
  */
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, statSync, type Stats } from "node:fs";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as nodeModule from "node:module";
-import { gzipSync } from "node:zlib";
+import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { AnnotationTextConflict } from "./annotations.ts";
 import { BadRequest, Conflict, Forbidden, HttpError, NotFound, statusFor, type BusEvent, type VaultApp } from "./app.ts";
 import { appCsp, appData, appFile, canRead, type AppReply, type AppSession } from "./apps.ts";
@@ -21,7 +21,7 @@ import { ServerUnavailable } from "./appserver.ts";
 import { validateDef } from "./bots.ts";
 import type { Provider } from "./engine.ts";
 import { checkRead } from "./paths.ts";
-import { PushUnavailableError } from "./push.ts";
+import { PushUnavailableError, validatePushPrefsPatch } from "./push.ts";
 import { isValidTimeHHMM } from "./schedules.ts";
 import { SEARCH_MAX_QUERY_CHARS } from "./search.ts";
 import { DEFAULT_BRIEF_SETTINGS, getUser, primaryOwnerId, validateT3Origin, type UserRole, type VaultUser } from "./state.ts";
@@ -45,7 +45,7 @@ function appShell(): string {
  * The pure modules the browser shares: the TypeScript source in a checkout,
  * compiled JS when installed. Compiled modules import each other as `.js`, so both names map.
  */
-const SHARED_MODULES = new Set(["agenda", "annotation-place", "markdown", "openui", "org"]);
+const SHARED_MODULES = new Set(["agenda", "annotation-place", "markdown", "openui", "org", "wiki"]);
 function sharedModule(pathname: string): string | undefined {
   const m = /^\/src\/vault\/([a-z-]+)\.(ts|js)$/.exec(pathname);
   if (!m || !SHARED_MODULES.has(m[1]!)) return undefined;
@@ -83,16 +83,33 @@ const APP_CSP = [
   "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'", "manifest-src 'self'",
 ].join("; ");
 
-type StaticEntry = { mtime: number; body: Buffer; etag: string; gzip?: { body: Buffer; etag: string } };
+type Coding = "br" | "gzip";
+type Encoded = { body: Buffer; etag: string };
+type StaticEntry = { mtime: number; body: Buffer; etag: string } & Partial<Record<Coding, Encoded>>;
 
-function acceptsGzip(header: string | undefined): boolean {
-  return (header ?? "").split(",").some((value) => {
+/** The best coding the client accepts by name. Browsers offer Brotli over HTTPS and on localhost only. */
+function acceptedCoding(header: string | undefined): Coding | undefined {
+  const accepted = new Set((header ?? "").split(",").flatMap((value) => {
     const [coding, ...params] = value.toLowerCase().split(";").map((part) => part.trim());
-    if (coding !== "gzip") return false;
     const q = params.map((p) => p.split("=")).find(([name]) => name!.trim() === "q")?.[1];
-    return q === undefined || Number(q) > 0;
-  });
+    return q === undefined || Number(q) > 0 ? [coding] : [];
+  }));
+  return accepted.has("br") ? "br" : accepted.has("gzip") ? "gzip" : undefined;
 }
+
+function compress(body: Buffer, coding: Coding, quality: { br: number; gzip: number }): Buffer {
+  return coding === "br"
+    ? brotliCompressSync(body, { params: {
+      [zlibConstants.BROTLI_PARAM_QUALITY]: quality.br,
+      [zlibConstants.BROTLI_PARAM_SIZE_HINT]: body.length,
+    } })
+    : gzipSync(body, { level: quality.gzip });
+}
+
+/** A reply that fits in one network packet gains nothing from compression (ADR 0069). */
+const COMPRESS_JSON_FROM = 1400;
+/** Above this, compress less so that one large note cannot hold up other requests. */
+const LARGE_JSON = 512 * 1024;
 
 const STATIC_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -151,6 +168,8 @@ export class VaultServer {
   private readonly staticCache = new Map<string, StaticEntry>();
   private readonly sse = new Set<SseEntry>();
   private readonly unsubscribeUserDisabled: () => void;
+  /** Cached active device/owner snapshot keyed by SQLite (data_version, total_changes). */
+  private authSnapshot?: { version: string; activeDevices: Set<string>; owners: Set<string>; checkedSeq?: number };
   /** Per-device timestamps (ms) of recent `POST /api/t3/link` calls, for rate limiting (ADR 0010). */
   private readonly t3LinkHits = new Map<string, number[]>();
 
@@ -229,11 +248,38 @@ export class VaultServer {
     await new Promise<void>((ok) => this.server?.close(() => ok()) ?? ok());
   }
 
-  private isDeviceActive(deviceId: string): boolean {
-    return !!this.app.db.prepare(
-      `SELECT 1 FROM vault_devices d JOIN vault_users u ON u.user_id = d.user_id
-       WHERE d.device_id = ? AND d.revoked_at IS NULL AND u.disabled_at IS NULL`,
-    ).get(deviceId);
+  private getAuthSnapshot(busSeq?: number): { activeDevices: Set<string>; owners: Set<string> } {
+    if (busSeq !== undefined && this.authSnapshot?.checkedSeq === busSeq) {
+      return this.authSnapshot;
+    }
+    const dv = (this.app.db.prepare("PRAGMA data_version").get() as { data_version?: number } | undefined)?.data_version ?? 0;
+    const tc = (this.app.db.prepare("SELECT total_changes() AS n").get() as { n?: number } | undefined)?.n ?? 0;
+    const version = `${dv}:${tc}`;
+    if (this.authSnapshot && this.authSnapshot.version === version) {
+      if (busSeq !== undefined) this.authSnapshot.checkedSeq = busSeq;
+      return this.authSnapshot;
+    }
+    const activeDevices = new Set(
+      (this.app.db.prepare(
+        `SELECT d.device_id FROM vault_devices d JOIN vault_users u ON u.user_id = d.user_id
+         WHERE d.revoked_at IS NULL AND u.disabled_at IS NULL`,
+      ).all() as { device_id: string }[]).map((r) => r.device_id),
+    );
+    const owners = new Set(
+      (this.app.db.prepare(
+        "SELECT user_id FROM vault_users WHERE role = 'owner' AND disabled_at IS NULL",
+      ).all() as { user_id: string }[]).map((r) => r.user_id),
+    );
+    this.authSnapshot = { version, activeDevices, owners, ...(busSeq !== undefined ? { checkedSeq: busSeq } : {}) };
+    return this.authSnapshot;
+  }
+
+  private isDeviceActive(deviceId: string, busSeq?: number): boolean {
+    return this.getAuthSnapshot(busSeq).activeDevices.has(deviceId);
+  }
+
+  private isOwnerUser(userId: string, busSeq?: number): boolean {
+    return this.getAuthSnapshot(busSeq).owners.has(userId);
   }
 
   private closeDeviceStreams(deviceId: string): void {
@@ -255,9 +301,15 @@ export class VaultServer {
   }
 
   /** A device or its role can change while a request or handoff is in flight. */
-  private recheckOwner(ctx: Ctx): void {
+  private recheckSession(ctx: Ctx): { device: string; user: VaultUser } {
     const current = this.sessionAuth(ctx.req);
     if (!current || current.user.id !== ctx.user!.id) throw new HttpError(401, "pair this device first");
+    ctx.user = current.user;
+    return current;
+  }
+
+  private recheckOwner(ctx: Ctx): void {
+    const current = this.recheckSession(ctx);
     if (current.user.role !== "owner") throw new Forbidden("only an owner can do that");
   }
 
@@ -410,6 +462,15 @@ export class VaultServer {
     ctx.device = auth.device;
     ctx.user = auth.user;
     res.setHeader("Cache-Control", "no-store");
+    // #11. A second tab can pair a different person between composing and
+    // sending, or before SSE reconnects. The expected reader can only reject,
+    // never select, a session.
+    const expectedReader = `${encodeURIComponent(this.app.vaultId)}:${encodeURIComponent(auth.user.id)}`;
+    const reader = req.headers["x-peers-reader"]
+      ?? (url.pathname === "/api/events" && url.searchParams.has("reader") ? url.searchParams.get("reader") ?? "" : undefined);
+    if (reader !== undefined && reader !== expectedReader) {
+      return this.send(res, 401, { error: "the paired reader changed" });
+    }
     return this.route(ctx, method);
   }
 
@@ -443,7 +504,7 @@ export class VaultServer {
         try { home = app.today(user.id); } catch { /* Normal /api/today reports the error. */ }
       }
       const { bots, ...today } = home ?? {};
-      const coming = app.triggers.coming(50);
+      const coming = bots ? undefined : app.triggers.coming(Infinity);
       return this.send(res, 200, {
         vault: { id: app.vaultId, name: app.settings.name, owner: app.settings.owner, tz: app.settings.tz,
           ...(user.role === "owner" ? { connections:true } : {}) },
@@ -457,9 +518,9 @@ export class VaultServer {
           ...(user.role === "owner" ? { brief: app.settings.brief ?? DEFAULT_BRIEF_SETTINGS, brief_status: app.morningBrief.status() } : {}),
         },
         engine: { kind: app.engine.kind, providers },
-        t3: { available: app.engine.kind === "t3" && !!app.settings.t3_origin },
+        t3: { available: app.t3Available },
         demo: app.demoMode(),
-        bots: bots ?? app.readableBots(user).map((b) => app.botStatus(b, user.id, coming)),
+        bots: bots ?? app.botStatusesFor(app.readableBots(user), user.id, { coming }),
         ...(home ? { today } : { home_pins: app.homePins.list(user.id) }),
         rooms: OPEN_TAB_FEATURES,
         epoch: app.bus.epoch, seq: app.bus.current,
@@ -475,12 +536,13 @@ export class VaultServer {
     }
     if (method === "GET" && p === "/api/layout") return this.send(res, 200, { layout: app.layout, error: app.layoutError ?? null });
     if (method === "PUT" && p === "/api/layout") {
-      this.requireOwner(ctx);
-      return this.send(res, 200, { layout: app.updateLayout((await this.json(ctx.req)).layout) });
+      const b = await this.ownerBody(ctx);
+      return this.send(res, 200, { layout: app.updateLayout(b.layout) });
     }
     if (method === "GET" && p === "/api/file") return this.send(res, 200, app.readFile(q("path"), user.id));
     if (method === "PUT" && p === "/api/file") {
       const b = await this.json(ctx.req, EDIT_JSON_LIMIT);
+      const current = this.recheckSession(ctx);
       if (typeof b.path !== "string" || typeof b.content !== "string") {
         throw new BadRequest("path and content are required");
       }
@@ -488,7 +550,7 @@ export class VaultServer {
         b.path,
         b.content,
         typeof b.expect_hash === "string" && b.expect_hash.trim() ? b.expect_hash : undefined,
-        user,
+        current.user,
       ));
     }
     if (method === "GET" && p === "/api/file/versions") return this.send(res, 200, app.listFileVersions(q("path"), user.id));
@@ -499,18 +561,20 @@ export class VaultServer {
     }
     if (method === "POST" && p === "/api/file/restore") {
       const b = await this.json(ctx.req);
+      const current = this.recheckSession(ctx);
       const n = typeof b.n === "number" ? b.n : typeof b.n === "string" && /^\d+$/.test(b.n) ? Number(b.n) : NaN;
       return this.send(res, 200, app.restoreFile(
         String(b.path ?? ""),
         n,
         typeof b.expect_hash === "string" && b.expect_hash.trim() ? b.expect_hash : undefined,
-        user,
+        current.user,
       ));
     }
     // U2: recently deleted pages and permanent removal (ADR 0024).
     if (method === "GET" && p === "/api/file/deleted") return this.send(res, 200, app.listDeletedPages(user.id));
     if (method === "POST" && p === "/api/file/forget") {
       const b = await this.json(ctx.req);
+      this.recheckSession(ctx);
       return this.send(res, 200, app.forgetDeletedFile(String(b.path ?? "")));
     }
     if ((method === "GET" || method === "HEAD") && p === "/api/raw") return this.serveRaw(ctx, q("path"));
@@ -529,22 +593,39 @@ export class VaultServer {
     if (method === "POST" && p === "/api/seen/all") return this.send(res, 200, { seen: app.seeAll(user.id) });
     if (method === "POST" && p === "/api/folders") {
       const b = await this.json(ctx.req);
+      const current = this.recheckSession(ctx);
+      if (b.agent === true && current.user.role !== "owner") {
+        throw new Forbidden("only an owner can add an agent to the layout");
+      }
+      const withAgent = b.agent !== false && current.user.role === "owner";
       return this.send(res, 200, await app.createFolder(String(b.parent ?? ""), String(b.name ?? ""),
-        b.brief ? String(b.brief) : undefined, b.agent !== false, user));
+        b.brief ? String(b.brief) : undefined, withAgent, current.user));
     }
-    if (method === "POST" && p === "/api/folders/archive") return this.send(res, 200, app.archive(String((await this.json(ctx.req)).path)));
-    if (method === "POST" && p === "/api/folders/restore") return this.send(res, 200, app.restore(String((await this.json(ctx.req)).path)));
+    if (method === "POST" && p === "/api/folders/archive") {
+      const b = await this.ownerBody(ctx);
+      return this.send(res, 200, app.archive(String(b.path)));
+    }
+    if (method === "POST" && p === "/api/folders/restore") {
+      const b = await this.ownerBody(ctx);
+      return this.send(res, 200, app.restore(String(b.path)));
+    }
     if (method === "POST" && p === "/api/files/move") {
       const b = await this.json(ctx.req);
-      return this.send(res, 200, app.moveFile(String(b.from), String(b.to), user));
+      const current = this.recheckSession(ctx);
+      return this.send(res, 200, app.moveFile(String(b.from), String(b.to), current.user));
     }
     if (method === "POST" && p === "/api/files/upload") {
       const data = await this.raw(ctx.req, FILE_UPLOAD_LIMIT);
+      const current = this.recheckSession(ctx);
       const rawConflict = q("conflict");
       const onConflict = rawConflict === "rename" || rawConflict === "overwrite" ? rawConflict : "error";
-      return this.send(res, 200, app.uploadFile(q("dir"), q("name"), data, { onConflict }, user));
+      return this.send(res, 200, app.uploadFile(q("dir"), q("name"), data, { onConflict }, current.user));
     }
-    if (method === "POST" && p === "/api/files/delete") return this.send(res, 200, app.deleteFile(String((await this.json(ctx.req)).path), user));
+    if (method === "POST" && p === "/api/files/delete") {
+      const b = await this.json(ctx.req);
+      const current = this.recheckSession(ctx);
+      return this.send(res, 200, app.deleteFile(String(b.path), current.user));
+    }
 
     if (method === "POST" && p === "/api/bots") {
       const body = await this.ownerBody(ctx);
@@ -557,6 +638,10 @@ export class VaultServer {
     if (method === "GET" && (match = m(/^\/api\/bots\/([\w-]+)$/))) return this.send(res, 200, app.botDetail(match[1]!, user.id));
     if (method === "PATCH" && (match = m(/^\/api\/bots\/([\w-]+)$/))) {
       const patch = await this.ownerBody(ctx);
+      // An old tab may still hold a deleted trigger or another owner's earlier instructions.
+      if (("triggers" in patch || "instructions" in patch) && typeof patch.if_version !== "string") {
+        throw new Conflict("Reload Peers before changing triggers or instructions.");
+      }
       return this.send(res, 200, app.updateBot(match[1]!, patch as never, user.id));
     }
     if (method === "POST" && (match = m(/^\/api\/bots\/([\w-]+)\/run$/))) return this.send(res, 200, { thread_id: await app.runNow(match[1]!, user) });
@@ -665,7 +750,7 @@ export class VaultServer {
     if (method === "GET" && (match = m(/^\/api\/threads\/([\w:.-]+)$/))) {
       const thread = app.requireThread(match[1]!, user.id);
       if (app.registry.get(thread.bot_id)) app.requireReadableBot(thread.bot_id, user);
-      const live = app.liveWorkFor(thread.id, user);
+      const live = app.liveWorkFor(thread.id, user, thread);
       // A deep link can reach chat without opening Home. Include the same public
       // explanation here, but never excerpts or file references in the summary.
       const ask = thread.ask
@@ -704,8 +789,9 @@ export class VaultServer {
       return this.send(res, 200, botId ? app.botUsage(botId, user) : app.vaultUsage(user));
     }
     if (method === "POST" && (match = m(/^\/api\/threads\/([\w:.-]+)\/model$/))) {
-      const thread = app.requireThread(match[1]!, user.id);
       const b = await this.json(ctx.req);
+      const current = this.recheckSession(ctx);
+      const thread = app.requireThread(match[1]!, current.user.id);
       if (!b.model || typeof b.model !== "object" || Array.isArray(b.model)) throw new BadRequest("model is required");
       let model: ReturnType<typeof validateDef>["model"];
       try {
@@ -718,7 +804,7 @@ export class VaultServer {
       const scope = thread.origin === "brief" ? { ownersOnly: true } as const : undefined;
       app.bus.publish("thread.updated", { bot_id: thread.bot_id, thread_id: thread.id }, scope);
       app.bus.publish("bots.changed", { bot_id: thread.bot_id }, scope);
-      return this.send(res, 200, { thread: app.requireThread(thread.id, user.id) });
+      return this.send(res, 200, { thread: app.requireThread(thread.id, current.user.id) });
     }
     if (method === "POST" && (match = m(/^\/api\/threads\/([\w:.-]+)\/(read|stop|archive)$/))) {
       const thread = app.requireThread(match[1]!, user.id);
@@ -746,11 +832,12 @@ export class VaultServer {
       app.bus.publish("today.changed", {}, scope);
       return this.send(res, 200, { ok: true });
     }
-    if (method === "GET" && (match = m(/^\/api\/bots\/([\w-]+)\/memory$/))) return this.send(res, 200, app.memory(match[1]!));
+    if (method === "GET" && (match = m(/^\/api\/bots\/([\w-]+)\/memory$/))) return this.send(res, 200, app.memory(match[1]!, user.id));
     if (method === "PUT" && (match = m(/^\/api\/bots\/([\w-]+)\/memory$/))) {
       const b = await this.ownerBody(ctx);
       if (typeof b.text !== "string") throw new BadRequest("text is required");
-      return this.send(res, 200, app.saveMemory(match[1]!, b.text));
+      if (typeof b.if_version !== "string") throw new Conflict("Reload Peers before editing memory.");
+      return this.send(res, 200, app.saveMemory(match[1]!, b.text, b.if_version, user.id));
     }
     if (method === "GET" && p === "/api/providers") return this.send(res, 200, { engine: app.engine.kind, providers: await app.signins.status() });
     if (method === "POST" && (match = m(/^\/api\/providers\/(claude|codex|antigravity)\/(login|code|cancel)$/))) {
@@ -758,7 +845,7 @@ export class VaultServer {
       const provider = match[1] as Provider;
       if (match[2] === "login") return this.send(res, 200, { login: await app.signins.start(provider) });
       if (match[2] === "cancel") { app.signins.cancel(provider); return this.send(res, 200, { ok: true }); }
-      const b = await this.json(ctx.req);
+      const b = await this.ownerBody(ctx);
       let accepted = false;
       try {
         accepted = await app.signins.submit(provider, String(b.code ?? ""));
@@ -776,8 +863,10 @@ export class VaultServer {
       return this.send(res, 200, { notes: app.notes.forPath(checkRead(app.root, q("path")), user.id) });
     }
     if (method === "POST" && p === "/api/annotations") {
+      const b = await this.json(ctx.req);
+      const current = this.recheckSession(ctx);
       try {
-        return this.send(res, 200, app.notes.upsert(await this.json(ctx.req) as never, { id: user.id, name: user.name }));
+        return this.send(res, 200, app.notes.upsert(b as never, { id: current.user.id, name: current.user.name }));
       } catch (err) {
         if (err instanceof AnnotationTextConflict) return this.send(res, 409, { error: err.message, note: err.note });
         throw err;
@@ -788,18 +877,20 @@ export class VaultServer {
     }
     if (method === "POST" && p === "/api/annotations/send") {
       const b = await this.json(ctx.req);
+      const current = this.recheckSession(ctx);
       const keys = Array.isArray(b.keys) ? b.keys.map(String).slice(0, 50) : [];
       const into = typeof b.thread_id === "string" ? b.thread_id : undefined;
-      const actor = { id: user.id, name: user.name };
+      const actor = { id: current.user.id, name: current.user.name };
       const result = await app.notes.send(
         {
           path: String(b.path), keys, idempotency_key: String(b.idempotency_key ?? randomBytes(8).toString("hex")),
           ...(typeof b.retry_failed_at === "string" ? { retry_failed_at: b.retry_failed_at } : {}),
         },
         async (bot, text, title) => {
-          if (into && app.conversations.botOf(into) === bot.def.id && !app.conversations.view(into, user.id)?.archived) {
-            await app.conversations.post(into, text, { speaker: actor });
-            return into;
+          const target = into ? app.conversations.view(into, current.user.id) : undefined;
+          if (target && target.bot_id === bot.def.id && !target.archived) {
+            await app.conversations.post(into!, text, { speaker: actor });
+            return into!;
           }
           return app.conversations.start(bot, text, { origin: "notes", title, speaker: actor });
         },
@@ -809,6 +900,7 @@ export class VaultServer {
     }
     if (method === "POST" && p === "/api/attachments") {
       const data = await this.raw(ctx.req, ATTACHMENT_LIMIT);
+      this.recheckSession(ctx);
       return this.send(res, 200, { attachment_id: app.notes.saveAttachment(data) });
     }
     if (method === "GET" && (match = m(/^\/api\/attachments\/(att-[a-f0-9]{20})$/))) {
@@ -819,6 +911,7 @@ export class VaultServer {
     }
     if (method === "POST" && p === "/api/chat/attachments") {
       const data = await this.raw(ctx.req, CHAT_ATTACHMENT_LIMIT);
+      this.recheckSession(ctx);
       const mime = typeof ctx.req.headers["content-type"] === "string" ? ctx.req.headers["content-type"] : undefined;
       return this.send(res, 200, app.saveChatAttachment(data, q("name"), mime));
     }
@@ -939,8 +1032,7 @@ export class VaultServer {
       return this.send(res, 200, { results: app.search(q("q").slice(0, SEARCH_MAX_QUERY_CHARS), { includeHidden }) });
     }
     if (method === "PATCH" && p === "/api/settings") {
-      this.requireOwner(ctx);
-      const b = await this.json(ctx.req);
+      const b = await this.ownerBody(ctx);
       const patch: Record<string, unknown> = {};
       if (typeof b.name === "string" && b.name.trim()) patch.name = b.name.trim().slice(0, 80);
       if (typeof b.owner === "string" && b.owner.trim()) patch.owner = b.owner.trim().slice(0, 80);
@@ -1010,8 +1102,7 @@ export class VaultServer {
       return this.send(res, 200, { users: app.listUsers(), current: user });
     }
     if (method === "POST" && p === "/api/users") {
-      this.requireOwner(ctx);
-      const b = await this.json(ctx.req);
+      const b = await this.ownerBody(ctx);
       const name = typeof b.name === "string" ? b.name : "";
       const role: UserRole | null = b.role === undefined ? "member" : (b.role === "owner" || b.role === "member" ? b.role : null);
       if (!role) throw new BadRequest("role must be owner or member");
@@ -1020,11 +1111,12 @@ export class VaultServer {
     if (method === "PATCH" && (match = m(/^\/api\/users\/([\w-]+)$/))) {
       const targetId = match[1]!;
       const b = await this.json(ctx.req);
-      const isSelf = targetId === user.id;
+      const current = this.recheckSession(ctx);
+      const isSelf = targetId === current.user.id;
       const changingRole = b.role !== undefined;
       const changingDisabled = b.disabled !== undefined;
       if (!isSelf || changingRole || changingDisabled) {
-        this.requireOwner(ctx);
+        this.recheckOwner(ctx);
       }
       const patch: { name?: string; role?: UserRole; disabled?: boolean } = {};
       if (b.name !== undefined) {
@@ -1050,7 +1142,8 @@ export class VaultServer {
           targetUserId = b.user_id.trim();
         }
       }
-      if (targetUserId !== user.id) this.requireOwner(ctx);
+      if (targetUserId !== user.id) this.recheckOwner(ctx);
+      else this.recheckSession(ctx);
       return this.send(res, 200, { code: this.createPairingCode(targetUserId), minutes: PAIR_MINUTES, user_id: targetUserId });
     }
     if (method === "GET" && p === "/api/devices") {
@@ -1089,8 +1182,9 @@ export class VaultServer {
     }
     if (method === "PUT" && p === "/api/push/subscription") {
       const b = await this.json(ctx.req);
+      const current = this.recheckSession(ctx);
       try {
-        app.push.subscribe(ctx.device!, user.id, b, { enforceStandardHosts: true });
+        app.push.subscribe(current.device, current.user.id, b, { enforceStandardHosts: true });
       } catch (err) {
         if (err instanceof PushUnavailableError) {
           return this.send(res, err.status, { error: err.message, reason: err.reason });
@@ -1105,34 +1199,51 @@ export class VaultServer {
     }
     if (method === "PATCH" && p === "/api/push/prefs") {
       const b = await this.json(ctx.req);
-      if ("brief" in b) this.requireOwner(ctx);
-      const prefs = app.push.updatePrefs(user.id, b);
-      if (user.role === "owner") return this.send(res, 200, { ok: true, prefs });
+      const current = this.recheckSession(ctx);
+      if ("brief" in b) this.recheckOwner(ctx);
+      // #40. Check the editor's snapshot and apply the whole patch in the
+      // same synchronous turn. Older tabs silently sent their local zone.
+      if ("quiet" in b) {
+        const saved = app.push.getPrefs(current.user.id).quiet;
+        if ("if_quiet" in b) {
+          const expected = validatePushPrefsPatch({ quiet: b.if_quiet }).quiet;
+          if (saved?.from !== expected?.from || saved?.to !== expected?.to || saved?.tz !== expected?.tz) {
+            return this.send(res, 409, { error: "Quiet hours changed elsewhere. Check the saved hours.", quiet: saved });
+          }
+        } else if (saved && b.quiet && validatePushPrefsPatch(b).quiet?.tz !== saved.tz) {
+          throw new Conflict("Reload Peers before changing the time zone for quiet hours.");
+        }
+      }
+      const prefs = app.push.updatePrefs(current.user.id, b);
+      if (current.user.role === "owner") return this.send(res, 200, { ok: true, prefs });
       const { brief: _brief, ...memberPrefs } = prefs;
       return this.send(res, 200, { ok: true, prefs: memberPrefs });
     }
     if (method === "POST" && p === "/api/push/test") {
       return this.send(res, 200, await app.push.sendTest(ctx.device!, user.id));
     }
-    if (method === "POST" && p === "/api/apps/open") return this.send(res, 200, app.openApp(String((await this.json(ctx.req)).path ?? ""), ctx.device!));
-    if (method === "POST" && p === "/api/apps/grant") {
-      this.requireOwner(ctx);
+    if (method === "POST" && p === "/api/apps/open") {
       const b = await this.json(ctx.req);
+      const current = this.recheckSession(ctx);
+      return this.send(res, 200, app.openApp(String(b.path ?? ""), current.device));
+    }
+    if (method === "POST" && p === "/api/apps/grant") {
+      const b = await this.ownerBody(ctx);
       const network = Array.isArray(b.network) ? b.network.map(String).slice(0, 20) : [];
       return this.send(res, 200, app.grantApp(String(b.root ?? ""), network, b.server === true));
     }
     if (method === "POST" && p === "/api/apps/revoke") {
-      this.requireOwner(ctx);
-      return this.send(res, 200, await app.revokeApp(String((await this.json(ctx.req)).root ?? "")));
+      const b = await this.ownerBody(ctx);
+      return this.send(res, 200, await app.revokeApp(String(b.root ?? "")));
     }
     if (method === "GET" && p === "/api/apps/server") return this.send(res, 200, app.appServer(q("root")));
     if (method === "POST" && p === "/api/apps/server/restart") {
-      this.requireOwner(ctx);
-      return this.send(res, 200, await app.restartAppServer(String((await this.json(ctx.req)).root ?? "")));
+      const b = await this.ownerBody(ctx);
+      return this.send(res, 200, await app.restartAppServer(String(b.root ?? "")));
     }
     if (method === "POST" && p === "/api/apps/server/stop") {
-      this.requireOwner(ctx);
-      return this.send(res, 200, await app.stopAppServer(String((await this.json(ctx.req)).root ?? "")));
+      const b = await this.ownerBody(ctx);
+      return this.send(res, 200, await app.stopAppServer(String(b.root ?? "")));
     }
     if (method === "GET" && p === "/api/events") return this.events(ctx);
     return this.send(res, 404, { error: "not found" });
@@ -1150,8 +1261,8 @@ export class VaultServer {
     });
     const bus = this.app.bus;
     const userId = ctx.user!.id;
-    const visible = (e: BusEvent): boolean => (!e.userId || e.userId === userId)
-      && (!e.ownersOnly || this.app.getUser(userId)?.role === "owner");
+    const visible = (e: BusEvent, busSeq?: number): boolean => (!e.userId || e.userId === userId)
+      && (!e.ownersOnly || this.isOwnerUser(userId, busSeq));
     const last = String(req.headers["last-event-id"] ?? ctx.url.searchParams.get("since") ?? "");
     const [epoch, seqText] = last.split(":");
     const write = (id: string, type: string, data: unknown): void => {
@@ -1165,15 +1276,15 @@ export class VaultServer {
     write(`${bus.epoch}:${bus.current}`, "hello", { epoch: bus.epoch, seq: bus.current });
     const deviceId = ctx.device;
     const checkDevice = !!deviceId && !deviceId.startsWith("server:");
-    const isAlive = (): boolean => !checkDevice || this.isDeviceActive(deviceId!);
+    const isAlive = (busSeq?: number): boolean => !checkDevice || this.isDeviceActive(deviceId!, busSeq);
     let entry!: SseEntry;
     const unsubscribe = bus.subscribe((e) => {
-      if (!isAlive()) {
+      if (!isAlive(e.seq)) {
         this.app.appSessions.revokeDevice(deviceId!);
         entry.close();
         return;
       }
-      if (visible(e)) write(`${bus.epoch}:${e.seq}`, e.type, e.data);
+      if (visible(e, e.seq)) write(`${bus.epoch}:${e.seq}`, e.type, e.data);
     });
     const keepalive = setInterval(() => {
       if (!isAlive()) {
@@ -1327,10 +1438,10 @@ export class VaultServer {
     const userId = checkDevice
       ? (this.app.db.prepare("SELECT user_id FROM vault_devices WHERE device_id = ?").get(deviceId) as { user_id?: string | null } | undefined)?.user_id ?? undefined
       : undefined;
-    const isAlive = (): boolean => !checkDevice || this.isDeviceActive(deviceId);
+    const isAlive = (busSeq?: number): boolean => !checkDevice || this.isDeviceActive(deviceId, busSeq);
     let entry!: SseEntry;
     const unsubscribe = this.app.bus.subscribe((e) => {
-      if (!isAlive()) {
+      if (!isAlive(e.seq)) {
         this.app.appSessions.revokeDevice(deviceId);
         entry.close();
         return;
@@ -1481,32 +1592,36 @@ export class VaultServer {
       const base = pdfjsRoot();
       file = base ? within(base, pathname.slice("/vendor/pdfjs/".length)) : undefined;
     }
-    if (!file || !existsSync(file) || !statSync(file).isFile()) {
+    let fileStat: Stats | undefined;
+    if (file) {
+      try { fileStat = statSync(file); } catch { fileStat = undefined; }
+    }
+    if (!file || !fileStat || !fileStat.isFile()) {
       // Unknown app routes load the shell; the client router takes it from there.
-      if (!extname(pathname)) file = appShell();
-      else return this.send(res, 404, { error: "not found" });
+      if (!extname(pathname)) {
+        file = appShell();
+        try { fileStat = statSync(file); } catch { fileStat = undefined; }
+      }
+      if (!file || !fileStat || !fileStat.isFile()) return this.send(res, 404, { error: "not found" });
     }
     const ext = extname(file);
     const type = STATIC_TYPES[ext];
     if (!type) return this.send(res, 404, { error: "not found" });
-    const raw = this.staticEntry(file, ext);
-    const compressible = raw.body.length >= 1024 && type.startsWith("text/");
-    const encoded = compressible && acceptsGzip(req.headers["accept-encoding"]);
+    const raw = this.staticEntry(file, ext, fileStat.mtimeMs);
+    const compressible = raw.body.length >= 1024
+      && (type.startsWith("text/") || type === "image/svg+xml" || type === "application/json" || type === "application/manifest+json");
+    const coding = compressible ? acceptedCoding(req.headers["accept-encoding"]) : undefined;
     // Static text only. API data and private vault files never enter this cache.
-    if (encoded && !raw.gzip) {
-      const body = gzipSync(raw.body, { level: 5 });
-      raw.gzip = { body, etag: '"' + sha(body).slice(0, 16) + '"' };
-    }
-    const entry = encoded ? raw.gzip! : raw;
-    const versionedArt = pathname.startsWith("/web/crew/") && ext === ".webp"
-      && url.searchParams.get("v") === entry.etag.slice(1, -1);
+    const entry = coding ? raw[coding] ??= this.encodeStatic(file, raw.body, coding) : raw;
+    // An address that names the bytes it returns never has to be checked again (ADR 0069).
+    const immutable = pathname.startsWith("/web/") && url.searchParams.get("v") === raw.etag.slice(1, -1);
     const headers: Record<string, string> = {
       "Content-Type": type,
       "Content-Security-Policy": APP_CSP,
-      "Cache-Control": versionedArt ? "public, max-age=31536000, immutable" : "no-cache",
+      "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
       ETag: entry.etag,
       ...(compressible ? { Vary: "Accept-Encoding" } : {}),
-      ...(encoded ? { "Content-Encoding": "gzip" } : {}),
+      ...(coding ? { "Content-Encoding": coding } : {}),
     };
     if (pathname === "/sw.js") headers["Service-Worker-Allowed"] = "/";
     const inm = req.headers["if-none-match"];
@@ -1522,14 +1637,26 @@ export class VaultServer {
     res.end(req.method === "HEAD" ? undefined : entry.body);
   }
 
-  private staticEntry(file: string, ext: string): StaticEntry {
-    const mtime = statSync(file).mtimeMs;
+  private staticEntry(file: string, ext: string, mtime = statSync(file).mtimeMs): StaticEntry {
     const cached = this.staticCache.get(file);
     if (cached && cached.mtime === mtime) return cached;
     const raw = ext === ".ts" ? Buffer.from(this.strip(file), "utf8") : readFileSync(file);
     const entry = { mtime, body: raw, etag: `"${sha(raw).slice(0, 16)}"` };
     this.staticCache.set(file, entry);
     return entry;
+  }
+
+  private encodeStatic(file: string, raw: Buffer, coding: Coding): Encoded {
+    let body: Buffer | undefined;
+    if (coding === "br") {
+      // The package step stores its best Brotli copy. Use it only while it still holds these bytes.
+      try {
+        const built = readFileSync(file + ".br");
+        if (brotliDecompressSync(built, { maxOutputLength: raw.length }).equals(raw)) body = built;
+      } catch { /* none, or not a copy of this file */ }
+    }
+    body ??= compress(raw, coding, { br: 5, gzip: 6 });
+    return { body, etag: `"${sha(body).slice(0, 16)}"` };
   }
 
   private strip(file: string): string {
@@ -1567,9 +1694,19 @@ export class VaultServer {
 
   private send(res: ServerResponse, status: number, body: unknown): void {
     if (res.headersSent) return void res.end();
-    const text = JSON.stringify(body);
-    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-    res.end(text);
+    let data: Buffer = Buffer.from(JSON.stringify(body) ?? "", "utf8");
+    const headers: Record<string, string> = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" };
+    if (data.length >= COMPRESS_JSON_FROM) {
+      headers.Vary = "Accept-Encoding";
+      const coding = acceptedCoding(res.req.headers["accept-encoding"]);
+      if (coding) {
+        data = compress(data, coding, data.length > LARGE_JSON ? { br: 1, gzip: 1 } : { br: 4, gzip: 4 });
+        headers["Content-Encoding"] = coding;
+      }
+    }
+    headers["Content-Length"] = String(data.length);
+    res.writeHead(status, headers);
+    res.end(data);
   }
 
   private fail(res: ServerResponse, err: unknown): void {

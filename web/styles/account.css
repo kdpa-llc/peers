@@ -127,7 +127,10 @@
   width: 100%; min-height: 62px; padding: 10px 11px; border: 0; border-radius: calc(var(--r-room) - 3px);
   background: transparent; color: var(--text); text-align: left; cursor: pointer;
 }
-.rooms-settings-row:hover { background: var(--surface-2); }
+@media (hover: hover) and (pointer: fine) {
+  .rooms-settings-row:hover { background: var(--surface-2); }
+}
+.rooms-settings-row:active { background: var(--surface-2); }
 .rooms-settings-row:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
 .rooms-settings-icon {
   display: grid; place-items: center; width: 35px; height: 35px; border-radius: 12px;
@@ -257,7 +260,10 @@
 .rooms-settings-head button.rooms-account {
   text-align: start; min-height: 48px; border-radius: 14px; padding: 4px;
 }
-.rooms-settings-head button.rooms-account:hover { background: var(--surface-2); }
+@media (hover: hover) and (pointer: fine) {
+  .rooms-settings-head button.rooms-account:hover { background: var(--surface-2); }
+}
+.rooms-settings-head button.rooms-account:active { background: var(--surface-2); }
 .rooms-account > svg { color: var(--muted); flex: none; }
 #settings-appearance { max-width: 46rem; }
 #settings-appearance .muted {
@@ -277,7 +283,9 @@
 #settings-appearance .seg button {
   display: flex; flex-direction: column; gap: 8px; padding: 6px 6px 10px; align-items: center;
 }
-#settings-appearance :is(.seg button,.chip):hover { border-color: var(--field-line); }
+@media (hover: hover) and (pointer: fine) {
+  #settings-appearance :is(.seg button,.chip):hover { border-color: var(--field-line); }
+}
 #settings-appearance :is(.seg button[aria-selected="true"], .chip[aria-checked="true"]) {
   color: var(--accent-text); background: var(--accent-soft); border-color: var(--edge);
   box-shadow: inset 0 0 0 1px var(--edge); font-weight: 650;

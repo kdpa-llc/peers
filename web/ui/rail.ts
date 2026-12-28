@@ -269,11 +269,15 @@ export function mountRail(rail: HTMLElement): RailSlots {
   } else settingsBtn.before(newBtn);
 
   let measuredRailHeight = 0;
+  let cachedCrewBudget: { totalSpace: number; moreSize: number } | null = null;
   let lastCrewSig = "";
+  let lastChromeSig = "";
   let lastDuoOpen: boolean | null = null;
   let lastDuoMode = "";
+  let lastInboxHidden: boolean | null = null;
 
   const measureCrewBudget = (): { totalSpace: number; moreSize: number } => {
+    if (cachedCrewBudget) return cachedCrewBudget;
     const duoOpen = isDuoOpenRail(store.get());
     const railH = rail.clientHeight || measuredRailHeight;
     if (railH <= 0) {
@@ -295,7 +299,7 @@ export function mountRail(rail: HTMLElement): RailSlots {
       + (toggleInRail ? toggleBtn.offsetHeight : 0)
       + newBtn.offsetHeight + settingsBtn.offsetHeight;
     const gapCount = (toggleInRail ? 5 : 4) + (newBtn.offsetHeight ? 1 : 0);
-    return railCrewBudget({
+    cachedCrewBudget = railCrewBudget({
       railHeight: railH,
       padY,
       fixedHeight: fixedH,
@@ -304,6 +308,7 @@ export function mountRail(rail: HTMLElement): RailSlots {
       crewGap,
       duoOpen,
     });
+    return cachedCrewBudget;
   };
 
   const renderFace = (bot: BotStatus, activeId: string | null, ask: ReturnType<typeof sidebarRequestFor>): HTMLButtonElement => {
@@ -365,6 +370,22 @@ export function mountRail(rail: HTMLElement): RailSlots {
   const renderChrome = (): void => {
     const s = store.get();
     const duoOpen = isDuoOpenRail(s);
+    const vaultName = s.vault?.name || "Vault";
+    const needs = roomCount(s.today);
+    const inbox = inboxInfo(s);
+    const inboxLabel = duoOpen && inbox.node?.type === "file"
+      ? stripPageExt(inbox.node.name)
+      : inbox.node?.name || "Inbox";
+    const inboxHidden = duoOpen && !inbox.node;
+    const tasksOpen = s.today?.tasks_overdue ?? 0;
+    const form = sidebarForm(s);
+    const chromeSig = [
+      duoOpen ? 1 : 0, s.duo.mode, vaultName, needs, inboxLabel, inboxHidden ? 1 : 0,
+      inbox.count, inbox.active ? 1 : 0, tasksOpen, form, s.route.view,
+    ].join("\x1f");
+    if (chromeSig === lastChromeSig) return;
+    lastChromeSig = chromeSig;
+
     if (duoOpen !== lastDuoOpen) {
       lastDuoOpen = duoOpen;
       rail.classList.toggle("ar-duo", duoOpen);
@@ -380,28 +401,28 @@ export function mountRail(rail: HTMLElement): RailSlots {
         toggleBtn.title = "Team panel (⌘B)";
       }
       measuredRailHeight = 0;
+      cachedCrewBudget = null;
       lastCrewSig = "";
     }
     if (s.duo.mode !== lastDuoMode) {
       lastDuoMode = s.duo.mode;
       measuredRailHeight = 0;
+      cachedCrewBudget = null;
       requestAnimationFrame(() => onRailResize(true));
     }
+    if (inboxHidden !== lastInboxHidden) {
+      lastInboxHidden = inboxHidden;
+      cachedCrewBudget = null;
+    }
 
-    const vaultName = s.vault?.name || "Vault";
     markBtn.title = vaultName;
     markBtn.setAttribute("aria-label", `${vaultName}, vault menu`);
 
-    const needs = roomCount(s.today);
     setBadge(homeCount, needs);
     homeBtn.setAttribute("aria-label", needs > 0 ? (`Home, ${needs} ${needs === 1 ? "item needs" : "items need"} your attention`) : "Home");
     setCurrent(homeBtn, s.route.view === "today" || s.route.view === "needs");
 
-    const inbox = inboxInfo(s);
-    const inboxLabel = duoOpen && inbox.node?.type === "file"
-      ? stripPageExt(inbox.node.name)
-      : inbox.node?.name || "Inbox";
-    inboxBtn.classList.toggle("hidden", duoOpen && !inbox.node);
+    inboxBtn.classList.toggle("hidden", inboxHidden);
     setText(inboxBtn.querySelector(".ar-word")!, duoOpen ? inboxLabel : "Inbox");
     setBadge(inboxCount, inbox.count);
     inboxBtn.title = inboxLabel;
@@ -409,13 +430,11 @@ export function mountRail(rail: HTMLElement): RailSlots {
     inboxBtn.setAttribute("aria-label", inbox.count > 0 ? `${inboxName}, ${inbox.count}` : inboxName);
     setCurrent(inboxBtn, inbox.active);
 
-    const tasksOpen = s.today?.tasks_overdue ?? 0;
     setBadge(tasksCount, tasksOpen);
     tasksBtn.title = tasksOpen ? `Tasks, ${tasksOpen} overdue` : "Tasks";
     tasksBtn.setAttribute("aria-label", tasksOpen > 0 ? `Tasks, ${tasksOpen} ${"overdue"}` : "Tasks");
     setCurrent(tasksBtn, s.route.view === "tasks");
 
-    const form = sidebarForm(s);
     const expanded = form === "pinned" || form === "peek" || form === "column";
     searchBtn.setAttribute("aria-label", expanded && !duoOpen ? "Search ⌘K" : "Search");
     searchBtn.setAttribute("aria-keyshortcuts", "Meta+k Control+k");
@@ -430,6 +449,7 @@ export function mountRail(rail: HTMLElement): RailSlots {
     const hNow = rail.clientHeight;
     if (hNow > 0 && (force || hNow !== measuredRailHeight)) {
       measuredRailHeight = hNow;
+      cachedCrewBudget = null;
       renderCrew();
     }
   };
@@ -448,10 +468,13 @@ export function mountRail(rail: HTMLElement): RailSlots {
   window.addEventListener("resize", () => onRailResize());
 
   store.on([
-    "vault", "today", "tasks", "tree", "inbox", "route",
+    "vault", "user", "today", "tasks", "tree", "inbox", "route",
     "treeMode", "treeOpen", "duoInlineTreeHidden", "botCollapsed", "homeChat", "duo", "layoutTick",
   ], renderChrome);
-  store.on(["bots", "owners", "route", "page", "layout", "duo", "today", "layoutTick"], renderCrew);
+  store.on(["bots", "owners", "route", "page", "layout", "duo", "today", "layoutTick"], (_state, changed) => {
+    if (changed.has("duo") || changed.has("layoutTick")) cachedCrewBudget = null;
+    renderCrew();
+  });
   renderChrome();
   renderCrew();
   requestAnimationFrame(() => onRailResize(true));

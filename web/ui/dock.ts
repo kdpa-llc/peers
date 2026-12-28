@@ -61,18 +61,26 @@ export function mountCompanionDock(): HTMLElement {
     },
   }) as HTMLButtonElement;
 
+  let lastDockSig = "";
   const render = (): void => {
     const s = store.get();
     const bot = currentPlaceBot(s);
     if (!bot) {
-      replace(btn);
+      if (lastDockSig !== "") {
+        lastDockSig = "";
+        replace(btn);
+      }
       return;
     }
+    if (!isOrdinaryMode(s) || isCompanionOpen(s)) return;
     const content = dockContent(bot, s.today, unreadReplyText(s, bot.id), s.page?.path);
-    btn.classList.toggle("has-status", content.dot !== "");
     const aria = content.text.toLowerCase().includes(bot.name.toLowerCase())
       ? `${content.text}. Open chat`
       : `${bot.name}: ${content.text}. Open chat`;
+    const sig = `${bot.id}\0${bot.name}\0${bot.color ?? ""}\0${bot.kind}\0${bot.path}\0${bot.state}\0${bot.unread}\0${bot.needs_review ? 1 : 0}\0${bot.last_error ? 1 : 0}\0${bot.paused ? 1 : 0}\0${content.dot}\0${content.text}\0${aria}`;
+    if (sig === lastDockSig) return;
+    lastDockSig = sig;
+    btn.classList.toggle("has-status", content.dot !== "");
     btn.setAttribute("aria-label", aria);
     replace(
       btn,

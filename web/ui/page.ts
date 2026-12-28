@@ -6,6 +6,7 @@ import { h, replace } from "../lib/dom.ts";
 import {
   HEADER_GIVE_LEFT_STEPS,
   HEADER_GIVE_RIGHT_STEPS,
+  findTreeNode,
   headerLeftStepOf,
   headerRightStepOf,
   levelFor,
@@ -25,7 +26,7 @@ import { finishAfterMotion } from "../lib/motion.ts";
 import { ApiError, api, q } from "../lib/api.ts";
 import { ago } from "../lib/time.ts";
 import {
-  botById, currentPageHeader, fail, go, goBack, isOrdinaryMode, isPhoneTabMode, loadSources, loadTasks, loadToday, loadTree, markSeen, rawUrl, resolveRelative, resolveWiki, selectBot, sendMessage, showChat, store, toast, type State,
+  botById, currentPageHeader, fail, go, goBack, isOrdinaryMode, isPhoneTabMode, loadSources, loadTasks, loadToday, loadTree, markSeen, pendingWikiTree, rawUrl, resolveRelative, resolveWiki, selectBot, sendMessage, showChat, store, toast, type State,
 } from "../state.ts";
 import type { PageData } from "../types.ts";
 import { canMarkCurrentPage, confirmDialog, draftNoteCount, skeletonLines, withButtonLoading } from "./common.ts";
@@ -38,7 +39,7 @@ import { attachInk, detachInk, markingBusy, mountDock, toolPill } from "./notes.
 import { mountNoteMargin, type NoteMarginHandle } from "./margin.ts";
 import { renderSettings } from "./settings.ts";
 import { mountNeeds } from "./needs.ts";
-import { renderBotSettings } from "./botsettings.ts";
+import { disposeBotSettings, renderBotSettings } from "./botsettings.ts";
 import { renderTasks } from "./tasks.ts";
 import { renderToday } from "./today.ts";
 import { consumeHomeReentering, deferHomeRedraw, measureHomeChoiceButtons, updateHomeChoiceRest } from "./home.ts";
@@ -147,7 +148,7 @@ export function scrollToLine(path: string, line: number, expectedHash?: string):
 }
 
 function headingSlug(heading: string): string {
-  return heading.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").trim().replace(/\s+/g, "-");
+  return heading.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").trim().replace(/\s+/g, "-").replace(/-+/g, "-");
 }
 
 function scrollToHeading(path: string, heading: string): void {
@@ -405,6 +406,10 @@ export function mountPage(pane: HTMLElement): void {
       } else {
         const minAgent = agentFullW > 0 ? Math.min(agentFullW, 64) : 64;
         if (ar.width < minAgent - 0.5) return false;
+        // On a short Duo header give a wrapped name the avatar's space
+        // before truncating it. The level switch stays centred.
+        const label = agentEl.querySelector<HTMLElement>(".page-agent-label");
+        if (step === "4" && label && label.clientHeight && label.scrollHeight > label.clientHeight + 1) return false;
       }
     }
 
@@ -734,11 +739,15 @@ export function mountPage(pane: HTMLElement): void {
   }
 
   if (typeof ResizeObserver !== "undefined") {
+    // Moving the level switch to a new row changes both the observed header
+    // and the note's scroll area. Let this resize delivery finish first.
+    let frame = 0;
     new ResizeObserver(() => {
-      if (headerMeasuring) return;
-      const w = Math.round(head.getBoundingClientRect().width);
-      if (w === lastHeaderWidth && w > 0) return;
-      fitHeader();
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        syncHeaderOnLayout();
+      });
     }).observe(head);
   }
   if (typeof MutationObserver !== "undefined") {
@@ -852,6 +861,7 @@ export function mountPage(pane: HTMLElement): void {
   let deferred: number | undefined;
   let activeMargin: NoteMarginHandle | null = null;
   let activeOutline: OutlineHandle | null = null;
+  let activePageDestroy: (() => void) | null = null;
   let lastOrdinary = isOrdinaryMode(store.get());
   let sourcesRequestedFor = "";
 
@@ -869,7 +879,7 @@ export function mountPage(pane: HTMLElement): void {
   const render = (): void => {
     const s = store.get();
     const key = s.route.view === "page" ? `page:${s.route.path}`
-      : s.route.view === "bot" ? `bot:${s.route.id}`
+      : s.route.view === "bot" ? `bot:${s.route.id}:${s.route.trigger ?? ""}`
       : s.route.view === "sources" ? `sources:${s.route.bot}`
       : s.route.view;
     // A content refresh of the same page waits until the mark in progress is finished.
@@ -884,6 +894,7 @@ export function mountPage(pane: HTMLElement): void {
     pane.classList.toggle("is-home", s.route.view === "today");
     pane.classList.toggle("is-tasks", s.route.view === "tasks");
     pane.classList.toggle("is-settings", s.route.view === "settings");
+    pane.classList.toggle("is-bot-settings", s.route.view === "bot");
     const inNeeds = s.route.view === "needs";
     pane.classList.toggle("is-needs", inNeeds);
     pane.setAttribute("aria-label", inNeeds ? "Needs you" : "Page");
@@ -895,12 +906,19 @@ export function mountPage(pane: HTMLElement): void {
       updateHeader();
       return;
     }
+    if (s.route.view !== "bot") disposeBotSettings();
+    detachInk();
+    activePageDestroy?.();
+    activePageDestroy = null;
     activeMargin?.destroy();
     activeMargin = null;
     activeOutline?.destroy();
     activeOutline = null;
     lastOrdinary = isOrdinaryMode(s);
     const keepScroll = key === lastRendered ? scroll.scrollTop : 0;
+    // A role change rebuilds settings in place and focuses the draft notice.
+    // Only a new visit should reveal the trigger from the URL.
+    const trigger = key !== lastRendered && s.route.view === "bot" ? s.route.trigger : undefined;
     const reenteringHome = s.route.view === "today" && consumeHomeReentering();
     const prevHome = !reenteringHome && key === lastRendered && s.route.view === "today"
       ? scroll.querySelector<HTMLElement>(".today:not(.today-skeleton)")
@@ -915,7 +933,8 @@ export function mountPage(pane: HTMLElement): void {
     appShown = "";
     head.classList.toggle("is-today", s.route.view === "today");
     head.classList.toggle("is-card-title", s.route.view === "tasks" || s.route.view === "settings");
-    updateHeader();
+    // The header is measured once the content is in place. Earlier, the content would need a second layout.
+    let headerReady = false;
     if (s.route.view === "today") {
       replace(scroll, renderToday());
     }
@@ -926,7 +945,7 @@ export function mountPage(pane: HTMLElement): void {
     }
     else if (s.route.view === "settings") replace(scroll, renderSettings());
     else if (inNeeds) replace(scroll, needs);
-    else if (s.route.view === "bot") replace(scroll, renderBotSettings(s.route.id));
+    else if (s.route.view === "bot") replace(scroll, renderBotSettings(s.route.id, trigger));
     else if (s.route.view === "sources") {
       if (s.pageError) {
         replace(scroll, h("div", { class: "today" }, h("h1", null, "Can't open sources"), h("p", { class: "sub" }, s.pageError)));
@@ -945,16 +964,20 @@ export function mountPage(pane: HTMLElement): void {
       appShown = `${s.page.path}@${s.page.hash}`;
       replace(scroll, renderApp(s.page));
     } else {
-      const { content, layoutOverlays, outline } = renderPage(
+      const { content, layoutOverlays, outline, destroy } = renderPage(
         s.page,
         scroll,
         (margin) => { activeMargin = margin; },
       );
       activeOutline = outline ?? null;
+      activePageDestroy = destroy ?? null;
       replace(scroll, content);
+      updateHeader();
+      headerReady = true;
       layoutOverlays?.();
       ensureNoteSources();
     }
+    if (!headerReady) updateHeader();
     scroll.classList.toggle("app-mode", s.route.view === "page" && s.page?.kind === "app");
     // Content fades in once per route, when it is ready (MOTION.md: content); apps load in their frame.
     const ready = s.route.view === "today" ? (!!s.today || !!s.todayError)
@@ -1112,6 +1135,7 @@ function unifiedWho(
     pathSpan.append(h("span", { class: "sep" }, "/"));
     crumbs.append(pathSpan);
   }
+  const label = h("span", { class: "page-agent-label" }, boldName);
   crumbs.append(boldReveal
     ? h("a", {
         class: "page-agent",
@@ -1119,8 +1143,8 @@ function unifiedWho(
         dataset: { tap: "extended" },
         title: boldReveal.path,
         onclick: (e: Event) => { e.preventDefault(); revealInFiles(boldReveal.path, boldReveal.isDir); },
-      }, boldName)
-    : h("span", { class: "page-agent", title: boldName }, boldName));
+      }, label)
+    : h("span", { class: "page-agent", title: boldName }, label));
   return h("div", { class: "page-who", role: "group", "aria-label": fullPath }, crumbs);
 }
 
@@ -1297,7 +1321,7 @@ function renderPage(
   scroll: HTMLElement,
   onMargin: (margin: NoteMarginHandle) => void,
 ): {
-  content: Node; layoutOverlays?: () => void; outline?: OutlineHandle;
+  content: Node; layoutOverlays?: () => void; outline?: OutlineHandle; destroy?: () => void;
 } {
   const s = store.get();
   // PDFs and images are white paper in both themes: marks on them keep the day ink.
@@ -1585,6 +1609,7 @@ function renderPage(
   }
   const body = h("article", { class: "md page-body", lang: "en" });
 
+  const cleanups: (() => void)[] = [];
   if (page.kind === "page" && page.content !== undefined && parsedBlocks) {
     let blocks = parsedBlocks;
     // An Org file's top headings are its sections (its title is #+TITLE): one size down, like
@@ -1592,8 +1617,20 @@ function renderPage(
     if (isOrgPath(page.path)) blocks = blocks.map((b) => (b.t === "heading" ? { ...b, level: Math.min(6, b.level + 1) } : b));
     body.append(renderBlocks(blocks, {
       resolveWiki: (t) => resolveWiki(t, page.path),
+      pendingWikiTree,
       resolveVault: (href) => resolveRelative(href, page.path),
       open: (path, heading) => {
+        const sNow = store.get();
+        const front = sNow.fronts[path];
+        if (front) {
+          go({ view: "page", path: front });
+          if (heading) scrollToHeading(front, heading);
+          return;
+        }
+        if (findTreeNode(sNow.tree, path)?.type === "dir") {
+          revealInFiles(path, true);
+          return;
+        }
         go({ view: "page", path });
         if (heading) scrollToHeading(path, heading);
       },
@@ -1630,7 +1667,9 @@ function renderPage(
     body.classList.add("image-view");
     body.append(h("img", { src: rawUrl(page.path), alt: title, draggable: "false", class: "image-target" }));
   } else if (page.kind === "pdf") {
-    body.append(renderPdf(page.path));
+    const pdf = renderPdf(page.path);
+    body.append(pdf.node);
+    cleanups.push(pdf.destroy);
   } else if (page.kind === "audio") {
     const fileLabel = page.path.split("/").pop() ?? page.path;
     const url = rawUrl(page.path);
@@ -1682,20 +1721,35 @@ function renderPage(
   if (page.change && !page.change.created && page.kind === "page") {
     const bars = h("div", { class: "change-bars", "aria-hidden": "true" });
     frame.append(bars);
+    let barsRaf: number | undefined;
     layoutChanges = (): void => drawChangeBars(frame, body, bars);
-    new ResizeObserver(layoutChanges).observe(body);
+    const barsObserver = new ResizeObserver(() => {
+      if (barsRaf !== undefined) return;
+      barsRaf = requestAnimationFrame(() => {
+        barsRaf = undefined;
+        drawChangeBars(frame, body, bars);
+      });
+    });
+    barsObserver.observe(body);
+    cleanups.push(() => {
+      if (barsRaf !== undefined) cancelAnimationFrame(barsRaf);
+      barsObserver.disconnect();
+    });
   }
   const layoutInk = attachInk(frame, body, page);
   const layoutOverlays = (): void => {
     layoutChanges?.();
     layoutInk();
   };
+  const destroy = cleanups.length ? (): void => {
+    for (const fn of cleanups) fn();
+  } : undefined;
   if (isOrdinaryMode(s) && page.kind === "page") {
     const layout = h("div", { class: "page-note-layout" }, frame);
     onMargin(mountNoteMargin({ page, layout, body, scroll }));
-    return { content: layout, layoutOverlays, ...(outlineHandle ? { outline: outlineHandle } : {}) };
+    return { content: layout, layoutOverlays, ...(outlineHandle ? { outline: outlineHandle } : {}), ...(destroy ? { destroy } : {}) };
   }
-  return { content: frame, layoutOverlays, ...(outlineHandle ? { outline: outlineHandle } : {}) };
+  return { content: frame, layoutOverlays, ...(outlineHandle ? { outline: outlineHandle } : {}), ...(destroy ? { destroy } : {}) };
 }
 
 function markChanges(body: HTMLElement, page: PageData): void {
@@ -1721,21 +1775,29 @@ function markChanges(body: HTMLElement, page: PageData): void {
 /** Bars in the left margin, aligned for every kind of block. */
 function drawChangeBars(frame: HTMLElement, body: HTMLElement, bars: HTMLElement): void {
   if (!bars.isConnected) return;
-  replace(bars);
   const f = frame.getBoundingClientRect();
   const left = body.getBoundingClientRect().left - f.left - 18;
+  const changedRects: { top: number; height: number }[] = [];
   for (const el of body.querySelectorAll<HTMLElement>(".changed")) {
     const r = el.getBoundingClientRect();
-    bars.append(h("div", { class: "change-bar", style: { left: `${left}px`, top: `${r.top - f.top + 2}px`, height: `${Math.max(6, r.height - 4)}px` } }));
+    changedRects.push({ top: r.top - f.top + 2, height: Math.max(6, r.height - 4) });
   }
+  const removedRects: { top: number; n: number }[] = [];
   for (const el of body.querySelectorAll<HTMLElement>(".removed-mark")) {
     const r = el.getBoundingClientRect();
-    const n = Number(el.dataset.removed ?? "1");
-    bars.append(h("div", {
-      class: "change-bar removed", title: `${n} line${n === 1 ? "" : "s"} removed`,
-      style: { left: `${left}px`, top: `${r.top - f.top - 6}px` },
+    removedRects.push({ top: r.top - f.top - 6, n: Number(el.dataset.removed ?? "1") });
+  }
+  const frag = document.createDocumentFragment();
+  for (const r of changedRects) {
+    frag.append(h("div", { class: "change-bar", style: { left: `${left}px`, top: `${r.top}px`, height: `${r.height}px` } }));
+  }
+  for (const r of removedRects) {
+    frag.append(h("div", {
+      class: "change-bar removed", title: `${r.n} line${r.n === 1 ? "" : "s"} removed`,
+      style: { left: `${left}px`, top: `${r.top}px` },
     }));
   }
+  bars.replaceChildren(frag);
 }
 
 // ------------------------------------------------------------------ PDF
@@ -1755,27 +1817,46 @@ function loadPdfJs(): Promise<PdfJs> {
   return pdfjs;
 }
 
-function renderPdf(path: string): Node {
+function renderPdf(path: string): { node: Node; destroy: () => void } {
   const host = h("div", { class: "pdf-pages", dataset: { pdf: path } },
     h("p", { class: "muted" }, h("span", { class: "shimmer-text" }, "Opening PDF…")),
     skeletonLines(["100%", "92%", "78%"], { label: "Opening PDF" }));
+  let cancelled = false;
+  let observer: IntersectionObserver | undefined;
+  let pdfDoc: { destroy?: () => Promise<void> | void } | undefined;
+  const destroy = (): void => {
+    cancelled = true;
+    observer?.disconnect();
+    observer = undefined;
+    try { void pdfDoc?.destroy?.(); } catch { /* already destroyed */ }
+    pdfDoc = undefined;
+  };
   void (async () => {
     try {
       const lib = await loadPdfJs();
+      if (cancelled) return;
       const doc = await lib.getDocument({
         url: rawUrl(path), isEvalSupported: false, withCredentials: true,
         standardFontDataUrl: "/vendor/pdfjs/standard_fonts/", cMapUrl: "/vendor/pdfjs/cmaps/", cMapPacked: true,
       }).promise;
+      if (cancelled) {
+        try { void doc.destroy?.(); } catch { /* ignore */ }
+        return;
+      }
+      pdfDoc = doc;
       replace(host);
-      const observer = new IntersectionObserver((entries) => {
+      observer = new IntersectionObserver((entries) => {
+        if (cancelled) return;
         for (const e of entries) {
           if (!e.isIntersecting) continue;
-          observer.unobserve(e.target);
+          observer?.unobserve(e.target);
           void drawPage(doc, e.target as HTMLElement);
         }
       }, { rootMargin: "600px 0px" });
       for (let i = 1; i <= doc.numPages; i++) {
+        if (cancelled) return;
         const page = await doc.getPage(i);
+        if (cancelled) return;
         const vp = page.getViewport({ scale: 1 });
         const box = h("div", { class: "pdf-page", dataset: { page: String(i) }, style: { aspectRatio: `${vp.width} / ${vp.height}` } },
           h("canvas", { class: "pdf-canvas" }), h("span", { class: "page-num" }, `${i} / ${doc.numPages}`));
@@ -1783,12 +1864,13 @@ function renderPdf(path: string): Node {
         observer.observe(box);
       }
     } catch (err) {
+      if (cancelled) return;
       replace(host, h("div", { class: "file-card" }, icon("pdf", 22),
         h("div", null, h("div", null, "This PDF could not be shown here."), h("a", { href: rawUrl(path) }, "Download"),
           h("div", { class: "muted" }, String((err as Error).message ?? err)))));
     }
   })();
-  return host;
+  return { node: host, destroy };
 }
 
 async function drawPage(doc: any, box: HTMLElement): Promise<void> {

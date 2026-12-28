@@ -71,6 +71,15 @@ async function waitForPageReady(page, kind) {
   await paint(page);
 }
 
+/** Measure after a resize or scroll. On a busy computer the pins can follow a few frames later. */
+async function settledAlignment(page, kind) {
+  for (let tries = 0; ; tries++) {
+    await paint(page);
+    const m = await measureAlignment(page, kind);
+    if (!m || (m.dy <= 3 && (m.dx ?? 0) <= 3) || tries >= 30) return m;
+  }
+}
+
 /** Measure how closely a pin sits vertically on its target (within frame coordinates). */
 async function measureAlignment(page, kind) {
   if (kind === "space") {
@@ -205,8 +214,7 @@ async function checkPage(page, kind, path, expected, touch) {
     // Stay in desktop layout (>= 820px) so resize tests live ResizeObserver/CSS repositioning
     // without triggering a compact-mode page rebuild. Pin the sidebar if needed so width shrinks.
     await page.setViewportSize({ width: 840, height: 520 });
-    await paint(page);
-    const resized = await measureAlignment(page, kind);
+    const resized = await settledAlignment(page, kind);
     assert.ok(resized, `${kind}: measured alignment after resize`);
     if (kind === "space") {
       assert.ok(resized.dy <= 3 && resized.dx <= 3, `${kind}: pin stays on card after resize (${JSON.stringify(resized)})`);
@@ -217,14 +225,12 @@ async function checkPage(page, kind, path, expected, touch) {
     // Scroll the page/frame and verify the pin moves with its target.
     if (kind === "space") {
       await page.frameLocator("iframe.app-frame").locator("body").evaluate(() => window.scrollTo(0, 220));
-      await paint(page);
-      const scrolled = await measureAlignment(page, kind);
+      const scrolled = await settledAlignment(page, kind);
       assert.ok(scrolled.scrollY >= 100, `${kind}: frame scrolled (${scrolled.scrollY})`);
       assert.ok(scrolled.dy <= 3 && scrolled.dx <= 3, `${kind}: pin stays on card after scroll (${JSON.stringify(scrolled)})`);
     } else {
       await page.locator(".page-scroll").evaluate((el) => { el.scrollTop = Math.min(200, el.scrollHeight - el.clientHeight); });
-      await paint(page);
-      const scrolled = await measureAlignment(page, kind);
+      const scrolled = await settledAlignment(page, kind);
       assert.ok(scrolled.scrollTop >= 80, `${kind}: page scrolled (${scrolled.scrollTop})`);
       assert.ok(scrolled.dy <= 5, `${kind}: pin stays on target after scroll (${JSON.stringify(scrolled)})`);
     }
@@ -241,22 +247,19 @@ async function checkPage(page, kind, path, expected, touch) {
         beforeZoom.targetY,
         WAIT,
       );
-      await paint(page);
-      const zoomed = await measureAlignment(page, kind);
+      const zoomed = await settledAlignment(page, kind);
       assert.ok(zoomed.dy <= 5, `note: pin stays on target after text zoom (${JSON.stringify(zoomed)})`);
       await page.evaluate(() => { document.documentElement.style.fontSize = ""; });
     }
 
     await page.setViewportSize({ width: 1440, height: 900 });
-    await paint(page);
-    const restored = await measureAlignment(page, kind);
+    const restored = await settledAlignment(page, kind);
     assert.ok(restored && restored.dy <= 5, `${kind}: pin stays aligned after restoring viewport (${JSON.stringify(restored)})`);
   } else {
     // On touch phone, check 44x44 tap targets, live ResizeObserver width shrink (393 -> 320 -> 393), and scroll.
     await checkPinTapTargets(page, kind);
     await page.setViewportSize({ width: 320, height: 600 });
-    await paint(page);
-    const narrow = await measureAlignment(page, kind);
+    const narrow = await settledAlignment(page, kind);
     assert.ok(narrow, `phone ${kind}: measured alignment at 320px`);
     if (kind === "space") {
       assert.ok(Math.abs(narrow.cardWidth - initial.cardWidth) > 20, `phone space resized (${initial.cardWidth} -> ${narrow.cardWidth})`);
@@ -269,14 +272,12 @@ async function checkPage(page, kind, path, expected, touch) {
     await paint(page);
     if (kind === "space") {
       await page.frameLocator("iframe.app-frame").locator("body").evaluate(() => window.scrollTo(0, 180));
-      await paint(page);
-      const scrolled = await measureAlignment(page, kind);
+      const scrolled = await settledAlignment(page, kind);
       assert.ok(scrolled.scrollY >= 80 && scrolled.dy <= 3 && scrolled.dx <= 3,
         `phone ${kind}: pin follows scroll (${JSON.stringify(scrolled)})`);
     } else if (initial.scrollMax >= 80) {
       await page.locator(".page-scroll").evaluate((el) => { el.scrollTop = Math.min(180, el.scrollHeight - el.clientHeight); });
-      await paint(page);
-      const scrolled = await measureAlignment(page, kind);
+      const scrolled = await settledAlignment(page, kind);
       assert.ok(scrolled.scrollTop >= 80 && scrolled.dy <= 5,
         `phone ${kind}: pin follows scroll (${JSON.stringify(scrolled)})`);
     }

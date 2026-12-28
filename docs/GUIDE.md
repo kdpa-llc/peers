@@ -17,6 +17,7 @@ How to find your way around, plan a week, share a vault and open it on a phone. 
 - **Send notes.** Press `P` for the pen or `A` for an arrow (from the page header on desktop or the **Mark** dock on phone), mark the page, type what you want, press Enter.
 - **Mention.** Type `@` in any chat to pick another agent.
 - **Home.** Questions first, with the answers to pick and the passages they rest on. Then approvals and failures, replies and work in progress, the week's tasks, spaces and dashboards, pages changed since you looked, and your pins.
+- **Review an agent.** Owners can open **Review** from Home to check where the agent can write and which triggers will run. **View details** shows the schedules, file paths and instructions. Choose **Confirm** to accept those settings. If they changed while the page was open, choose **Review latest** and check them again. Paused agents and triggers stay paused.
 - **New.** Save a note, add several tasks to one page after a preview, or ask an agent. Each says where it goes before you press it.
 - **People.** Open **Settings → People & Devices** to add people, generate per-user pairing codes and links, see who said what in shared chats and card comments, and manage paired devices.
 - **Spaces.** Choose **Give this agent a space** from an agent's settings or menu; step between **Space**, **Notes** and **Sources**, click a card's `from …` label to trace its notes and sources, press **Comment** to pin feedback on a card, or open **Version N** to restore an earlier build.
@@ -32,6 +33,12 @@ On a phone, **Home** puts questions first, **Team** shows agents and their conve
 **Find a space.** Open **All spaces** from Home or Files, or search for the **Spaces** command. Browse agent spaces by group or choose **Dashboards** for standalone views. On a long note, **Sections** searches the visible headings. On a project note or space, open **More → Tasks for …** for that agent’s live list. Use **All tasks** to widen the list. If you give an Org task a short reference in a `:TID:` property, such as `T042`, Tasks and Search show it and find it. The property is optional. If several tasks share a reference, each keeps its own file and position.
 
 **Pin something you use every day.** Open an Org or Markdown note, Space or dashboard and choose **More → Pin to Home**. You can also tap a pin in **All spaces**. Up to eight shortcuts follow you across your paired devices. Other readers keep their own list.
+
+**Check what an agent remembers.** In the agent’s settings, choose **Memory → Refresh**. If the agent learns something while you edit, **Include new lines** adds those facts to your draft. Read it and tap **Save**. If someone rewrote the saved text, compare the two copies. **Use saved** discards your draft. **Replace saved** writes your version.
+
+**Check a scheduled run.** Tap a schedule under **Home → Coming up** to see its instructions and next run in the vault’s time zone. **Latest conversation** opens the newest chat that trigger started. If a different chat needs approval, tap its banner to find the request.
+
+**Switch chats with a draft.** Text and attached files stay with the original conversation while this tab is open. Swipe the row of files to see more. Peers uploads a file when you choose it and includes it in a message when you tap **Send**. Reloading the tab clears unsent chat drafts.
 
 **Plan the week.** Open **Home → Agenda** or **Tasks → Agenda**. Tap a day to see its tasks and tap again to return to all seven days. A task can appear on its scheduled day and its deadline, with one row in the week. Open **Past deadlines**, **Past schedules** or **Undated NEXT** to review each group separately.
 
@@ -55,6 +62,10 @@ tailscale serve --bg 4777
 peers up ~/"Peers Vault" --origin https://<mac>.<tailnet>.ts.net
 peers pair     # type the code on the phone
 ```
+
+The app icon shows how many decisions are waiting on your Home screen. An unread reply can still send a notification. You can change delivery and quiet hours under **Settings → Notifications**.
+
+Quiet hours apply to all your paired devices. If you travel, check the time zone below **From** and **To**. Editing either time keeps the saved zone. To move the same hours to local time, tap **Use** followed by your device’s time zone.
 
 ## Share a vault
 

@@ -3,8 +3,9 @@
  * nothing else talks to the server.
  */
 import { decisionKey, deliveryLabel, type DecisionReceipt, type DecisionStatus, type Delivery } from "./lib/decisions.ts";
-import { api, newKey, q } from "./lib/api.ts";
-import { ChatDrafts, isLocalChatThread, shouldOpenCreatedThread } from "./lib/chat.ts";
+import { WikiIndex } from "../src/vault/wiki.ts";
+import { api, bindReader, newKey, q } from "./lib/api.ts";
+import { ChatDrafts, isLocalChatThread, MAX_CHAT_FILES, shouldOpenCreatedThread } from "./lib/chat.ts";
 import {
   agentNeedsCompanion, applyBotActivity, canDuoSidebarColumn, groupOrder, hasDuoSidebar, levelFor,
   migrateTreeStorage, nextCompanionState, ownerOfPath, pageHeaderFor, sidebarFormFor, type CompanionAction,
@@ -15,6 +16,7 @@ import { type DuoGeometry, type DuoPreference } from "./lib/duo.ts";
 import {
   applyDuoToDom, clearUrlDuoOverride, detectBrowserDuo, readDuoPreference, saveDuoPreference,
 } from "./lib/duo-browser.ts";
+import { same, unchanged } from "./lib/same.ts";
 import { Store } from "./lib/store.ts";
 import { parseTasksRouteHash, tasksRouteHash } from "./lib/tasks.ts";
 import type { BotStatus, BotStreamEvent, BriefSettings, BriefStart, BriefStatus, ChatAttachment, Conversation, DeletedPageInfo, Layout, LiveThreadUpdate, Mentioned, Message, Note, PageData, PageVersionsResponse, Route, SourceRow, SpaceCard, SpaceInfo, StateResponse, T3Links, TaskList, ThreadView, TrailNote, TreeNode, UserInfo } from "./types.ts";
@@ -26,6 +28,8 @@ type TreeMode = "auto" | "pinned" | "floating";
 
 export type State = {
   ready: boolean;
+  /** Cursor of the latest state response, used to start a new live stream. */
+  eventCursor?: string;
   needsPairing: boolean;
   vault: { id: string; name: string; owner: string; tz: string; connections?: boolean } | null;
   user: UserInfo | null;
@@ -319,7 +323,10 @@ export function routeFromHash(): Route {
   const h = decodeHashPath(raw);
   if (h.startsWith("p/")) return { view: "page", path: h.slice(2) };
   if (h.startsWith("sources/")) return { view: "sources", bot: h.slice(8) };
-  if (h.startsWith("bot/")) return { view: "bot", id: h.slice(4) };
+  if (h.startsWith("bot/")) {
+    const target = /^bot\/([\w-]+)\/trigger\/(.+)$/s.exec(h);
+    return target ? { view: "bot", id: target[1]!, trigger: target[2]! } : { view: "bot", id: h.slice(4) };
+  }
   if (h === "settings") return { view: "settings" };
   if (h === "needs") return { view: "needs" };
   if (h === "needs/updates") return { view: "needs", updates: true };
@@ -336,7 +343,7 @@ export function encodeRoutePath(path: string): string {
 export function routeHash(route: Route): string {
   return route.view === "page" ? `#/p/${encodeRoutePath(route.path)}`
     : route.view === "sources" ? `#/sources/${encodeURIComponent(route.bot)}`
-    : route.view === "bot" ? `#/bot/${encodeURIComponent(route.id)}`
+    : route.view === "bot" ? `#/bot/${encodeURIComponent(route.id)}` + (route.trigger ? `/trigger/${encodeURIComponent(route.trigger)}` : "")
     : route.view === "settings" ? "#/settings"
     : route.view === "needs" ? (route.updates ? "#/needs/updates" : "#/needs")
     : route.view === "tasks" ? tasksRouteHash(route.bot, route) : "#/today";
@@ -422,7 +429,7 @@ export async function applyRoute(route: Route, hash = routeHash(route), bootHome
   const pathChanged = prev.view !== route.view
     || (route.view === "page" && prev.view === "page" && prev.path !== route.path)
     || (route.view === "sources" && prev.view === "sources" && prev.bot !== route.bot)
-    || (route.view === "bot" && prev.view === "bot" && prev.id !== route.id)
+    || (route.view === "bot" && prev.view === "bot" && (prev.id !== route.id || prev.trigger !== route.trigger))
     || (route.view === "tasks" && prev.view === "tasks" && routeHash(prev) !== routeHash(route));
   const keepFoldChat = prevState.duo.mode === "folded-l" && route.view === "today";
   const ordinary = isOrdinaryMode(prevState);
@@ -454,10 +461,13 @@ export async function applyRoute(route: Route, hash = routeHash(route), bootHome
   } else if (route.view === "sources") {
     store.set({ treeOpen: false, page: null, notes: [], pageError: null, deletedPage: null, tool: "read" });
     if (!store.get().pinned) selectBot(route.bot);
+    const visit = store.get().route;
     try {
       await loadSources(route.bot);
     } catch (err) {
-      store.set({ pageError: err instanceof Error ? err.message : String(err) });
+      if (store.get().route === visit) {
+        store.set({ pageError: err instanceof Error ? err.message : String(err) });
+      }
     }
   } else if (route.view === "bot") {
     store.set({ page: null, notes: [], pageError: null, deletedPage: null, tool: "read" });
@@ -708,9 +718,19 @@ export async function setHomePin(path: string, pinned: boolean): Promise<void> {
   } finally { pendingPins.delete(path); }
 }
 
+let botsDrawnAt = 0;
 let stateInFlight: Promise<boolean> | null = null;
+let stateQueued: Promise<boolean> | null = null;
 export function loadState(opts?: { timeoutMs?: number; includeHome?: boolean }): Promise<boolean> {
-  if (stateInFlight) return stateInFlight;
+  if (stateInFlight) {
+    // A response captured before a mutation or SSE event can carry the previous
+    // role, zone, brief or agent settings. Coalesce into one trailing read.
+    return stateQueued ??= stateInFlight.catch(() => false).then(() => {
+      stateQueued = null;
+      if (store.get().needsPairing) return false;
+      return loadState(opts);
+    });
+  }
   stateInFlight = (async () => {
     try {
       const generation = todayGeneration;
@@ -718,27 +738,49 @@ export function loadState(opts?: { timeoutMs?: number; includeHome?: boolean }):
       const endpoint = opts?.includeHome ? "/api/state?home=1"
         : "/api/state";
       const s = await readWithActivity(() => api.get<StateResponse>(endpoint, opts), patchTodayActivity);
+      if (!bindReader(s.vault.id, s.user?.id ?? "")) return false;
       applyTheme(store.get().theme);
       const bootstrap = opts?.includeHome && generation === todayGeneration && s.today;
       const pins = s.home_pins ?? s.today?.home_pins;
       const current = store.get();
       const newReader = current.user?.id !== s.user?.id || current.vault?.id !== s.vault.id;
+      const demotedToMember = !newReader && current.user?.role === "owner" && s.user?.role === "member";
+      const briefCleanup: Partial<State> = {};
+      if (demotedToMember) {
+        const briefIds = new Set(current.threads.filter((t) => t.origin === "brief").map((t) => t.id));
+        if (current.conversation?.thread.origin === "brief") briefIds.add(current.conversation.thread.id);
+        if (briefIds.size > 0) {
+          briefCleanup.threads = current.threads.filter((t) => t.origin !== "brief");
+          if (current.conversation?.thread.origin === "brief" || (current.threadId && briefIds.has(current.threadId))) {
+            briefCleanup.conversation = null;
+            briefCleanup.threadId = null;
+          }
+        }
+      }
+      // Agent rows say "2 min ago". Equal rows are left alone only while that text is still right.
+      if (bootstrap && !newReader) keepAnswersInTransit(bootstrap);
+      const drawn = !newReader && Date.now() - botsDrawnAt < 60_000 && same(current.bots, s.bots);
+      if (!drawn) botsDrawnAt = Date.now();
       store.set({
         ...(newReader || pinGen === pinGeneration && generation === todayGeneration
           ? { homePins: Array.isArray(pins) ? pins : null } : {}),
         ...(bootstrap ? { today: { ...bootstrap, bots: s.bots }, todayError: null } : {}),
-        vault: s.vault,
-        user: s.user ?? null,
-        users: s.users ?? [],
-        layout: s.layout ?? null,
+        ...briefCleanup,
+        eventCursor: s.epoch && Number.isSafeInteger(s.seq) ? `${s.epoch}:${s.seq}` : undefined,
+        ...unchanged(current, {
+          vault: s.vault,
+          user: s.user ?? null,
+          users: s.users ?? [],
+          layout: s.layout ?? null,
+          engine: s.engine ?? null,
+          briefSettings: s.settings.brief ?? null,
+          briefStatus: s.settings.brief_status ?? null,
+        }),
         demo: s.demo,
-        engine: s.engine ?? null,
         t3Available: Boolean(s.t3?.available),
         t3Origin: s.settings?.t3_origin ?? null,
-        bots: s.bots,
+        bots: drawn ? current.bots : s.bots,
         defaultModel: s.settings.default_model,
-        briefSettings: s.settings.brief ?? null,
-        briefStatus: s.settings.brief_status ?? null,
         needsPairing: false,
         ready: true,
       });
@@ -769,21 +811,77 @@ export async function writeMorningBrief(): Promise<BriefStart> {
 let botsTimer: number | undefined;
 export function loadBotsSoon(): void {
   clearTimeout(botsTimer);
-  botsTimer = window.setTimeout(() => { void loadState().catch(fail); }, 150);
+  botsTimer = window.setTimeout(() => {
+    void loadState().catch(fail);
+  }, 150);
 }
 
 let treeInFlight: Promise<void> | null = null;
+let treeQueued: Promise<void> | null = null;
+let wikiPathsVer = 0;
+let lastTreePaths: string[] = [];
+
+export function treePathsVersion(): number {
+  return wikiPathsVer;
+}
+
+function collectFilePaths(root: TreeNode | null): string[] {
+  const out: string[] = [];
+  const walk = (n: TreeNode | null): void => {
+    if (!n) return;
+    if (n.type === "file") out.push(n.path);
+    for (const c of n.children ?? []) walk(c);
+  };
+  walk(root);
+  return out;
+}
+
 export function loadTree(): Promise<void> {
-  if (treeInFlight) return treeInFlight;
+  // A file can be renamed while the previous tree is in transit. Share one
+  // trailing read so the change, including its wiki links, isn't lost (#39).
+  if (treeInFlight) {
+    return treeQueued ??= treeInFlight.catch(() => {}).then(() => {
+      treeQueued = null;
+      return loadTree();
+    });
+  }
   treeInFlight = (async () => {
     const t = await api.get("/api/tree");
-    store.set({
+    const nextPaths = collectFilePaths(t.tree);
+    let pathsChanged = nextPaths.length !== lastTreePaths.length;
+    if (!pathsChanged) {
+      for (let i = 0; i < nextPaths.length; i++) {
+        if (nextPaths[i] !== lastTreePaths[i]) { pathsChanged = true; break; }
+      }
+    }
+    if (pathsChanged) {
+      lastTreePaths = nextPaths;
+      wikiPathsVer++;
+    }
+    store.set(unchanged(store.get(), {
       tree: t.tree, owners: t.owners, fronts: t.fronts ?? {}, apps: t.apps ?? [], spaceApps: t.space_apps ?? [], readonly: t.readonly ?? [], sources: t.sources ?? [],
       inbox: t.inbox ?? null, archive: t.archive ?? null, changed: t.changed,
       deletedCount: typeof t.deleted_count === "number" ? t.deleted_count : 0,
-    });
+    }));
   })().finally(() => { treeInFlight = null; });
   return treeInFlight;
+}
+
+type DecisionLists = { receipts?: DecisionReceipt[]; needs_you?: { asks?: { thread_id: string; message_id: string }[] } };
+/** Fit fresh Home data to the answers this device is sending. Every read of Home data needs this. */
+function keepAnswersInTransit(t: DecisionLists): void {
+  for (const item of t.receipts ?? []) {
+    const local = deliveries.get(decisionKey(item.thread_id, item.message_id));
+    if (local && local.state !== "sending" && item.state === "sent") local.state = "sent";
+  }
+  // The server may remove the question while an acceptance is still in transit.
+  // Keep the exact original card pinned and disabled until the POST settles.
+  const asks = t.needs_you?.asks;
+  if (asks) for (const old of store.get().today?.needs_you?.asks ?? []) {
+    const k = decisionKey(old.thread_id, old.message_id);
+    if (deliveries.get(k)?.state === "sending"
+      && !asks.some((a) => decisionKey(a.thread_id, a.message_id) === k)) asks.unshift(old);
+  }
 }
 
 let todayInFlight: Promise<void> | null = null;
@@ -800,19 +898,7 @@ export function loadToday(fresh = false): Promise<void> {
         home_pins?: string[]; bots?: BotStatus[]; receipts?: DecisionReceipt[]; needs_you?: { asks?: { thread_id: string; message_id: string }[] };
       }>("/api/today" + (visit ? "?visit=1" : "")), patchTodayActivity);
       if (gen !== todayGeneration || store.get().needsPairing) return;
-      for (const item of t.receipts ?? []) {
-        const key = decisionKey(item.thread_id, item.message_id);
-        const local = deliveries.get(key);
-        if (local && local.state !== "sending" && item.state === "sent") local.state = "sent";
-      }
-      // The server may remove the question while an acceptance is still in transit.
-      // Keep the exact original card pinned and disabled until the POST settles.
-      const asks = t.needs_you?.asks;
-      if (asks) for (const old of store.get().today?.needs_you?.asks ?? []) {
-        const k = decisionKey(old.thread_id, old.message_id);
-        if (deliveries.get(k)?.state === "sending"
-          && !asks.some((a) => decisionKey(a.thread_id, a.message_id) === k)) asks.unshift(old);
-      }
+      keepAnswersInTransit(t);
       store.set({ today: t, todayError: null, ...(pinGen === pinGeneration
         ? { homePins: Array.isArray(t.home_pins) ? t.home_pins : null } : {}) });
     } catch (err) {
@@ -827,8 +913,14 @@ export function loadToday(fresh = false): Promise<void> {
 }
 
 let tasksInFlight: Promise<void> | null = null;
+let tasksQueued: Promise<void> | null = null;
 export function loadTasks(): Promise<void> {
-  if (tasksInFlight) return tasksInFlight;
+  if (tasksInFlight) {
+    return tasksQueued ??= tasksInFlight.catch(() => {}).then(() => {
+      tasksQueued = null;
+      return loadTasks();
+    });
+  }
   tasksInFlight = (async () => {
     try {
       const t = await api.get<TaskList>("/api/tasks");
@@ -896,40 +988,49 @@ store.on(["trail"], (s) => {
 });
 
 const commentReads = new Map<string, Promise<{ notes: Note[] }>>();
+let pageReadSeq = 0;
+let notesReadSeq = 0;
 
-export function fetchPageComments(path: string): Promise<{ notes: Note[] }> {
+export function fetchPageComments(path: string, fresh = false): Promise<{ notes: Note[] }> {
   const { vault, user } = store.get();
   const key = JSON.stringify([vault?.id, user?.id, path]);
-  const pending = commentReads.get(key);
-  if (pending) return pending;
-  const read = api.get<{ notes: Note[] }>(`/api/annotations?path=${q(path)}`).finally(() => commentReads.delete(key));
+  if (!fresh) {
+    const pending = commentReads.get(key);
+    if (pending) return pending;
+  }
+  const read = api.get<{ notes: Note[] }>(`/api/annotations?path=${q(path)}`).finally(() => {
+    if (commentReads.get(key) === read) commentReads.delete(key);
+  });
   commentReads.set(key, read);
   return read;
 }
 
 export async function openPage(path: string, opts: { keepScroll?: boolean } = {}): Promise<void> {
-  // Back followed by another visit to the same path must not accept the
-  // previous visit's late response, including a deleted or failed read.
+  // Back followed by another visit — or a live refresh overlapping an initial
+  // open for the same path — must not accept an older response.
+  const seq = ++pageReadSeq;
+  const noteSeq = ++notesReadSeq;
   const visit = store.get().route;
-  const isCurrent = () => store.get().route === visit && visit.view === "page" && visit.path === path;
+  const isCurrent = () => seq === pageReadSeq && store.get().route === visit && visit.view === "page" && visit.path === path;
   try {
     const [page, notes] = await Promise.all([
       api.get<PageData>(`/api/file?path=${q(path)}`),
-      fetchPageComments(path).catch(() => ({ notes: [] })),
+      fetchPageComments(path, Boolean(opts.keepScroll)).catch(() => ({ notes: [] })),
     ]);
     if (!isCurrent()) return;
     const current = store.get().page;
     const samePage = current?.path === page.path;
     const sameContent = opts.keepScroll && samePage && current.hash === page.hash;
     const ownerChanged = samePage && current.owner !== page.owner;
+    const freshNotes = noteSeq === notesReadSeq ? { notes: notes.notes } : {};
     if (sameContent && !ownerChanged) {
       // Same content: keep the rendered page, its change marks and any mark in progress.
-      store.set({ notes: notes.notes, pageError: null, deletedPage: null });
+      store.set({ ...freshNotes, pageError: null, deletedPage: null });
       return;
     }
     store.set({
       page: sameContent ? { ...page, change: current.change } : page,
-      notes: notes.notes, pageError: null, deletedPage: null,
+      ...freshNotes, pageError: null, deletedPage: null,
       ...(opts.keepScroll ? {} : { tool: "read" as Tool }),
     });
     if (!opts.keepScroll) {
@@ -998,9 +1099,10 @@ export async function refreshPage(): Promise<void> {
 export async function loadNotes(): Promise<void> {
   const page = store.get().page;
   if (!page) return;
-  const notes = await fetchPageComments(page.path);
+  const seq = ++notesReadSeq;
+  const notes = await fetchPageComments(page.path, true);
   const { route } = store.get();
-  if (route.view === "page" && route.path === page.path) store.set({ notes: notes.notes });
+  if (seq === notesReadSeq && route.view === "page" && route.path === page.path) store.set({ notes: notes.notes });
 }
 
 function expandTo(path: string): void {
@@ -1067,8 +1169,37 @@ const lastLocalThread = new Map<string, string>();
 const localConversations = new Map<string, Conversation>();
 const creatingThreads = new Map<string, Promise<string | undefined>>();
 const threadListRequests = new Map<string, object>();
+const threadListReads = new Map<string, number>();
 let chatSendOrder = 0;
 export const chatDrafts = new ChatDrafts();
+
+/** Upload into the draft that received the files. The composer may already
+ * have been replaced or switched to another conversation when a file arrives. */
+export async function attachChatFiles(botId: string, thread: string, incoming: File[]): Promise<void> {
+  const files = incoming.filter(file => {
+    if (file.size <= 10 * 1024 * 1024) return true;
+    toast(`${file.name} is larger than 10 MB.`, { error: true });
+    return false;
+  });
+  const uploads = chatDrafts.reserveUploads(botId, thread, files.length);
+  if (uploads.length < files.length) toast(`At most ${MAX_CHAT_FILES} attachments per message.`, { error: true });
+  if (!uploads.length) return;
+  const refresh = () => store.set(s => ({ chatDraftRevision: s.chatDraftRevision + 1 }));
+  refresh();
+  for (const [index, complete] of uploads.entries()) {
+    const file = files[index]!;
+    const ext = file.type === "image/jpeg" ? ".jpg"
+      : file.type === "image/webp" ? ".webp" : file.type === "image/gif" ? ".gif" : ".png";
+    const name = file.name || `pasted${ext}`;
+    try {
+      complete(await api.upload<ChatAttachment>(`/api/chat/attachments?name=${q(name)}`, file));
+    } catch (err) {
+      complete();
+      fail(err);
+    }
+    refresh();
+  }
+}
 
 function rememberThread(botId: string, threadId: string): void {
   if (isLocalChatThread(threadId)) {
@@ -1081,7 +1212,7 @@ function rememberThread(botId: string, threadId: string): void {
 
 function rememberedThread(botId: string): string | null {
   const local = lastLocalThread.get(botId);
-  if (local && (localConversations.has(local) || chatDrafts.read(botId, local).text)) return local;
+  if (local && (localConversations.has(local) || chatDrafts.has(botId, local))) return local;
   return lastThread.get(botId) ?? null;
 }
 
@@ -1096,14 +1227,15 @@ export function localChatThreads(botId: string): { id: string; title: string }[]
   }
   return [...ids].map((id) => ({
     id,
-    title: localConversations.get(id)?.thread.title || chatDrafts.read(botId, id).text.trim().slice(0, 60) || "New conversation",
+    title: localConversations.get(id)?.thread.title || chatDrafts.read(botId, id).text.trim().slice(0, 60)
+      || chatDrafts.files(botId, id)[0]?.file?.name || "New conversation",
   }));
 }
 
-export function selectBot(id: string, opts: { pin?: boolean; threadId?: string } = {}): void {
+export function selectBot(id: string, opts: { pin?: boolean; threadId?: string; skipLoadConversation?: boolean } = {}): void {
   const s = store.get();
   if (opts.pin !== undefined) store.set({ pinned: opts.pin });
-  if (s.botId === id && !opts.threadId && s.threadsBot === id) return;
+  if (s.botId === id && !opts.threadId && (s.threadsBot === id || threadListRequests.has(id))) return;
   const threadId = opts.threadId ?? (s.botId === id ? s.threadId : rememberedThread(id));
   if (threadId !== selectedLinkedThread) {
     selectedLinkedThread = undefined;
@@ -1114,17 +1246,25 @@ export function selectBot(id: string, opts: { pin?: boolean; threadId?: string }
     ...(s.botId !== id ? { threads: [], threadsBot: null, showThreads: false, draftModel: null } : {}),
     ...(s.botId !== id || s.threadId !== threadId ? { conversation: localConversations.get(threadId ?? "") ?? null } : {}),
   });
-  void loadThreads(id).catch(fail);
+  void loadThreads(id, opts.skipLoadConversation && threadId ? { loadedThreadId: threadId } : undefined).catch(fail);
 }
 
-export async function loadThreads(botId: string): Promise<void> {
+export async function loadThreads(botId: string, opts?: { loadedThreadId?: string }): Promise<void> {
   const request = {};
   threadListRequests.set(botId, request);
-  const r = await readWithActivity(() => api.get<{ threads: ThreadView[] }>(`/api/bots/${botId}/threads`), (data, event) => ({
-    threads: patchActivity(data.threads, (thread) => applyThreadActivity(thread, event)),
-  }));
+  // A newer request may start, and even finish, while this one is on its way. Only the newest may set the list.
+  const read = (threadListReads.get(botId) ?? 0) + 1;
+  threadListReads.set(botId, read);
+  let r: { threads: ThreadView[] };
+  try {
+    r = await readWithActivity(() => api.get<{ threads: ThreadView[] }>(`/api/bots/${botId}/threads`), (data, event) => ({
+      threads: patchActivity(data.threads, (thread) => applyThreadActivity(thread, event)),
+    }));
+  } finally {
+    if (threadListRequests.get(botId) === request) threadListRequests.delete(botId);
+  }
   const s = store.get();
-  if (s.botId !== botId || threadListRequests.get(botId) !== request) return;
+  if (s.botId !== botId || threadListReads.get(botId) !== read) return;
   let threadId = s.threadId;
   // No choice yet, or the open one is gone: the newest conversation.
   // Home and Settings can link directly to an archived brief outside this list.
@@ -1135,7 +1275,7 @@ export async function loadThreads(botId: string): Promise<void> {
   }
   if (!linkedThread) rememberThread(botId, threadId);
   store.set({ threads: r.threads, threadsBot: botId, threadId });
-  if (!isLocalChatThread(threadId)) await loadConversation(threadId);
+  if (!isLocalChatThread(threadId) && opts?.loadedThreadId !== threadId) await loadConversation(threadId);
 }
 
 let pollTimer: number | undefined;
@@ -1227,23 +1367,38 @@ export async function loadConversation(threadId: string): Promise<void> {
   if (!current() || c.thread.id !== threadId || c.thread.bot_id !== botId) return;
   appliedConversationRead = read;
   clearTimeout(pollTimer);
-  const pending = (store.get().conversation?.thread.id === threadId ? store.get().conversation!.messages : [])
+  const prevConv = store.get().conversation;
+  const prevMessages = prevConv?.thread.id === threadId ? prevConv.messages : undefined;
+  const pending = (prevMessages ?? [])
     .filter((m) => m.pending && !c.messages.some((x) => x.role === "owner" && x.text === m.text));
-  store.set({ conversation: { ...c, messages: [...c.messages, ...pending] } });
+  const merged = pending.length ? [...c.messages, ...pending] : c.messages;
+  const messages = prevMessages && prevMessages.length === merged.length
+    && (merged.length === 0
+      || (prevMessages[merged.length - 1]!.id === merged[merged.length - 1]!.id
+        && prevMessages[merged.length - 1]!.text === merged[merged.length - 1]!.text
+        && prevMessages[merged.length - 1]!.streaming === merged[merged.length - 1]!.streaming
+        && JSON.stringify(prevMessages) === JSON.stringify(merged)))
+    ? prevMessages
+    : merged;
+  store.set({ conversation: { ...c, messages } });
   if (threadId !== selectedLinkedThread || !c.thread.archived) rememberThread(c.thread.bot_id, threadId);
   markVisibleThreadRead();
-  // A working bot's reply streams in: look again shortly.
-  if (c.thread.state === "working") pollTimer = window.setTimeout(() => {
-    if (current()) void loadConversation(threadId).catch(() => {});
-  }, 1500);
+  // A working bot's reply streams over SSE; keep a slower safety poll when live and a tighter one while reconnecting.
+  if (c.thread.state === "working") {
+    const delay = store.get().connection === "live" ? 8_000 : 1_500;
+    pollTimer = window.setTimeout(() => {
+      if (current()) void loadConversation(threadId).catch(() => {});
+    }, delay);
+  }
 }
 
 export function openThread(botId: string, threadId: string, opts: { brief?: boolean; archived?: boolean } = {}): void {
   selectedLinkedThread = opts.brief || opts.archived ? threadId : undefined;
-  selectBot(botId, { threadId });
+  const isLocal = isLocalChatThread(threadId);
+  selectBot(botId, { threadId, skipLoadConversation: !isLocal });
   if (store.get().botId === botId) {
     store.set({ threadId, showThreads: false });
-    if (isLocalChatThread(threadId)) clearTimeout(pollTimer);
+    if (isLocal) clearTimeout(pollTimer);
     else void loadConversation(threadId).catch(fail);
   }
 }
@@ -1376,7 +1531,7 @@ export async function sendMessage(
     }
     const draftThread = into ?? local;
     if (draftThread && opts?.draftText !== undefined) {
-      chatDrafts.restore(botId, draftThread, opts.draftText, sendOrder);
+      chatDrafts.restore(botId, draftThread, opts.draftText, sendOrder, opts.attachments);
       store.set({ chatDraftRevision: cur.chatDraftRevision + 1 });
     }
     throw err;
@@ -1548,6 +1703,20 @@ export async function answerAsk(
 
 const T3_PAIR_WINDOW_MS = 24 * 3600_000;
 
+function t3Scope(): string {
+  const { user, vault } = store.get();
+  return user && vault ? "." + vault.id + "." + user.id : "";
+}
+
+/** Forget this reader's remembered T3 pairing so the next open sends a fresh pairing link. */
+export function clearT3Paired(): void {
+  const scope = t3Scope();
+  try {
+    if (scope) localStorage.removeItem(`peers.t3Paired${scope}`);
+    localStorage.removeItem("peers.t3Paired");
+  } catch { /* private mode */ }
+}
+
 /**
  * Open the embedded T3 (or a specific conversation in it) in a new tab (ADR 0010).
  * Opens the tab synchronously inside the click so phones do not block it.
@@ -1556,7 +1725,7 @@ export async function openInT3(threadId?: string): Promise<void> {
   const { user, vault, t3Origin } = store.get();
   // A second owner using the same browser needs their own warning. Remember
   // only the acknowledgement and time, never a pairing URL or thread id.
-  const scope = user && vault ? "." + vault.id + "." + user.id : "";
+  const scope = t3Scope();
   const eligible = () => {
     const s = store.get();
     return user?.role === "owner" && s.user?.id === user.id && s.user.role === "owner"
@@ -1618,8 +1787,17 @@ export function setTheme(theme: Theme): void {
 
 // ------------------------------------------------------------------ helpers
 
+let botsMapRef: BotStatus[] | null = null;
+let botsById = new Map<string, BotStatus>();
+
 export function botById(id: string | null | undefined): BotStatus | undefined {
-  return id ? store.get().bots.find((b) => b.id === id) : undefined;
+  if (!id) return undefined;
+  const bots = store.get().bots;
+  if (bots !== botsMapRef) {
+    botsMapRef = bots;
+    botsById = new Map(bots.map((b) => [b.id, b]));
+  }
+  return botsById.get(id);
 }
 
 const NO_AGENTS: string[] = [];
@@ -1755,6 +1933,11 @@ export function isPhoneTabMode(s: Pick<State, "duo"> = store.get()): boolean {
   return (s.duo.mode === "closed-portrait" || s.duo.mode === "closed-landscape") && s.duo.coverRail === "none";
 }
 
+/** True on phones and all closed Duo cover postures, where Team and Files use the Rooms phone views. */
+export function usesPhoneDirectory(s: Pick<State, "duo"> = store.get()): boolean {
+  return isPhoneTabMode(s) || s.duo.coverRail !== "none";
+}
+
 /** True for the three open iPhone Duo positions that share the crew rail (LAYOUT.md C11.1). */
 export function isDuoOpenRail(s: State = store.get()): boolean {
   return hasDuoSidebar(s.duo.mode);
@@ -1850,34 +2033,44 @@ export function toggleCompanionPin(): void {
   applyCompanionAction("pin");
 }
 
+let allFilesTree: TreeNode | null = null;
+let allFilesCache: TreeNode[] = [];
+
 export function allFiles(): TreeNode[] {
+  const tree = store.get().tree;
+  if (!tree) return [];
+  if (tree === allFilesTree) return allFilesCache;
   const out: TreeNode[] = [];
   const walk = (n: TreeNode | null): void => {
     if (!n) return;
     if (n.type === "file") out.push(n);
     for (const c of n.children ?? []) walk(c);
   };
-  walk(store.get().tree);
+  walk(tree);
+  allFilesTree = tree;
+  allFilesCache = out;
   return out;
 }
 
-/** Obsidian-style resolution: exact path, path + .md, then shortest path ending in the name. */
+/** Notes can be read before the first file list arrives. Reuse its request on an early tap. */
+export function pendingWikiTree(): Promise<void> | null {
+  return store.get().tree ? null : treeInFlight;
+}
+
+/** One lookup index per path set, including for streamed chat replies (#39). */
+let wikiTreeVer = -1;
+let wikiTreeRef: TreeNode | undefined;
+let wikiIndex: WikiIndex | undefined;
 export function resolveWiki(target: string, fromPath?: string): string | undefined {
-  const files = allFiles().map((f) => f.path);
-  const t = target.replace(/^\/+/, "");
-  const candidates = [t, `${t}.md`];
-  if (fromPath) {
-    const dir = fromPath.split("/").slice(0, -1).join("/");
-    if (dir) candidates.unshift(`${dir}/${t}`, `${dir}/${t}.md`);
+  const tree = store.get().tree;
+  if (!tree) return undefined;
+  const ver = wikiPathsVer;
+  if (!wikiIndex || (ver > 0 ? ver !== wikiTreeVer : tree !== wikiTreeRef)) {
+    wikiIndex = new WikiIndex(allFiles().map(file => file.path));
+    wikiTreeVer = ver;
+    wikiTreeRef = tree;
   }
-  for (const c of candidates) if (files.includes(c)) return c;
-  const name = t.split("/").pop()!.toLowerCase();
-  const matches = files.filter((f) => {
-    const base = f.split("/").pop()!.toLowerCase();
-    return base === name || base === `${name}.md` || f.toLowerCase().endsWith(`/${t.toLowerCase()}`) || f.toLowerCase().endsWith(`/${t.toLowerCase()}.md`);
-  });
-  matches.sort((a, b) => a.length - b.length);
-  return matches[0];
+  return wikiIndex.resolve(target, fromPath);
 }
 
 export function resolveRelative(href: string, fromPath: string): string {

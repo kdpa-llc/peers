@@ -9,7 +9,8 @@ import { api } from "../lib/api.ts";
 import { stripPageExt } from "../lib/agents.ts";
 import { sendToVault, type VaultSendAction, type VaultSendKind } from "../lib/command-bar.ts";
 import { AskFlightTracker } from "../lib/redraw-hold.ts";
-import { ago, clock } from "../lib/time.ts";
+import { ago } from "../lib/time.ts";
+import { runClock } from "../lib/triggers.ts";
 import { answerAsk, botById, deliveryState, fail, go, loadState, loadToday, openThread, selectBot, showChat, store, toast, type AskAnswerResult } from "../state.ts";
 import type { BotStatus } from "../types.ts";
 import { confirmDialog } from "./common.ts";
@@ -197,44 +198,40 @@ export function homeAsks(t: any): Ask[] {
       open: () => go({ view: "page", path: o.path }),
     });
   });
-  (n.review ?? []).forEach((r: any) => {
+  const isOwner = store.get().user?.role === "owner";
+  if (isOwner) (n.review ?? []).forEach((r: any) => {
     asks.push({
       key: `review:${r.bot_id}`,
       urgent: true,
       bot: botById(r.bot_id),
       name: r.bot,
-      text: "Its triggers or write access changed outside Peers",
+      text: "Check when it runs and what it can edit",
       button: "Review",
       pose: "needs",
-      open: () => go({ view: "bot", id: r.bot_id }),
+      open: () => { void import("./bot.ts").then(({ openBotReview }) => openBotReview(r.bot_id)); },
     });
   });
-  const isOwner = store.get().user?.role !== "member";
-  (n.lost ?? []).forEach((l: any) => {
+  if (isOwner) (n.lost ?? []).forEach((l: any) => {
     asks.push({
       key: `lost:${l.bot_id}:${l.path}`,
       bot: botById(l.bot_id),
       name: l.bot,
       text: `Lost what it looks after: ${l.path}`,
-      ...(isOwner
-        ? {
-            button: "Remove",
-            open: async () => {
-              const ok = await confirmDialog(
-                `Remove ${l.bot}?`,
-                `Its page or folder (${l.path}) is no longer there. Removing it clears this notice; past conversations stay in history.`,
-                "Remove",
-                true,
-              );
-              if (!ok) return;
-              try {
-                await api.del(`/api/bots/${encodeURIComponent(l.bot_id)}`);
-                await Promise.all([loadState(), loadToday()]);
-                toast(`Removed ${l.bot}`);
-              } catch (err) { fail(err); }
-            },
-          }
-        : {}),
+      button: "Remove",
+      open: async () => {
+        const ok = await confirmDialog(
+          `Remove ${l.bot}?`,
+          `Its page or folder (${l.path}) is no longer there. Removing it clears this notice. Past conversations stay in history.`,
+          "Remove",
+          true,
+        );
+        if (!ok) return;
+        try {
+          await api.del(`/api/bots/${encodeURIComponent(l.bot_id)}`);
+          await Promise.all([loadState(), loadToday()]);
+          toast(`Removed ${l.bot}`);
+        } catch (err) { fail(err); }
+      },
       pose: "needs",
     });
   });
@@ -253,7 +250,7 @@ export function homeAsks(t: any): Ask[] {
       },
     });
   });
-  (n.invalid ?? []).forEach((inv: any, i: number) => {
+  if (isOwner) (n.invalid ?? []).forEach((inv: any, i: number) => {
     asks.push({
       key: `invalid:${inv.folder ?? inv.path ?? inv.reason ?? i}`,
       urgent: true, button: "Inspect", open: () => go({ view: "settings" }),
@@ -517,7 +514,7 @@ export function buildChangesCard(
 }
 
 export function buildComingCard(
-  comingRaw: any[],
+  comingRaw: { bot_id: string; bot: string; at: string; tz?: string; label: string; frequency?: string; trigger_id?: string }[],
   opts: { apps?: string[]; fronts?: Record<string, string>; extraClass?: string } = {},
 ): HTMLElement | null {
   const coming = comingRaw.slice(0, 5);
@@ -528,11 +525,23 @@ export function buildComingCard(
     const parts = path.split("/");
     return { title: parts.pop() || path, folder: parts.join("/") };
   }));
-  const events = coming.map((c: any) =>
-    h("div", { class: "soon-row" },
-      h("span", { class: "time" }, clock(c.at)),
-      crew(botById(c.bot_id), 22),
-      h("span", { class: "label" }, `${c.bot} · ${c.label}`)));
+  // Use the zone that produced these slots even if /state has just changed.
+  const clock = runClock(coming[0]?.tz ?? store.get().vault?.tz);
+  const events = coming.map(c => {
+    const at = new Date(c.at);
+    const time = clock.time.format(at);
+    const date = clock.date.format(at);
+    return h("button", {
+      type: "button", class: "room-row room-upcoming",
+      dataset: { triggerLink: c.trigger_id, focus: `home:schedule:${c.bot_id}:${c.trigger_id ?? ""}` },
+      "aria-label": `Open ${c.bot} trigger, ${date} at ${time} ${clock.label}, ${c.frequency ?? c.label}`,
+      onclick: () => go({ view: "bot", id: c.bot_id, trigger: c.trigger_id }),
+    },
+      h("time", { datetime: c.at }, h("strong", null, time), h("span", null, date)),
+      crew(botById(c.bot_id), 34),
+      h("span", { class: "room-description" }, h("strong", { dir: "auto" }, c.bot), h("small", null, c.frequency ?? c.label)),
+      icon("chevronRight", 16));
+  });
   const tiles = apps.map((path, index) => {
       const base = path.split("/").pop() || path;
       const name = folders[index] ? `${folders[index]} · ${base}` : base;
@@ -546,8 +555,9 @@ export function buildComingCard(
         h("span", { class: "label" }, name));
     });
   return h("section", { class: opts.extraClass ? `card home-card ${opts.extraClass}` : "card home-card" },
-    h("h2", { class: "sec" }, coming.length ? "Coming up" : "Dashboards"),
-    events.length ? cardBody(events) : null,
+    h("h2", { class: "sec upcoming-head" }, coming.length ? "Coming up" : "Dashboards",
+      coming.length ? h("small", null, clock.label) : null),
+    events.length ? h("div", { class: "room-list" }, events) : null,
     tiles.length && events.length ? h("h2", { class: "sec room-tiles-head" }, "Dashboards") : null,
     tiles.length ? h("div", { class: "room-tiles" }, tiles) : tiles);
 }

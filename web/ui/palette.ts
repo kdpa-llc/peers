@@ -197,6 +197,11 @@ export function openPalette(
   let textResultsQuery = "";
   // Ranked names and body hits, one row per path, rows that stay put.
   let textRaw: SearchResult[] = [];
+  const clearTextSearchResults = (): void => {
+    textResults = [];
+    textResultsQuery = "";
+    textRaw = [];
+  };
   let wantKey: string | null = opts.focusKey ?? null;
   let wantOffset: number | null = typeof opts.offset === "number" ? opts.offset : null;
   let filter: SearchFilter = isSearchFilter(opts.filter) ? opts.filter : "all";
@@ -319,8 +324,7 @@ export function openPalette(
           hiddenToggleBtn!.setAttribute("aria-pressed", includeHidden ? "true" : "false");
           hiddenToggleBtn!.classList.toggle("on", includeHidden);
           const qStr = input.value.trim();
-          textResults = [];
-          textResultsQuery = "";
+          clearTextSearchResults();
           if (qStr.length >= 2 && mode === "search") {
             void searchCtrl.runNow(qStr);
           } else {
@@ -534,8 +538,7 @@ export function openPalette(
     item.path = undefined;
     item.keepOpen = true;
     item.run = () => {
-      textResults = [];
-      textResultsQuery = "";
+      clearTextSearchResults();
       buildSearch();
       if (query.length >= 2) void searchCtrl.runNow(query);
     };
@@ -597,6 +600,7 @@ export function openPalette(
       pendingEnter = false;
       if (!open || mode !== "search") return;
       const query = input.value.trim();
+      clearTextSearchResults();
       textResultsQuery = query;
       textResults = [{
         key: "text:retry",
@@ -605,8 +609,7 @@ export function openPalette(
         icon: icon("refresh", 16),
         keepOpen: true,
         run: () => {
-          textResults = [];
-          textResultsQuery = "";
+          clearTextSearchResults();
           buildSearch(true);
           input.focus();
           void searchCtrl.runNow(query);
@@ -740,7 +743,7 @@ export function openPalette(
       return;
     }
     const ranked = rankFiles(files, query, { recent, limit: 12 });
-    const body = bodyOnly(textRaw, ranked.map((r) => r.file.path)).slice(0, 8);
+    const body = bodyOnly(textResultsQuery === query ? textRaw : [], ranked.map((r) => r.file.path)).slice(0, 8);
     const bodyNames = body.map((x) => {
       const f = { path: x.path, name: x.path.split("/").pop() ?? x.path, kind: x.kind };
       return { title: titleOf(f), folder: folderOf(f) };
@@ -885,7 +888,7 @@ export function openPalette(
             pendingEnter = false;
             userMoved = true;
             active = i;
-            renderResults();
+            syncActiveOption(false);
           }
         },
       }, it.icon ?? null, ...(typeof it.label === "string"
@@ -929,6 +932,26 @@ export function openPalette(
     if (row) {
       input.setAttribute("aria-activedescendant", row.id);
       row.scrollIntoView({ block: "nearest" });
+    } else {
+      input.removeAttribute("aria-activedescendant");
+    }
+  };
+
+  const syncActiveOption = (scrollIntoView = false): void => {
+    const prev = results.querySelector<HTMLElement>(".item.active");
+    const targetKey = active >= 0 ? items[active]?.key : undefined;
+    const next = targetKey !== undefined
+      ? [...results.querySelectorAll<HTMLElement>(".item")].find((el) => el.dataset.key === targetKey) ?? null
+      : null;
+    if (prev && prev !== next) {
+      prev.classList.remove("active");
+      prev.setAttribute("aria-selected", "false");
+    }
+    if (next) {
+      next.classList.add("active");
+      next.setAttribute("aria-selected", "true");
+      input.setAttribute("aria-activedescendant", next.id);
+      if (scrollIntoView) next.scrollIntoView({ block: "nearest" });
     } else {
       input.removeAttribute("aria-activedescendant");
     }
@@ -1002,12 +1025,10 @@ export function openPalette(
     if (mode === "search") {
       const q = input.value.trim();
       if (q.length >= 2 && textResultsQuery !== q) {
-        textResults = [];
-        textResultsQuery = "";
+        clearTextSearchResults();
         searchCtrl.update(q);
       } else if (q.length < 2) {
-        textResults = [];
-        textResultsQuery = "";
+        clearTextSearchResults();
         searchCtrl.pause();
       }
       buildSearch();
@@ -1022,8 +1043,7 @@ export function openPalette(
     if (mode === "search") {
       const q = input.value.trim();
       if (q !== textResultsQuery) {
-        textResults = [];
-        textResultsQuery = "";
+        clearTextSearchResults();
       }
       active = 0;
       userMoved = false;
@@ -1060,7 +1080,7 @@ export function openPalette(
           pendingEnter = false;
           userMoved = true;
           active = active < 0 ? 0 : Math.min(items.length - 1, active + 1);
-          renderResults();
+          syncActiveOption(true);
         }
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
@@ -1068,7 +1088,7 @@ export function openPalette(
           pendingEnter = false;
           userMoved = true;
           active = active < 0 ? items.length - 1 : Math.max(0, active - 1);
-          renderResults();
+          syncActiveOption(true);
         }
       } else if (e.key === "Enter") {
         e.preventDefault();
@@ -1097,8 +1117,7 @@ export function openPalette(
       setMode(resolved);
     } else if (mode === "search") {
       const q = joined.trim();
-      textResults = [];
-      textResultsQuery = "";
+      clearTextSearchResults();
       active = 0;
       userMoved = false;
       buildSearch();

@@ -15,14 +15,15 @@ function ensureEscapeListener(): void {
   if (escapeAttached) return;
   escapeAttached = true;
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape") return;
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (document.querySelector(".menu:not(.hidden), .modal:not(.hidden), .palette:not(.hidden), .model-pop:not(.hidden), .popover:not(.hidden), .comment-pop:not(.hidden), .rc-sheet, .rsp-sheet, .rt-sheet")) return;
     const s = store.get();
     if (s.trail) {
       e.preventDefault();
       e.stopPropagation();
       closeTrail();
     }
-  }, true);
+  });
 }
 
 /** Close the open trail, return to Chat, and move focus back to the space frame. */

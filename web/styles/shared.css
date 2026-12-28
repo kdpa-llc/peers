@@ -25,9 +25,6 @@
   display: grid; place-items: center; min-width: 37px; min-height: 37px;
   border-radius: 50%; background: var(--surface); box-shadow: var(--shadow-rest);
 }
-.room-tools > button:last-child span {
-  background: var(--text); color: var(--surface);
-}
 .room-tools button:hover span { background: var(--active); color: var(--accent-text); }
 :root[data-duo-mode] :is(.room-tools, .rooms-home, .room-wait, .room-status, .room-evidence) :focus-visible {
   outline: 3px solid var(--edge); outline-offset: 2px;

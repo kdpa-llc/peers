@@ -976,7 +976,7 @@ function mountSpacesDialog(initial: SpacesOptions): void {
     const { room, kb, kbOpen } = readKeyboardViewport();
     if (sheetForm) {
       sheet.style.setProperty("--rsp-bottom", `${kb}px`);
-      sheet.style.setProperty("--rsp-max-h", `${Math.max(240, Math.floor(room - 12))}px`);
+      sheet.style.setProperty("--rsp-max-h", `${Math.max(120, Math.floor(room - 12))}px`);
       sheet.classList.toggle("kb-open", kbOpen);
       if (region) {
         sheet.style.setProperty("--rsp-left", `${region.left}px`);

@@ -342,6 +342,8 @@ export function attachThreadScroll(
   let state = createScrollState({ coarse });
   let touchStartY = 0;
   let pinning = false;
+  let emptyPositioned = false;
+  let lastQuestion: Element | null = null;
 
   const readGeo = (): ScrollGeometry => ({
     scrollTop: thread.scrollTop,
@@ -349,10 +351,13 @@ export function attachThreadScroll(
     clientHeight: thread.clientHeight,
   });
 
+  const isEmpty = (): boolean =>
+    body.childElementCount === 1 && body.firstElementChild!.classList.contains("thread-empty");
+
   const syncPill = (): void => {
     const geo = readGeo();
     const canScroll = geo.scrollHeight - geo.clientHeight > 8;
-    const show = state.mode === "detached" && canScroll && distFromBottom(geo) > state.reattachPx;
+    const show = !isEmpty() && state.mode === "detached" && canScroll && distFromBottom(geo) > state.reattachPx;
     pill.classList.toggle("is-hidden", !show);
     pill.classList.toggle("has-new", show && state.grewSinceDetach);
     pill.setAttribute("aria-hidden", show ? "false" : "true");
@@ -361,9 +366,38 @@ export function attachThreadScroll(
 
   const pin = (): void => {
     if (pinning) return;
+    if (isEmpty()) {
+      lastQuestion = null;
+      if (emptyPositioned) {
+        syncPill();
+        return;
+      }
+      emptyPositioned = true;
+      pinning = true;
+      try {
+        thread.scrollTop = 0;
+        state = reduceScrollState(state, { type: "pinned", geo: readGeo() }).state;
+      } finally {
+        pinning = false;
+      }
+      syncPill();
+      return;
+    }
+    emptyPositioned = false;
     pinning = true;
     try {
-      thread.scrollTop = thread.scrollHeight;
+      const tail = body.lastElementChild;
+      const question = tail?.classList.contains("room-chat-question") ? tail : null;
+      if (question) {
+        // A long decision opens at its question, not its last choice. The
+        // browser clamps short cards to the bottom. Don't pull a reader back
+        // up when they scroll through the answers or expand the sources.
+        const top = thread.scrollTop + question.getBoundingClientRect().top - thread.getBoundingClientRect().top;
+        thread.scrollTop = Math.max(top - 4, question === lastQuestion ? thread.scrollTop : 0);
+      } else {
+        thread.scrollTop = thread.scrollHeight;
+      }
+      lastQuestion = question;
       state = reduceScrollState(state, { type: "pinned", geo: readGeo() }).state;
     } finally {
       pinning = false;
@@ -372,6 +406,10 @@ export function attachThreadScroll(
   };
 
   const dispatch = (ev: ScrollEvent): void => {
+    if (isEmpty()) {
+      syncPill();
+      return;
+    }
     const next = reduceScrollState(state, ev);
     state = next.state;
     if (next.shouldPin) pin();
@@ -428,6 +466,10 @@ export function attachThreadScroll(
   };
 
   const onScroll = (): void => {
+    if (pinning || isEmpty()) {
+      syncPill();
+      return;
+    }
     dispatch({ type: "scroll", geo: readGeo(), now: performance.now() });
   };
 
@@ -468,6 +510,7 @@ export function attachThreadScroll(
       return state.mode;
     },
     follow(fOpts?: { snap?: boolean }): void {
+      if (fOpts?.snap === false) emptyPositioned = false;
       state = reduceScrollState(state, { type: "follow" }).state;
       if (fOpts?.snap !== false) pin();
       else syncPill();
@@ -496,6 +539,7 @@ export function attachThreadScroll(
       }
     },
     beforePatch(): ScrollAnchor | null {
+      if (isEmpty()) return null;
       // Catch an upward scroll that moved scrollTop before the async scroll event fired.
       if (state.mode === "follow") {
         const geo = readGeo();
@@ -516,6 +560,12 @@ export function attachThreadScroll(
       return null;
     },
     afterPatch(anchor: ScrollAnchor | null): void {
+      if (isEmpty()) {
+        if (!emptyPositioned) pin();
+        else syncPill();
+        return;
+      }
+      emptyPositioned = false;
       if (state.mode === "follow") {
         pin();
         return;

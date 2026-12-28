@@ -32,7 +32,7 @@ export type BotStatus = {
   ask_question?: string;
   conversations: number;
   last_error?: string;
-  next_run?: { at: string; label: string };
+  next_run?: { at: string; label: string; tz?: string };
   /** The title of its most recent conversation. */
   last_line?: string;
   /** When it last did something, ISO time. */
@@ -59,7 +59,14 @@ export type BotDef = {
   triggers?: Trigger[];
 };
 
-export type BotDetail = BotStatus & { def: BotDef; write_scope: string; writable: string[] };
+export type BotDetail = BotStatus & {
+  def: BotDef;
+  write_scope: string;
+  writable: string[];
+  schedule?: { tz: string; next: { trigger_id: string; at: string }[] };
+  /** Only active owners can make conditional updates and confirm a definition (#5). */
+  version?: string;
+};
 
 export type Layout = {
   preset?: "para" | "folders" | "wiki" | "custom";
@@ -586,4 +593,4 @@ export type Route =
   | { view: "page"; path: string }
   | { view: "sources"; bot: string }
   | { view: "settings" }
-  | { view: "bot"; id: string };
+  | { view: "bot"; id: string; trigger?: string };

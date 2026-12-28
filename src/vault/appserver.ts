@@ -138,6 +138,8 @@ export class AppServers {
   private modeValue?: SandboxMode;
   private apiOrigin?: string;
   private readonly running = new Map<string, Running>();
+  private readonly starting = new Map<string, Promise<number>>();
+  private readonly stopGen = new Map<string, number>();
   private readonly logs = new Map<string, string>();
   private readonly crashes = new Map<string, number[]>();
   private readonly failures = new Map<string, string>();
@@ -185,32 +187,45 @@ export class AppServers {
     if (!app.server) throw new ServerUnavailable("this app has no server");
     if (this.mode === "none") throw new ServerUnavailable(this.status(app.root).message!);
     if (!this.apiOrigin) throw new ServerUnavailable("Peers is not serving yet");
+    const inflight = this.starting.get(app.root);
+    if (inflight) return inflight;
     const r = this.running.get(app.root);
     if (r && !r.stale && r.child.exitCode === null && r.child.signalCode === null) {
       r.lastUsed = this.opts.now().getTime();
       return r.ready;
     }
-    if (r) await this.stop(app.root);
-    const now = this.opts.now().getTime();
-    const recent = (this.crashes.get(app.root) ?? []).filter((t) => now - t < CRASH_WINDOW_MS);
-    if (recent.length >= CRASHES) {
-      throw new ServerUnavailable(`the server stopped ${recent.length} times in a minute; fix it, then restart it from the app's bar`);
-    }
-    const max = this.opts.maxRunning ?? 4;
-    while (this.running.size >= max) {
-      const lru = [...this.running.values()].sort((a, b) => a.lastUsed - b.lastUsed)[0]!;
-      await this.stop(lru.root);
-    }
-    return this.start(app);
+    const promise = (async (): Promise<number> => {
+      if (r) await this.stop(app.root);
+      const now = this.opts.now().getTime();
+      const recent = (this.crashes.get(app.root) ?? []).filter((t) => now - t < CRASH_WINDOW_MS);
+      if (recent.length >= CRASHES) {
+        throw new ServerUnavailable(`the server stopped ${recent.length} times in a minute; fix it, then restart it from the app's bar`);
+      }
+      const max = this.opts.maxRunning ?? 4;
+      while (this.running.size >= max) {
+        const lru = [...this.running.values()].sort((a, b) => a.lastUsed - b.lastUsed)[0]!;
+        await this.stop(lru.root);
+      }
+      const gen = this.stopGen.get(app.root) ?? 0;
+      return this.start(app, gen);
+    })().finally(() => {
+      if (this.starting.get(app.root) === promise) this.starting.delete(app.root);
+    });
+    this.starting.set(app.root, promise);
+    return promise;
   }
 
-  private async start(app: AppInfo): Promise<number> {
+  private async start(app: AppInfo, gen: number): Promise<number> {
     const mode = this.mode;
     const appDir = join(this.opts.vaultRoot, app.root);
     const dataDir = join(appDir, "data");
     mkdirSync(dataDir, { recursive: true });
     mkdirSync(this.opts.logDir, { recursive: true, mode: 0o700 });
     const port = await freePort();
+    // If stop() or revoke ran while waiting for a free port, abort before minting a token or spawning.
+    if ((this.stopGen.get(app.root) ?? 0) !== gen) {
+      throw new ServerUnavailable("the app server was stopped before it finished starting");
+    }
     const token = this.opts.token(app);
     const sandboxed = mode === "bwrap";
     const env: Record<string, string> = {
@@ -240,20 +255,29 @@ export class AppServers {
       ready: Promise.resolve(port),
     };
     this.running.set(app.root, entry);
-    child.on("exit", (code, signal) => {
-      this.log(app.root, `--- exited${code !== null ? ` with code ${code}` : ""}${signal ? ` (${signal})` : ""}\n`);
+    let cleaned = false;
+    const cleanup = (failureMsg: string): void => {
+      if (cleaned) return;
+      cleaned = true;
       this.opts.revoke(token);
       if (this.running.get(app.root) === entry) {
         this.running.delete(app.root);
         if (!entry.stopping) {
-          this.failures.set(app.root, `the server exited${code !== null ? ` with code ${code}` : ""}`);
+          this.failures.set(app.root, failureMsg);
           const list = this.crashes.get(app.root) ?? [];
           list.push(this.opts.now().getTime());
           this.crashes.set(app.root, list.slice(-CRASHES));
         }
       }
+    };
+    child.on("exit", (code, signal) => {
+      this.log(app.root, `--- exited${code !== null ? ` with code ${code}` : ""}${signal ? ` (${signal})` : ""}\n`);
+      cleanup(`the server exited${code !== null ? ` with code ${code}` : ""}`);
     });
-    child.on("error", (err) => this.log(app.root, `--- could not start: ${err.message}\n`));
+    child.on("error", (err) => {
+      this.log(app.root, `--- could not start: ${err.message}\n`);
+      cleanup(`could not start the server: ${err.message}`);
+    });
 
     entry.ready = (async (): Promise<number> => {
       const deadline = Date.now() + (this.opts.startTimeoutMs ?? 20_000);
@@ -275,6 +299,7 @@ export class AppServers {
 
   /** Stop one app's server. */
   async stop(root: string): Promise<boolean> {
+    this.stopGen.set(root, (this.stopGen.get(root) ?? 0) + 1);
     const r = this.running.get(root);
     if (!r) return false;
     r.stopping = true;

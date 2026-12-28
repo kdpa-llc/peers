@@ -12,11 +12,47 @@ export class ApiError extends Error {
 
 type RequestOptions = { timeoutMs?: number; signal?: AbortSignal };
 
+/** The state request web/boot-state.js made while this module was loading (ADR 0069). */
+type EarlyState = { path: string; response: Promise<Response>; abort: () => void };
+function takeEarlyState(path: string): EarlyState | undefined {
+  if (!path.startsWith("/api/state")) return undefined;
+  const holder = globalThis as { peersEarlyState?: EarlyState };
+  const early = holder.peersEarlyState;
+  delete holder.peersEarlyState;
+  if (!early || early.path === path) return early;
+  early.abort();
+  return undefined;
+}
+
 let onUnauthorized: () => void = () => {};
 export function setUnauthorizedHandler(fn: () => void): void { onUnauthorized = fn; }
 
+// Tabs share a session cookie but keep separate drafts. An established tab
+// must start with a fresh document before adopting a different reader (#11).
+let reader: string | undefined;
+let leaving = false;
+function loseSession(): void {
+  if (leaving) return;
+  if (reader) leaving = true;
+  onUnauthorized();
+}
+
+export function currentReader(): string | undefined {
+  return reader;
+}
+
+export function bindReader(vault: string, user: string): boolean {
+  const next = `${encodeURIComponent(vault)}:${encodeURIComponent(user)}`;
+  if (reader && reader !== next) loseSession();
+  if (leaving) return false;
+  reader = next;
+  return true;
+}
+
 async function request<T>(method: string, path: string, body?: unknown, raw?: Blob, opts?: RequestOptions): Promise<T> {
+  if (leaving) throw new ApiError(401, "pair this device first");
   const headers: Record<string, string> = {};
+  if (reader && path.startsWith("/api/")) headers["X-Peers-Reader"] = reader;
   if (method !== "GET") headers["X-Peers"] = "1";
   let payload: string | Blob | undefined;
   if (raw) { payload = raw; headers["Content-Type"] = raw.type || "application/octet-stream"; }
@@ -44,18 +80,26 @@ async function request<T>(method: string, path: string, body?: unknown, raw?: Bl
   let res: Response;
   let text: string;
   try {
-    res = await fetch(path, {
+    const send = (): Promise<Response> => fetch(path, {
       method,
       headers,
       body: payload,
       credentials: "same-origin",
       ...(signal ? { signal } : {}),
     });
+    const early = method === "GET" && !reader ? takeEarlyState(path) : undefined;
+    if (early) {
+      signal?.addEventListener("abort", early.abort, { once: true });
+      if (signal?.aborted) early.abort();
+      // One lost request before the client was ready is not a failed start.
+      res = await early.response.catch(send);
+    } else res = await send();
     if (res.status === 401) {
-      onUnauthorized();
+      loseSession();
       throw new ApiError(401, "pair this device first");
     }
     text = await res.text();
+    if (leaving) throw new ApiError(401, "pair this device first");
   } catch (err) {
     if (timedOut) throw new ApiError(504, "request timed out");
     if (callerSignal?.aborted) throw callerSignal.reason;

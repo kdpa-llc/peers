@@ -2,8 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { request } from "node:http";
-import { createECDH, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createECDH, createHash, randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VaultApp } from "../src/vault/app.ts";
@@ -52,6 +52,136 @@ async function pair(port: number, server: VaultServer, userId?: string): Promise
   assert.match(cookie, /SameSite=Strict/);
   return cookie.split(";")[0]!;
 }
+
+test("#40: a stale quiet hours window rejects the whole patch and returns this reader's current hours", async () => {
+  await withServer(async (port, server, _root, { app }) => {
+    const user = app.createUser("Taylor", "member");
+    const cookie = await pair(port, server, user.id);
+    const patch = (data: unknown) => call(port, "/api/push/prefs", {
+      method: "PATCH", headers: { cookie, "content-type": "application/json", "x-peers": "1" },
+      body: JSON.stringify(data),
+    });
+    const old = { from: "20:00", to: "06:30", tz: "Europe/Berlin" };
+    const next = { ...old, tz: "America/Los_Angeles" };
+    assert.equal((await patch({ quiet: old, if_quiet: null })).status, 200);
+    assert.equal((await patch({ quiet: next })).status, 409, "a legacy tab cannot silently move the zone");
+    assert.equal((await patch({ quiet: next, if_quiet: old })).status, 200);
+    for (const expected of [null, old, { ...next, to: "06:45" }, { ...next, from: "20:15" }]) {
+      const stale = await patch({ quiet: null, if_quiet: expected, replies: false });
+      assert.equal(stale.status, 409);
+      assert.deepEqual(JSON.parse(stale.body).quiet, next);
+      assert.equal(app.push.getPrefs(user.id).replies, true);
+    }
+    assert.equal((await patch({ quiet: null, if_quiet: {} })).status, 400);
+    assert.equal((await patch({ quiet: null, if_quiet: next })).status, 200);
+    const cleared = await patch({ quiet: old, if_quiet: next });
+    assert.equal(cleared.status, 409);
+    assert.equal(JSON.parse(cleared.body).quiet, null);
+    assert.equal(app.push.getPrefs(user.id).quiet, null);
+  });
+});
+
+test("#5: a pre-update tab cannot restore a trigger or overwrite an incoming definition", async () => {
+  await withServer(async (port, server, _root, { app }) => {
+    const cookie = await pair(port, server);
+    const id = app.registry.vaultBot().def.id;
+    const path = `/api/bots/${id}`;
+    const patch = (change: unknown) => call(port, path, {
+      method: "PATCH", headers: { cookie, "content-type": "application/json", "x-peers": "1" },
+      body: JSON.stringify(change),
+    });
+    const triggers = [{ id: "daily", kind: "schedule", every: "day", at: "09:00", prompt: "Check", enabled: true }];
+    const version = app.botDetail(id).version;
+    const added = await patch({ triggers, if_version: version });
+    assert.equal(added.status, 200);
+    const removed = await patch({ triggers: [], if_version: JSON.parse(added.body).version });
+    assert.equal(removed.status, 200);
+    assert.equal((await patch({ triggers })).status, 409);
+    assert.equal((await patch({ triggers, if_version: JSON.parse(added.body).version })).status, 409);
+    assert.deepEqual(app.botDetail(id).def.triggers, []);
+    const file = app.registry.defFile(id);
+    const arriving = JSON.stringify({ ...app.requireBot(id).def, name: "Edited elsewhere", triggers });
+    writeFileSync(file, arriving);
+    assert.equal((await patch({ color: "teal" })).status, 409);
+    assert.equal(readFileSync(file, "utf8"), arriving);
+  });
+});
+
+test("#5: instructions can only replace the version the owner saw", async () => {
+  await withServer(async (port, server, _root, { app }) => {
+    const id = app.registry.vaultBot().def.id;
+    const first = await pair(port, server);
+    const second = await pair(port, server, app.createUser("Taylor", "owner").id);
+    const edit = (cookie: string, instructions: string, if_version?: string) => call(port, `/api/bots/${id}`, {
+      method: "PATCH", headers: { cookie, "content-type": "application/json", "x-peers": "1" },
+      body: JSON.stringify({ instructions, if_version }),
+    });
+    const before = app.botDetail(id).version;
+    const saved = await edit(second, "Keep the dates", before);
+    assert.equal(saved.status, 200);
+    assert.equal((await edit(first, "Discard dates")).status, 409);
+    assert.equal((await edit(first, "", before)).status, 409);
+    assert.equal(app.botDetail(id).def.instructions, "Keep the dates");
+    assert.equal((await edit(first, "", JSON.parse(saved.body).version)).status, 200);
+    assert.equal(app.botDetail(id).def.instructions, "");
+  });
+});
+
+test("#38, #11: memory edits preserve intervening agent additions, changes and deletions", async () => {
+  await withServer(async (port, server, _root, fx) => {
+    const { app } = fx;
+    const agent = app.registry.byPath("Projects/Alpha")!;
+    const id = agent.def.id;
+    const path = `/api/bots/${id}/memory`;
+    const file = app.registry.memoryFile(agent);
+    const owner = await pair(port, server);
+    const member = await pair(port, server, app.createUser("Taylor", "member").id);
+    const read = async (cookie = owner) => JSON.parse((await call(port, path, { headers: { cookie } })).body);
+    const put = (text: string, if_version?: string, cookie = owner) => call(port, path, {
+      method: "PUT", headers: { cookie, "content-type": "application/json", "x-peers": "1" },
+      body: JSON.stringify({ text, if_version }),
+    });
+    const before = await read();
+    assert.equal(before.text, "");
+    assert.equal(typeof before.version, "string");
+    assert.equal((await put("Old tab")).status, 409);
+    assert.equal((await put("Denied", before.version, member)).status, 403);
+    assert.equal((await put("Other agent", app.memory(app.registry.vaultBot().def.id).version)).status, 409);
+    assert.ok(!existsSync(file));
+    const first = await put("# Memory\n", before.version);
+    assert.equal(first.status, 200);
+    const initial = JSON.parse(first.body);
+    assert.notEqual(initial.version, before.version);
+    await app.send({ botId: id, text: "Remember that dates use local time" });
+    await fx.settle();
+    const learned = await read();
+    assert.match(learned.text, /dates use local time/);
+    assert.equal((await put("Old draft", initial.version)).status, 409);
+    assert.equal((await put("Still old", before.version)).status, 409);
+    assert.equal(readFileSync(file, "utf8"), learned.text);
+    const shared = await read(member);
+    assert.equal(shared.text, learned.text);
+    assert.equal(shared.version, undefined);
+    writeFileSync(file, "Updated on disk");
+    assert.equal((await put("Late", learned.version)).status, 409);
+    assert.equal(readFileSync(file, "utf8"), "Updated on disk");
+    const last = await read();
+    rmSync(file);
+    assert.equal((await put("Stale restore", last.version)).status, 409);
+    assert.ok(!existsSync(file));
+    assert.equal((await put("", (await read()).version)).status, 200);
+    assert.notEqual((await read()).version, before.version, "empty file and absent file are distinct");
+    chmodSync(file, 0o600);
+    assert.equal((await put("New memory", (await read()).version)).status, 200);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    const fresh = await read();
+    rmSync(file);
+    symlinkSync(join(fx.root, "Welcome.md"), file);
+    assert.equal((await call(port, path, { headers: { cookie: owner } })).status, 403);
+    assert.equal((await put("New text", fresh.version)).status, 403);
+    assert.equal(readFileSync(join(fx.root, "Welcome.md"), "utf8"), BASE_FILES["Welcome.md"]);
+  });
+});
 
 test("Morning brief settings default off, persist, and are owner-only", async () => {
   await withServer(async (port, server, _root, fx) => {
@@ -924,7 +1054,7 @@ test("static assets include ETag + Content-Length, revalidate with 304, serve bo
 
     const sw = await call(port, "/sw.js");
     assert.equal(sw.headers["service-worker-allowed"], "/");
-    assert.match(sw.body, /peers-shell-v62/);
+    assert.match(sw.body, /peers-shell-v66/);
     assert.match(sw.body, /endsWith\("\.ts"\)/);
     assert.match(sw.body, /endsWith\("\.js"\)/);
     assert.doesNotMatch(sw.body, /"\/web\/boot-guard\.js"/);
@@ -932,15 +1062,30 @@ test("static assets include ETag + Content-Length, revalidate with 304, serve bo
   });
 });
 
-test("static gzip variants have separate validators and never cache API data", async () => {
+test("an address that names its content is kept for good; any other version is checked (ADR 0069)", async () => {
+  await withServer(async (port) => {
+    const guard = await call(port, "/web/boot-guard.js");
+    const hash = createHash("sha256").update(guard.body).digest("hex").slice(0, 16);
+    for (const accept of ["identity", "gzip", "br"]) {
+      const named = await fetch(`http://127.0.0.1:${port}/web/boot-guard.js?v=${hash}`, { headers: { "accept-encoding": accept } });
+      assert.equal(named.headers.get("cache-control"), "public, max-age=31536000, immutable", accept);
+      assert.equal(await named.text(), guard.body);
+    }
+    for (const path of ["/web/boot-guard.js?v=" + "0".repeat(16), "/web/boot-guard.js?v=", "/?v=" + hash, "/sw.js?v=" + hash]) {
+      assert.equal((await call(port, path)).headers["cache-control"], "no-cache", path);
+    }
+  });
+});
+
+test("static encodings have separate validators; API data is compressed on the way out but never cached (ADR 0069)", async () => {
   await withServer(async (port, server) => {
     const path = "/web/app.ts";
-    const identity = await call(port, path, { headers: { "accept-encoding": "br, gzip;q=0" } });
+    const identity = await call(port, path, { headers: { "accept-encoding": "br;q=0, gzip;q=0" } });
     for (const refused of ["gzip ; q = 0", "gzipped", "gzip" + " ".repeat(8000) + "x"]) {
       const plain = await call(port, path, { headers: { "accept-encoding": refused } });
       assert.equal(plain.headers["content-encoding"], undefined, refused.slice(0, 20));
     }
-    const encoded = await fetch("http://127.0.0.1:" + port + path, { headers: { "accept-encoding": "br, gzip ; q = 0.5" } });
+    const encoded = await fetch("http://127.0.0.1:" + port + path, { headers: { "accept-encoding": "br;q=0, gzip ; q = 0.5" } });
     assert.equal(identity.headers["content-encoding"], undefined);
     assert.equal(identity.headers.vary, "Accept-Encoding");
     assert.equal(encoded.headers.get("content-encoding"), "gzip");
@@ -956,9 +1101,24 @@ test("static gzip variants have separate validators and never cache API data", a
     assert.equal((await call(port, path, { headers: { "if-none-match": etag } })).status, 200);
     const cookie = await pair(port, server);
     const state = await call(port, "/api/state", { headers: { ...headers, cookie } });
-    assert.equal(state.headers["content-encoding"], undefined);
     assert.equal(state.headers["cache-control"], "no-store");
     assert.equal(state.headers.etag, undefined);
+
+    const plain = await call(port, "/api/state", { headers: { cookie } });
+    assert.ok(Buffer.byteLength(plain.body) >= 1400, "the demo state is large enough to compress");
+    assert.equal(plain.headers["content-encoding"], undefined);
+    assert.equal(Number(plain.headers["content-length"]), Buffer.byteLength(plain.body));
+    for (const [accept, coding] of [["gzip, deflate, br", "br"], ["gzip", "gzip"], ["br;q=0, gzip", "gzip"]] as const) {
+      const res = await fetch("http://127.0.0.1:" + port + "/api/tree", { headers: { cookie, "accept-encoding": accept } });
+      assert.equal(res.headers.get("content-encoding"), coding, accept);
+      assert.equal(res.headers.get("vary"), "Accept-Encoding");
+      assert.equal(res.headers.get("cache-control"), "no-store");
+      const tree = await call(port, "/api/tree", { headers: { cookie } });
+      assert.ok(Number(res.headers.get("content-length")) < Buffer.byteLength(tree.body) / 2);
+      assert.deepEqual(await res.json(), JSON.parse(tree.body));
+    }
+    const small = await fetch("http://127.0.0.1:" + port + "/api/none", { headers: { cookie, "accept-encoding": "br, gzip" } });
+    assert.equal(small.headers.get("content-encoding"), null, "a one-packet reply is sent as it is");
   });
 });
 

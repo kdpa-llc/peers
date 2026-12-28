@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fixture, plan, playwright, shot, source } from "./fixture.mjs";
+import { fixture, installPosture, plan, playwright, shot, source, waitForSteadyLayout } from "./fixture.mjs";
 import { T3Refusal } from "../../src/vault/t3/client.ts";
 
 const browserName = process.env.CHECK_BROWSER ?? "chromium";
@@ -196,6 +196,75 @@ try {
     assert.ok(posts[0].ask_message_id && posts[0].thread_id);
     assert.equal(await draft.inputValue(), "These words are a different question");
     assert.equal(fx.app.conversations.openAsks().length, 0);
+  });
+
+  await journey("short chat shows the question before its choices, even after a resize", async (_fx, connect) => {
+    const segments = [{ left: 0, top: 0, width: 669, height: 424 }, { left: 0, top: 444, width: 669, height: 423 }];
+    for (const [name, width, height, env] of [
+      ["landscape", 594, 406, {}],
+      ["folded", 669, 867, { segments }],
+    ]) {
+      const page = await connect({ width, height, hasTouch: true, isMobile: true, reducedMotion: "reduce",
+        deviceScaleFactor: 2, init: installPosture(env) });
+      await home(page).locator(".room-caption").click();
+      const selector = ".bot-pane .room-chat-question";
+      const card = page.locator(selector);
+      await waitForSteadyLayout(page, selector);
+      await page.evaluate(() => document.fonts.ready);
+      const layout = await card.evaluate(el => {
+        const thread = el.closest(".thread");
+        const view = thread.getBoundingClientRect();
+        const inside = node => {
+          const r = node.getBoundingClientRect();
+          return r.top >= view.top - 1 && r.bottom <= view.bottom + 1 && r.left >= view.left && r.right <= view.right;
+        };
+        const buttons = [...el.querySelectorAll("button")];
+        return {
+          title: inside(el.querySelector(".room-question-title")),
+          why: inside(el.querySelector(".room-explanation")),
+          recipient: inside(el.querySelector(".room-recipient")),
+          visible: buttons.filter(inside).length,
+          usable: buttons.every(b => {
+            const r = b.getBoundingClientRect();
+            return r.height >= 44 && r.width >= 44 && b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+          }),
+          trail: !!thread.querySelector(".msg .run-block") && el === el.parentElement.lastElementChild,
+        };
+      });
+      assert.deepEqual(layout, { title: true, why: true, recipient: true, visible: 3, usable: true, trail: true }, name);
+      await shot(page, "chat-question-" + name);
+      await card.getByRole("button", { name: "See 2 sources" }).click();
+      await card.locator(".room-source").first().waitFor();
+      const heading = card.locator(".room-question-title");
+      await page.waitForFunction(() => {
+        const el = document.querySelector(".bot-pane .room-question-title");
+        const view = el.closest(".thread");
+        const inset = el.getBoundingClientRect().top - view.getBoundingClientRect().top;
+        // Wait for the resize caused by the source excerpts before scrolling.
+        return view.scrollHeight - view.clientHeight - view.scrollTop > 48 && inset >= 0 && inset <= 20;
+      });
+      const reading = await heading.evaluate(async el => {
+        const thread = el.closest(".thread");
+        thread.dispatchEvent(new WheelEvent("wheel", { deltaY: 46 }));
+        thread.scrollTop += 46;
+        const top = thread.scrollTop;
+        thread.style.paddingBottom = "18px";
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return { top, after: thread.scrollTop };
+      });
+      assert.ok(Math.abs(reading.top - reading.after) < 2, "resizing while reading sources must not pull the reader back");
+      await card.getByRole("button", { name: "Hide sources" }).click();
+      assert.equal(await card.locator(".chat-answers button").count(), 2);
+      const contained = await card.locator(".chat-answers button").evaluateAll(buttons => {
+        for (const b of buttons) b.querySelector(".room-pick > span").textContent = "W".repeat(40);
+        return buttons.every(b => {
+          const box = b.getBoundingClientRect();
+          const label = b.querySelector(".room-pick > span").getBoundingClientRect();
+          return box.top <= label.top && label.bottom <= box.bottom && b.scrollWidth <= b.clientWidth + 1;
+        });
+      });
+      assert.ok(contained, name + " long answers must fit in their buttons");
+    }
   });
 
   await journey("lost acknowledgement is reconciled once by identity", async (fx, connect) => {

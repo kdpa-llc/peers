@@ -14,6 +14,7 @@ import {
 } from "../lib/team.ts";
 import { fail, go, loadConversation, loadThreads, openThread, showChat, store } from "../state.ts";
 import type { BotStatus, Conversation } from "../types.ts";
+import { openBotReview } from "./bot.ts";
 
 export const stopTracker = new StopTracker();
 
@@ -93,30 +94,48 @@ export function renderTeamAttentionBanner(issues: readonly TeamAttentionIssue[])
  */
 export function renderTeamThreadLinks(bot: BotStatus, links: readonly TeamThreadLink[]): HTMLElement | null {
   if (!links.length) return null;
+  const canConfirm = store.get().user?.role === "owner";
   return h("div", { class: "rooms-thread-links", role: "group", "aria-label": `Active conversations for ${bot.name}` },
-    links.map((link) => h("button", {
-      type: "button",
-      class: ["rooms-thread-link", `tone-${link.tone}`, `kind-${link.kind}`],
-      dataset: {
-        tap: "extended",
-        teamTarget: "thread:" + bot.id + ":" + (link.threadId ?? link.kind),
-        roomsThreadLink: link.threadId ?? link.kind,
-        roomsThreadKind: link.kind,
+    links.map((link) => {
+      if (link.kind === "review" && !canConfirm) {
+        return h("div", {
+          class: ["rooms-thread-link", "is-static", `tone-${link.tone}`, `kind-${link.kind}`],
+          dataset: {
+            roomsThreadLink: link.kind,
+            roomsThreadKind: link.kind,
+          },
+        },
+          h("span", { class: ["rooms-thread-badge", `tone-${link.tone}`] }, link.badge),
+          h("span", { class: "rooms-thread-label" }, link.label));
+      }
+      return h("button", {
+        type: "button",
+        class: ["rooms-thread-link", `tone-${link.tone}`, `kind-${link.kind}`],
+        dataset: {
+          tap: "extended",
+          teamTarget: "thread:" + bot.id + ":" + (link.threadId ?? link.kind),
+          roomsThreadLink: link.threadId ?? link.kind,
+          roomsThreadKind: link.kind,
+        },
+        "aria-label": `${link.badge}: ${link.label} (${bot.name})`,
+        onclick: (e: MouseEvent) => {
+          e.stopPropagation();
+          if (link.kind === "review") {
+            openBotReview(bot.id);
+            return;
+          }
+          if (!link.threadId) {
+            go({ view: "bot", id: bot.id });
+            return;
+          }
+          openThread(bot.id, link.threadId);
+          showChat();
+        },
       },
-      "aria-label": `${link.badge}: ${link.label} (${bot.name})`,
-      onclick: (e: MouseEvent) => {
-        e.stopPropagation();
-        if (link.kind === "review" || !link.threadId) {
-          go({ view: "bot", id: bot.id });
-          return;
-        }
-        openThread(bot.id, link.threadId);
-        showChat();
-      },
-    },
-      h("span", { class: ["rooms-thread-badge", `tone-${link.tone}`] }, link.badge),
-      h("span", { class: "rooms-thread-label" }, link.label),
-      h("span", { class: "rooms-thread-chev", "aria-hidden": "true" }, icon("chevronRight", 13)))));
+        h("span", { class: ["rooms-thread-badge", `tone-${link.tone}`] }, link.badge),
+        h("span", { class: "rooms-thread-label" }, link.label),
+        h("span", { class: "rooms-thread-chev", "aria-hidden": "true" }, icon("chevronRight", 13)));
+    }));
 }
 
 /** Failure card inside chat when a run ends in an error (SPEC §7). */

@@ -125,7 +125,19 @@ export function detectBrowserDuo(preference: DuoPreference = readDuoPreference()
   return detectDuoGeometry(readBrowserDuoEnv(preference));
 }
 
+let lastDuoDomSig = "";
+let lastDuoRoot: HTMLElement | null = null;
+
 export function applyDuoToDom(geo: DuoGeometry, root?: HTMLElement | null): void {
+  const resolvedRoot = root ?? null;
+  const segSig = geo.segments?.length && geo.segments.length >= 2
+    ? `${Math.round(geo.segments[0]!.width)},${Math.round(geo.segments[0]!.height)},${Math.round(geo.segments[1]!.width)},${Math.round(geo.segments[1]!.height)}`
+    : "";
+  const sig = `${geo.mode}|${geo.posture}|${geo.foldAxis}|${geo.coverRail}|${geo.coverRailWidth}|${geo.coverRailTopClear}|${geo.coverRailBottomClear}|${geo.standalone ? 1 : 0}|${geo.drawerTree ? 1 : 0}|${geo.dualPane ? 1 : 0}|${geo.hingePx}|${segSig}`;
+  if (sig === lastDuoDomSig && resolvedRoot === lastDuoRoot) return;
+  lastDuoDomSig = sig;
+  lastDuoRoot = resolvedRoot;
+
   const docEl = document.documentElement;
   docEl.dataset.duoMode = geo.mode;
   docEl.dataset.duoPosture = geo.posture;
@@ -133,14 +145,14 @@ export function applyDuoToDom(geo: DuoGeometry, root?: HTMLElement | null): void
   docEl.dataset.duoRail = geo.coverRail;
   docEl.dataset.duoStandalone = geo.standalone ? "1" : "0";
 
-  if (root) {
-    root.dataset.duoMode = geo.mode;
-    root.dataset.duoPosture = geo.posture;
-    root.dataset.duoFold = geo.foldAxis;
-    root.dataset.duoDrawerTree = geo.drawerTree ? "1" : "0";
-    root.dataset.duoDualPane = geo.dualPane ? "1" : "0";
-    root.dataset.duoRail = geo.coverRail;
-    root.dataset.duoStandalone = geo.standalone ? "1" : "0";
+  if (resolvedRoot) {
+    resolvedRoot.dataset.duoMode = geo.mode;
+    resolvedRoot.dataset.duoPosture = geo.posture;
+    resolvedRoot.dataset.duoFold = geo.foldAxis;
+    resolvedRoot.dataset.duoDrawerTree = geo.drawerTree ? "1" : "0";
+    resolvedRoot.dataset.duoDualPane = geo.dualPane ? "1" : "0";
+    resolvedRoot.dataset.duoRail = geo.coverRail;
+    resolvedRoot.dataset.duoStandalone = geo.standalone ? "1" : "0";
   }
 
   const style = docEl.style;

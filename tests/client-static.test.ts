@@ -22,7 +22,8 @@ function files(dir: string): string[] {
 
 test("no HTML-parsing or code-evaluating API appears in the web client (#3)", () => {
   const offenders: string[] = [];
-  for (const file of [...files(WEB), join(WEB, "..", "src", "vault", "markdown.ts")]) {
+  const shared = ["markdown", "wiki"].map(name => join(WEB, "..", "src", "vault", name + ".ts"));
+  for (const file of [...files(WEB), ...shared]) {
     const text = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
     for (const pattern of BANNED) if (pattern.test(text)) offenders.push(`${file}: ${pattern}`);
   }

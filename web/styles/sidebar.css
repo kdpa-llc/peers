@@ -29,7 +29,10 @@ button.demo-pill:hover { background: var(--active); color: var(--accent-text); }
   padding: 0 var(--sp-3); border-radius: var(--r-control); color: var(--text-2);
   font: 450 var(--fs-ui) / 1 var(--font-ui);
 }
-.nav-item:hover { background: var(--hover); color: var(--text); }
+@media (hover: hover) and (pointer: fine) {
+  .nav-item:hover { background: var(--hover); color: var(--text); }
+}
+.nav-item:active { background: var(--surface-2); color: var(--text); }
 .nav-item.selected { background: var(--active); color: var(--text); font-weight: 600; }
 .nav-item .count { margin-left: auto; }
 .seg.side-switch { display: grid; grid-template-columns: 1fr 1fr; margin: var(--sp-3) var(--sp-3) var(--sp-2); }
@@ -41,7 +44,10 @@ button.demo-pill:hover { background: var(--active); color: var(--accent-text); }
 .sec-label { padding: var(--sp-3) var(--sp-3) var(--sp-1); font: 600 var(--fs-caption) / 1.2 var(--font-ui); color: var(--muted); }
 .archived-agents summary { padding: var(--sp-4) var(--sp-3) var(--sp-1); font: 600 var(--fs-caption) / 1.2 var(--font-ui); color: var(--muted); cursor: pointer; }
 .agent-row { position: relative; display: flex; align-items: center; }
-.agent-row:hover { background: var(--hover); }
+@media (hover: hover) and (pointer: fine) {
+  .agent-row:hover { background: var(--hover); }
+}
+.agent-row:active { background: var(--surface-2); }
 .agent-main { flex: 1; min-width: 0; display: flex; align-items: center; text-align: left; }
 .agent-row .row-more { right: var(--sp-1); top: 50%; }
 @media (min-width: 820px) {
@@ -119,7 +125,10 @@ button.demo-pill:hover { background: var(--active); color: var(--accent-text); }
   padding: 0 var(--sp-2); border-radius: var(--r-control); color: var(--text-2);
   font: 400 var(--fs-ui) / 1.2 var(--font-ui); text-align: left;
 }
-.tree-row:hover { background: var(--hover); }
+@media (hover: hover) and (pointer: fine) {
+  .tree-row:hover { background: var(--hover); }
+}
+.tree-row:active { background: var(--surface-2); }
 .tree-row.selected { background: var(--active); color: var(--text); font-weight: 600; box-shadow: none; }
 .tree-row > .state, .tree-row > .count { flex: none; white-space: nowrap; }
 .section-head {

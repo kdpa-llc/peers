@@ -42,6 +42,7 @@ src/vault/
   appserver.ts           app servers: bubblewrap sandbox, start on demand, idle stop, restarts, logs
   spaces.ts              spaces: discovery, starter creation, static check and stale cards, version snapshots and restore
   citations.ts           source citation index across Markdown, wikilinks and Org links; trail resolution
+  wiki.ts                file lookup shared between source citations and the reader
   bots.ts                agents: homes, definitions, ownership, write scope
   vault.ts paths.ts      tree, PARA roots, ownership, path policy
   markdown.ts org.ts     shared parsers (server tests and browser)
@@ -397,7 +398,10 @@ tray shared by notes, files, and spaces. See ADR 0027 and LAYOUT.md §16.
 Each agent's memory is `.peers/agents/<id>.memory.md` in the vault. The brief tells the agent
 where it is, to read it at the start of a conversation, and to add one short line when it
 learns a lasting fact or preference. The settings page shows it rendered, with Edit. It is a
-plain file, so it syncs and versions with the vault.
+plain file, so it syncs and versions with the vault. The memory endpoint
+versions the path and file bytes independently of the agent definition.
+Absent and empty files have distinct versions. A save rechecks the disk,
+including changes the watcher has yet to see (ADR 0065).
 
 ## 10. Triggers (`triggers.ts`)
 
@@ -414,6 +418,8 @@ CREATE TABLE vault_triggers (bot_id, trigger_id, pending, first_pending_at, fire
   any trigger-started run made, wait while their conversation is working, and run at most four
   times an hour (#4).
 - Paused, archived and needs-review bots fire nothing; pending changes for them are dropped.
+- Agent details include `schedule: { tz, next: [{ trigger_id, at }] }` computed for
+  that agent independently of the Home list limit. Display each time in the vault zone.
 - The dispatcher ticks every second.
 
 The morning brief uses the same clock and time zone as triggers. `BriefWriter` checks today's slot and claims its local date in `vault_meta` immediately before dispatch. A separate record for each spent date survives restarts and repairs and covers both the schedule and the Settings button. Unreadable data, including a date after tomorrow, spends the local date when Peers finds it. A readable claim or result for tomorrow still counts for its own date. The schedule stamp in `settings.json` moves to the current time when it is in the future. Settings reports the resulting state. The brief gathers facts from the same needs, pages, tasks, schedules, and run history as the rest of the vault. Every line of data is prefixed inside a facts block. The plain-text cleaner drops control and direction marks and preserves letter and emoji joiners, flag tags, and a star or underscore inside a word. See ADR 0029.
@@ -421,6 +427,9 @@ The morning brief uses the same clock and time zone as triggers. `BriefWriter` c
 ## 11. HTTP API and events
 
 All `/api` routes need a session (§13). Writes need `X-Peers: 1` and a matching Origin.
+After boot the client sends `X-Peers-Reader` with the URL-encoded vault and user IDs
+separated by a colon. A mismatch with the session returns `401` before dispatch
+so a tab cannot send an earlier reader's draft under a new pairing (ADR 0067).
 
 | Route | Purpose |
 | --- | --- |
@@ -435,7 +444,7 @@ All `/api` routes need a session (§13). Writes need `X-Peers: 1` and a matching
 | `GET /api/raw?path=` | Bytes (allowlisted types only, sandboxed) |
 | `POST /api/folders { parent, name, brief?, agent? }`, `/api/folders/archive`, `/api/folders/restore` | New folder (with an agent by default); archive and restore a folder or page with an agent (`409` if any target path is kept as deleted) |
 | `POST /api/files/move`, `/api/files/delete` | The owner's file operations (`move` answers `409` if any target path is kept as deleted) |
-| `GET /api/bots/:id`, `PATCH /api/bots/:id` | Definition and status |
+| `GET /api/bots/:id`, `PATCH /api/bots/:id` | Definition and status. Owners receive a `version`. Replacing triggers or instructions requires `if_version`. Confirmation requires a separate patch `{ needs_review: false, if_version: version }`. Missing required versions, outdated versions and changes on disk awaiting sync return 409. |
 | `POST /api/bots/:id/run`, `/stop` | Run now (a new conversation), stop its runs |
 | `GET /api/bots/:id/threads` | Its conversations (`?archived=1` for archived ones) |
 | `GET /api/bots/:id/sources` | Sources cited by the agent's notes plus sources inside its home (`{ sources, notes, truncated }`) |
@@ -450,7 +459,7 @@ All `/api` routes need a session (§13). Writes need `X-Peers: 1` and a matching
 | `GET /api/usage` | This month's runs, duration, and tokens per agent (`?bot=` for one agent's today, 7 days, this month, and 30-day strip; ADR 0023) |
 | `POST /api/threads/:id/model` | `{ model: { provider?, model?, thinking? } }` → `{ thread }`; changes the conversation's model from the next message on |
 | `POST /api/threads/:id/read`, `/stop`, `/archive` | |
-| `GET`, `PUT /api/bots/:id/memory` | The memory file |
+| `GET`, `PUT /api/bots/:id/memory` | The memory file. Owners receive a `version` and send `{ text, if_version: version }`. A missing or stale version returns 409. |
 | `GET /api/models` | Models and effort levels the bots' T3 offers |
 | `GET /api/providers`, `POST /api/providers/:provider/login`, `/code`, `/cancel` | The agents' Claude, Codex and Antigravity sign-ins |
 | `GET`, `PUT /api/layout` | The vault's layout |
@@ -469,7 +478,7 @@ All `/api` routes need a session (§13). Writes need `X-Peers: 1` and a matching
 | `POST /api/brief/write` | Owner, request today's single morning brief run (`{ status }`) |
 | `POST /api/pair` (no session) | Exchange a pairing code for a device session |
 | `POST /api/pairing-codes`, `GET /api/devices`, `DELETE /api/devices/:id` | Devices |
-| `GET /api/push`, `PUT`/`DELETE /api/push/subscription`, `PATCH /api/push/prefs`, `POST /api/push/test` | Web Push status, per-device subscription, per-user preferences and quiet hours, test notification (ADR 0020) |
+| `GET /api/push`, `PUT`/`DELETE /api/push/subscription`, `PATCH /api/push/prefs`, `POST /api/push/test` | Web Push status, per-device subscription, per-user preferences and quiet hours, test notification. The editor sends `if_quiet` with the previous window or null. A stale edit returns 409 and the current window. Moving an existing window between time zones requires the check (ADRs 0020, 0068). |
 | `GET /api/events` | Server-sent events |
 | `POST /api/apps/open { path }` | Open an app for this device: `{ url: /apps/<token>/…, app, owner }` (§12a) |
 | `POST /api/apps/grant { root, network, server }`, `/api/apps/revoke { root }` | Allow an app the sites and the server its manifest asks for; take it all back |
@@ -477,8 +486,9 @@ All `/api` routes need a session (§13). Writes need `X-Peers: 1` and a matching
 
 **Events**: `id: <epoch>:<seq>`. Types: `file.changed`, `tree.changed`, `thread.updated`,
 `bots.changed`, `runs.changed`, `annotation.updated`, `seen.changed`, `today.changed`, `state.changed`. The
-server keeps the last 1,000. A `Last-Event-ID` from another epoch or older than the buffer gets
-`resync`; the client reloads state. The client also resyncs on `visibilitychange`, and polls a
+server keeps the last 1,000. Start the first connection at the `epoch:seq` returned by
+`/api/state` so changes during startup are replayed. A cursor from another epoch or older
+than the buffer gets `resync` and the client reloads state. The client also resyncs on `visibilitychange`, and polls a
 conversation every 1.5 s while its bot is working, so replies appear as T3 writes them.
 
 **Live steps (ADR 0039).** T3 opens an `orchestration.subscribeThread` stream for each working,
@@ -665,7 +675,10 @@ loaded views without refetching bot or Home data.
   ID yet. Only the POST that creates a conversation can move its draft to the returned ID.
   The POST changes the selected ID only if it belongs to the selected draft. This keeps the
   composer, selection, and thread in place. Follow-up sends in that conversation wait for its ID.
-  A failed send restores its original text before anything typed since and preserves the selection. Where
+  A failed send restores its original text before anything typed since and preserves the selection.
+  File references and upload reservations follow the same draft, even when it contains no text.
+  A failed send restores its files in send order. If this takes the draft above six files, the
+  composer keeps them all and disables sending until the reader removes the excess. Where
   `isPhoneTabMode()` holds, `.bot-pane[data-chat-form="phone"]` switches to the slim one-row
   56 px header (moving `"New conversation"` to More and the conversation list, hiding
   `.pane-tabs`, giving Comments and Trail matching 56 px headers, and filtering `.bot-alert`),
@@ -698,6 +711,10 @@ loaded views without refetching bot or Home data.
   The SVG lets clicks and text selection through in Read mode.
 - **PDF**: `pdfjs-dist`, served from `/vendor/pdfjs/`, loaded only when a PDF opens.
 - **PWA**: manifest, icons, service worker caching the shell (network-only for `/api`).
+- **Start** (ADR 0069): `web/boot-state.js` asks for the first state while the client loads. The
+  packaged script and stylesheet carry the hash of their content and are kept until it changes.
+  JSON replies of 1,400 bytes or more are compressed and never kept. The route is chosen before the
+  panes are built, and a refresh with equal data does not redraw them.
 
 ## 12a. Apps (`apps.ts`, ADR 0006)
 
@@ -802,8 +819,11 @@ loaded views without refetching bot or Home data.
 - **Delivery and quiet hours**: Thread changes coalesce for 2 seconds, then compare each
   subscribed user's `today(userId).needs_you` (`asks`, `waiting`, `replies`, `failures`) against
   `vault_push_told`. During quiet hours (including midnight-crossing windows like `22:00`–`07:00`),
-  items are marked told without sending; when quiet hours end, one summary ("N things need you") is
-  sent if anything still waits.
+  items are marked told without sending. When quiet hours end, a single summary can include
+  updates such as replies even when there are no decisions waiting.
+- **Badge** (ADR 0062, #37). Both the open app and push payloads count the reader's actionable
+  Home items, including reviews beyond the first page. Owner-only reviews stay off member
+  devices. Pending assistant reviews contribute to the owner's number without triggering a push.
 - **Morning brief.** `vault_push_prefs.brief` controls the owner's brief notifications. The first line goes to the owner's subscribed devices. During quiet hours the latest eligible brief takes the summary's place at the end of the window. `vault_push_told` claims one attempt per device and date. The payload carries the existing Home badge count. See ADR 0029.
 - **Client & service worker**: `web/sw.js` displays every push notification, updates the app icon
   badge (`navigator.setAppBadge`/`clearAppBadge`), focuses or opens the conversation on click, and

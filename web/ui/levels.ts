@@ -33,10 +33,40 @@ function ownedNotes(bot: BotStatus): string[] {
   return out;
 }
 
+let ownedCountsCache: {
+  tree: TreeNode | null;
+  owners: Record<string, string>;
+  bots: BotStatus[];
+  sources: string[];
+  counts: Map<string, number>;
+} | null = null;
+
+function ownedNoteCount(botId: string): number | undefined {
+  const s = store.get();
+  if (!s.tree) return undefined;
+  if (
+    !ownedCountsCache
+    || ownedCountsCache.tree !== s.tree
+    || ownedCountsCache.owners !== s.owners
+    || ownedCountsCache.bots !== s.bots
+    || ownedCountsCache.sources !== s.sources
+  ) {
+    const counts = new Map<string, number>();
+    for (const f of allFiles()) {
+      if (f.kind !== "page") continue;
+      if (isUnderSources(f.path, s.sources)) continue;
+      const ownerId = ownerOfPath(f.path, s.owners, s.bots);
+      if (ownerId) counts.set(ownerId, (counts.get(ownerId) ?? 0) + 1);
+    }
+    ownedCountsCache = { tree: s.tree, owners: s.owners, bots: s.bots, sources: s.sources, counts };
+  }
+  return ownedCountsCache.counts.get(botId) ?? 0;
+}
+
 /** Counts shown on the Notes and Sources tabs of the level switch. */
 export function levelCounts(bot: BotStatus): { notes?: number; sources?: number } {
   const s = store.get();
-  const notes = s.tree ? ownedNotes(bot).length : undefined;
+  const notes = ownedNoteCount(bot.id);
   const sources = s.sourceList?.bot === bot.id ? s.sourceList.sources.length : undefined;
   return {
     ...(notes !== undefined ? { notes } : {}),

@@ -5,6 +5,7 @@
  * `page` and `text` files up to 2 MB. Queries never read from disk; updates, deletes,
  * and moves keep the index in sync incrementally by `rowid`.
  */
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -30,12 +31,16 @@ CREATE VIRTUAL TABLE IF NOT EXISTS vault_search USING fts5(
 )`;
 
 const ORG_EXT = /\.org$/i;
-const ORG_KEYWORD = /^#\+([A-Za-z_][\w-]*):\s?(.*)$/;
+const ORG_KEYWORD = /^[ \t]*#\+([A-Za-z_][\w-]*):[ \t]*(.*)$/;
 const ORG_BEGIN = /^\s*#\+begin_(\w+)(?:\s+(.*))?$/i;
+const ORG_END = /^\s*#\+end_(\w+)\s*$/i;
+const ORG_PROP_START = /^\s*:properties:\s*$/i;
+const ORG_DRAWER_END = /^\s*:end:\s*$/i;
+const ORG_PROPERTY = /^\s*:([^:\s][^:]*):\s*(.*)$/;
 const ORG_COMMENT = /^\s*#(\s|$)/;
 const ORG_TODO_PREFIX = /^(?:TODO|NEXT|WAITING|HOLD|STARTED|SOMEDAY|DONE|CANCELLED|CANCELED)\s+/;
-const ORG_PRIORITY_PREFIX = /^\[#[A-Z]\]\s+/;
-const ORG_TAGS_SUFFIX = /\s+:[\w@#%:]+:\s*$/;
+const ORG_PRIORITY_PREFIX = /^\[#[A-Z0-9]\]\s+/;
+const ORG_TAGS_SUFFIX = /\s+:[\p{L}\p{N}\p{M}_@#%:]+:\s*$/u;
 const MD_HEADING = /^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
 const TOKEN_RE = /[\p{L}\p{N}\p{M}]+/gu;
 const TOKEN_CHAR_RE = /[\p{L}\p{N}\p{M}]/u;
@@ -87,12 +92,24 @@ function fold(s: string): string {
 export function extractPageHeading(
   rel: string,
   body: string,
+  preSplitLines?: readonly string[],
 ): { heading?: string; titleLineIndex?: number; bodyStartIndex: number } {
   if (kindOf(rel) !== "page" || !body) return { bodyStartIndex: 0 };
-  const lines = body.replace(/\r\n?/g, "\n").split("\n");
+  const lines = preSplitLines ?? body.replace(/\r\n?/g, "\n").split("\n");
 
   if (ORG_EXT.test(rel)) {
     let i = 0;
+    // Skip a leading Org-roam / file-level :PROPERTIES: drawer before #+TITLE:.
+    while (i < lines.length && (lines[i]!.trim() === "" || ORG_COMMENT.test(lines[i]!))) i++;
+    if (i < lines.length && ORG_PROP_START.test(lines[i]!)) {
+      let end = i + 1;
+      let validProps = true;
+      while (end < lines.length && !ORG_DRAWER_END.test(lines[end]!)) {
+        if (!ORG_PROPERTY.test(lines[end]!)) { validProps = false; break; }
+        end++;
+      }
+      if (validProps && end < lines.length && ORG_DRAWER_END.test(lines[end]!)) i = end + 1;
+    }
     let titleHeading: string | undefined;
     let titleLineIndex: number | undefined;
     while (i < lines.length) {
@@ -116,8 +133,17 @@ export function extractPageHeading(
       break;
     }
     if (titleHeading) return { heading: titleHeading, titleLineIndex, bodyStartIndex: i };
+    let inBlock: string | null = null;
     for (let j = i; j < lines.length; j++) {
-      const m = /^(\*+)\s+(.+?)\s*$/.exec(lines[j]!);
+      const line = lines[j]!;
+      if (inBlock) {
+        const em = ORG_END.exec(line);
+        if (em && em[1]!.toLowerCase() === inBlock) inBlock = null;
+        continue;
+      }
+      const bm = ORG_BEGIN.exec(line);
+      if (bm) { inBlock = bm[1]!.toLowerCase(); continue; }
+      const m = /^(\*+)\s+(.+?)\s*$/.exec(line);
       if (!m) continue;
       const raw = m[2]!.replace(ORG_TAGS_SUFFIX, "").trim();
       const isTodo = ORG_TODO_PREFIX.test(raw);
@@ -287,6 +313,25 @@ export function excerptAround(rawLine: string, matchStart: number, matchLen: num
   return slice.length <= maxLen ? slice : slice.slice(0, maxLen);
 }
 
+function foldWithMap(s: string): { folded: string; offsets: number[] } {
+  if (!NON_ASCII_RE.test(s)) {
+    const offsets = Array.from({ length: s.length + 1 }, (_, i) => i);
+    return { folded: s.toLowerCase(), offsets };
+  }
+  let folded = "";
+  const offsets: number[] = [];
+  for (let i = 0; i < s.length; ) {
+    const cp = s.codePointAt(i)!;
+    const step = cp > 0xffff ? 2 : 1;
+    const piece = s.slice(i, i + step).normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+    for (let k = 0; k < piece.length; k++) offsets.push(i);
+    folded += piece;
+    i += step;
+  }
+  offsets.push(s.length);
+  return { folded, offsets };
+}
+
 function findBodyHits(
   rel: string,
   body: string,
@@ -294,8 +339,8 @@ function findBodyHits(
   literalTokens: readonly string[] = [],
 ): { hits: SearchHit[]; total: number } {
   if (!body || (needles.length === 0 && literalTokens.length === 0)) return { hits: [], total: 0 };
-  const { titleLineIndex, bodyStartIndex } = extractPageHeading(rel, body);
   const lines = body.replace(/\r\n?/g, "\n").split("\n");
+  const { titleLineIndex, bodyStartIndex } = extractPageHeading(rel, body, lines);
   const top: { line: number; excerpt: string; score: number }[] = [];
   let total = 0;
 
@@ -303,23 +348,36 @@ function findBodyHits(
     if (i === titleLineIndex) continue;
     const rawLine = lines[i]!;
     if (!rawLine.trim()) continue;
+    const foldedLineFast = fold(rawLine);
+    let anyPossible = false;
+    for (let k = 0; k < literalTokens.length; k++) {
+      if (foldedLineFast.includes(literalTokens[k]!)) { anyPossible = true; break; }
+    }
+    if (!anyPossible) {
+      for (let k = 0; k < needles.length; k++) {
+        if (foldedLineFast.includes(needles[k]!)) { anyPossible = true; break; }
+      }
+    }
+    if (!anyPossible) continue;
     let firstIdx = -1;
     let firstLen = 0;
     let score = 0;
     if (literalTokens.length > 0) {
-      const foldedLine = fold(rawLine);
+      const { folded: foldedLine, offsets } = foldWithMap(rawLine);
       for (const lit of literalTokens) {
         const at = foldedLine.indexOf(lit);
         if (at >= 0) {
           score++;
-          if (firstIdx < 0 || at < firstIdx) {
-            firstIdx = at;
-            firstLen = lit.length;
+          const rawStart = offsets[at] ?? at;
+          const rawEnd = offsets[Math.min(at + lit.length, offsets.length - 1)] ?? rawStart + lit.length;
+          if (firstIdx < 0 || rawStart < firstIdx) {
+            firstIdx = rawStart;
+            firstLen = Math.max(1, rawEnd - rawStart);
           }
         }
       }
-      if (score === 0) continue;
-    } else {
+    }
+    if (needles.length > 0 && (literalTokens.length === 0 || needles.length > literalTokens.length || score === 0)) {
       TOKEN_RE.lastIndex = 0;
       let matchedCount = 0;
       const seenNeedles = needles.length > 1 ? new Set<string>() : undefined;
@@ -328,7 +386,7 @@ function findBodyHits(
         const tok = fold(m[0]);
         for (const needle of needles) {
           if (tok.startsWith(needle)) {
-            if (firstIdx < 0) {
+            if (firstIdx < 0 || m.index < firstIdx) {
               firstIdx = m.index;
               firstLen = m[0].length;
             }
@@ -343,9 +401,9 @@ function findBodyHits(
         if (!seenNeedles && matchedCount > 0) break;
         if (seenNeedles && seenNeedles.size === needles.length) break;
       }
-      score = seenNeedles ? seenNeedles.size : matchedCount;
-      if (score === 0) continue;
+      score += seenNeedles ? seenNeedles.size : matchedCount;
     }
+    if (score === 0) continue;
 
     total++;
     const lineNum = i + 1;
@@ -636,7 +694,7 @@ export class SearchIndex {
    * missing from `vault_search_files`) are read and indexed. Unchanged files are skipped.
    * Rebuilds from `vault_files` automatically if `vault_search` and `vault_search_files` disagree.
    */
-  sync(): SyncStats {
+  sync(prefetched?: ReadonlyMap<string, { data: Buffer; hash: string }>): SyncStats {
     if (!this.available) return { indexed: 0, removed: 0, read: 0 };
     try {
       readdirSync(this.root);
@@ -675,13 +733,18 @@ export class SearchIndex {
       let body = "";
       const k = kindOf(path);
       if ((k === "page" || k === "text") && info.size <= SEARCH_BODY_LIMIT) {
-        try {
-          assertNoSymlink(this.root, path);
-          const buf = this.readFile(join(this.root, path));
-          readCount++;
-          if (buf.length <= SEARCH_BODY_LIMIT) body = buf.toString("utf8");
-        } catch {
-          /* vanished on disk or symlink; index path and stem only */
+        const pre = prefetched?.get(path);
+        if (pre && pre.hash === info.hash && pre.data.length <= SEARCH_BODY_LIMIT) {
+          body = pre.data.toString("utf8");
+        } else {
+          try {
+            assertNoSymlink(this.root, path);
+            const buf = this.readFile(join(this.root, path));
+            readCount++;
+            if (buf.length <= SEARCH_BODY_LIMIT) body = buf.toString("utf8");
+          } catch {
+            /* vanished on disk or symlink; index path and stem only */
+          }
         }
       }
       toUpsert.push({
@@ -779,14 +842,20 @@ export class SearchIndex {
       this.remove(from);
       return;
     }
+    let needsIndex = false;
     this.withSavepoint("search_move", () => {
       const src = this.db.prepare("SELECT rowid FROM vault_search_files WHERE path = ?").get(from) as
         { rowid: number } | undefined;
-      if (!src) return;
+      if (!src) {
+        needsIndex = true;
+        return;
+      }
       const srcRowid = Number(src.rowid);
       const ftsRow = this.db.prepare("SELECT body FROM vault_search WHERE rowid = ?").get(srcRowid) as
         { body?: string } | undefined;
-      const body = ftsRow?.body ?? "";
+      const toKind = kindOf(to);
+      const keepBody = toKind === "page" || toKind === "text";
+      const body = keepBody ? (ftsRow?.body ?? "") : "";
       const title = buildTitle(to, body);
 
       const existingTo = this.db.prepare("SELECT rowid FROM vault_search_files WHERE path = ?").get(to) as
@@ -796,9 +865,18 @@ export class SearchIndex {
         this.db.prepare("DELETE FROM vault_search WHERE rowid = ?").run(toRowid);
         this.db.prepare("DELETE FROM vault_search_files WHERE rowid = ?").run(toRowid);
       }
-      this.db.prepare("UPDATE vault_search SET path = ?, title = ? WHERE rowid = ?").run(to, title, srcRowid);
+      this.db.prepare("UPDATE vault_search SET path = ?, title = ?, body = ? WHERE rowid = ?").run(to, title, body, srcRowid);
       this.db.prepare("UPDATE vault_search_files SET path = ? WHERE rowid = ?").run(to, srcRowid);
     });
+    if (needsIndex) {
+      try {
+        assertNoSymlink(this.root, to);
+        const data = readFileSync(join(this.root, to));
+        this.upsertFromBuffer(to, createHash("sha256").update(data).digest("hex"), data);
+      } catch {
+        /* best effort; next sync catches unreadable or vanished files */
+      }
+    }
   }
 
   /** Move all indexed files under `from/` to `to/` without re-reading them from disk. */

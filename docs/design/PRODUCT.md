@@ -171,12 +171,16 @@ sticky segmented control (`Setup`, `Memory`, `Triggers`) and a header with the c
 **Chat**:
 - The thread is anchored to the composer. A centred day and time line appears before the first
   message of a run and again when ten minutes pass.
+- A pending question follows the reply and its run trail. Short screens show two choices side
+  by side when they fit. If the question needs more room, chat opens at the question so the
+  reader can scroll down to the choices. A starter prompt adds text to the draft without sending it.
 - Your messages are right-aligned bubbles; under one sent with the page open, a small chip names
   the page. Agent messages are plain text rendered as markdown, with the character (size 28) on
   the first of a run. Wikilinks in replies open pages.
 - A batch of notes appears as one card, `2 notes on Launch plan`, with Open page; each note's
   outcome shows on its pin.
-- A trigger's prompt appears as a card; the agent's answer follows.
+- A trigger's prompt appears as a card. Use **Show all** to read a long prompt
+  without losing your place in the conversation. The agent's answer follows.
 - While an agent works, Home, the team list, the dock and chat show the current step, such as
   `Reading notes`. After a run, the line beneath its reply opens the run trail with the steps
   and files involved.
@@ -193,11 +197,22 @@ sticky segmented control (`Setup`, `Memory`, `Triggers`) and a header with the c
 
 **Memory**: the agent's memory is `.peers/agents/<id>.memory.md`. The agent reads it at the
 start of every conversation and adds one short line when it learns something lasting
-("remember that…"). The settings page shows it rendered, with Edit.
+("remember that…"). **Refresh** reads the file again. Owners can edit the
+text. If the agent added new lines, **Include new lines** puts them into
+the draft for review. **Save** writes the result. Other changes show the
+full saved copy with a choice to keep it or replace it.
+
+**Coming up** shows the next scheduled runs with their dates and times in the vault's
+time zone. Tap a run to open that trigger in its agent's settings. If it was removed,
+Peers says so and leaves the other triggers closed. Inside a trigger, **Latest
+conversation** opens the newest conversation it started that is still unarchived.
+The activity label belongs to that conversation, including any follow-up messages.
 
 **Triggers**: one row per trigger, written as a sentence: `Every weekday at 08:00 · Prepare
 today's brief`, `When a file changes in Inbox/ · Triage it`, `Every 2 hours · Heartbeat`. Each
-row has an on/off switch and the next run time. `+ Add trigger` opens an inline form with When
+row has an on/off switch and its own next run time when scheduled. Expand a row to
+read the full prompt and see how the conversation is used. Removing a trigger keeps
+earlier conversations. `+ Add trigger` opens an inline form with When
 chips (`Every N minutes`, `Every N hours`, `Every day at`, `Every weekday at`, `Every week on`,
 `When files change in`) and a Do field. Each trigger keeps one conversation unless set to start
 a new one each run.
@@ -206,7 +221,9 @@ a new one each run.
 - Name and colour. The name is what you write after `@`. Colour picks from twelve characters in
   the agent's own shape; grouped agents show "Its shape comes from its folder, `<group>`".
 - Instructions: the agent's standing instructions, given to it at the start of every
-  conversation. Rendered markdown with an Edit button.
+  conversation. Rendered markdown with an Edit button. If another owner changes
+  them during an edit, compare the saved text with your draft. **Use saved**
+  discards your draft. **Replace saved** saves yours if the text is still current.
 - Model for new conversations: Vault default, Claude, Codex or Antigravity; a model select; and effort
   chips from what the provider offers.
 - Can write: two choice cards (`This folder` or `This page` or `What no other agent looks
@@ -354,13 +371,17 @@ confirm it. Agents run on your own plans; Peers does not meter cost.
 
 ### 6.4 Triggers
 - **Schedule**: every N minutes or hours, every day at a time, every weekday at a time, every
-  week on a day at a time. Times use the vault's time zone.
+  week on a day at a time. Times use the vault's time zone. Hourly schedules
+  restart at midnight. The form accepts 1 to 24 hours. Older definitions
+  with a larger number run daily at midnight and show the saved value in settings.
 - **Heartbeat**: a schedule whose prompt is the agent's checklist ("Check the plan for overdue
   items; tell me only if something needs me"). Kept as a schedule with a flag so the UI can
   show it as a heartbeat.
 - **File change**: files matching a folder path change and the change did not come from this
   agent. Changes are batched for 30 seconds.
-- Triggers start switched off. Each keeps one conversation unless set to start a fresh thread
+- Triggers added by the owner in the app start switched on. A definition read from disk
+  only runs explicitly enabled triggers after the required review.
+  Each keeps one conversation unless set to start a fresh thread
   per run, and fires at most once per due time. Missed schedules while the server was off fire
   once on start, not once per missed slot.
 - File-change triggers ignore changes made by runs that a trigger started (no ping-pong between

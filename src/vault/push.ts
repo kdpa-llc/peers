@@ -56,19 +56,6 @@ const AES128GCM_RECORD_SIZE = 4096;
 const WEBPUSH_INFO_PREFIX = Buffer.from("WebPush: info\x00", "ascii");
 const CEK_INFO = Buffer.from("Content-Encoding: aes128gcm\x00", "ascii");
 const NONCE_INFO = Buffer.from("Content-Encoding: nonce\x00", "ascii");
-const NEEDS_KEYS = [
-  "asks",
-  "replies",
-  "waiting",
-  "failures",
-  "notes",
-  "review",
-  "outside_scope",
-  "lost",
-  "spaces",
-  "invalid",
-] as const;
-
 export type VapidKeys = {
   /** Uncompressed 65-byte P-256 public key (0x04 || X || Y), base64url. */
   publicKey: string;
@@ -554,12 +541,7 @@ export async function sendWebPush(args: {
           return;
         }
         const status = res.statusCode ?? 0;
-        let drained = 0;
-        res.on("data", (chunk: Buffer) => {
-          drained += chunk.length;
-          if (drained > 8192) res.destroy();
-        });
-        res.on("end", () => {
+        const classifyStatus = (): void => {
           if (status >= 200 && status < 300) {
             finish({ ok: true, status });
           } else if (status === 404 || status === 410) {
@@ -600,7 +582,17 @@ export async function sendWebPush(args: {
               error: status ? `The push service returned an error (HTTP ${status}).` : "Could not reach the push service.",
             });
           }
+        };
+        let drained = 0;
+        res.on("data", (chunk: Buffer) => {
+          drained += chunk.length;
+          if (drained > 8192) {
+            // Classify by HTTP status before aborting oversized bodies so 410/403/201 aren't treated as network errors.
+            classifyStatus();
+            res.destroy();
+          }
         });
+        res.on("end", classifyStatus);
         res.on("error", (err) => {
           finish({ ok: false, gone: false, refused: false, transient: true, error: safeNetworkError(err) });
         });
@@ -741,18 +733,6 @@ export function truncateText(text: string, max = PUSH_MAX_TEXT): string {
   return `${clean.slice(0, max - 1).trimEnd()}…`;
 }
 
-/** Total items in `today.needs_you`, matching Home's count (`web/lib/agents.ts`). */
-export function countNeeds(today: unknown): number {
-  const n = (today as { needs_you?: Record<string, unknown> } | null | undefined)?.needs_you;
-  if (!n || typeof n !== "object") return 0;
-  let total = 0;
-  for (const k of NEEDS_KEYS) {
-    const list = n[k];
-    if (Array.isArray(list)) total += list.length;
-  }
-  return total;
-}
-
 // ------------------------------------------------------------------ PushManager
 
 type SubRow = {
@@ -807,7 +787,7 @@ type ObservedThread = {
 
 /**
  * Compute all four push candidate lists directly from every non-archived conversation and open ask
- * of a user, without depending on Home's display limits (e.g. `today().needs_you.replies` top-10).
+ * of a user, independent of Home's grouping or badge count.
  * Waiting keys advance only when a thread enters `waiting`, and failure keys depend on the failed
  * run (`last_run_at`) and error — never on `updated_at` or a transition counter.
  */
@@ -902,28 +882,12 @@ function buildCandidates(args: {
   return out;
 }
 
-/** Count thread-derived items in `today.needs_you` from the already-built thread and ask lists. */
-function countThreadNeeds(threads: readonly ThreadView[], openAsks: readonly OpenAsk[], nowMs: number): number {
-  const active = threads.filter((t) => !t.archived);
-  const asked = new Set(openAsks.map((a) => a.thread_id));
-  const day = 24 * 3600_000;
-  let replies = 0;
-  let waiting = 0;
-  let failures = 0;
-  for (const t of active) {
-    if (t.state === "waiting") waiting++;
-    if (t.state === "failed" && nowMs - Date.parse(t.updated_at) < day) failures++;
-    if (t.unread && t.origin !== "trigger" && t.state !== "failed" && !asked.has(t.id)) replies++;
-  }
-  return openAsks.length + Math.min(10, replies) + waiting + failures;
-}
-
 export type PushManagerOptions = {
   db: DatabaseSync;
   now: () => Date;
   origin: () => string | undefined;
-  today?: (userId: string) => Record<string, unknown>;
-  otherNeedsCount?: (userId: string) => number;
+  counts: (userId: string, threads: readonly ThreadView[], asks: readonly OpenAsk[], nowMs: number) =>
+    { badge: number; summaryCount: number };
   threads: (userId: string) => ThreadView[];
   openAsks: (threads?: readonly ThreadView[]) => OpenAsk[];
   brief?: (userId: string) => (MorningBrief & { isToday: boolean }) | undefined;
@@ -938,8 +902,7 @@ export class PushManager {
   private readonly db: DatabaseSync;
   private readonly now: () => Date;
   private readonly originFn: () => string | undefined;
-  private readonly todayFn?: (userId: string) => Record<string, unknown>;
-  private readonly otherNeedsCountFn?: (userId: string) => number;
+  private readonly countsFn: PushManagerOptions["counts"];
   private readonly threadsFn: (userId: string) => ThreadView[];
   private readonly openAsksFn: (threads?: readonly ThreadView[]) => OpenAsk[];
   private readonly briefFn?: PushManagerOptions["brief"];
@@ -964,8 +927,7 @@ export class PushManager {
     this.db = opts.db;
     this.now = opts.now;
     this.originFn = opts.origin;
-    if (opts.today) this.todayFn = opts.today;
-    if (opts.otherNeedsCount) this.otherNeedsCountFn = opts.otherNeedsCount;
+    this.countsFn = opts.counts;
     this.threadsFn = opts.threads;
     this.openAsksFn = opts.openAsks;
     this.briefFn = opts.brief;
@@ -1227,7 +1189,7 @@ export class PushManager {
     const keys = this.getOrCreateVapidKeys();
     const threads = this.threadsFn(userId);
     const openAsks = this.openAsksFn(threads);
-    const badge = this.badgeFor(userId, threads, openAsks, this.now().getTime());
+    const { badge } = this.countsFn(userId, threads, openAsks, this.now().getTime());
     const payload: PushPayload = {
       v: 1,
       kind: "test",
@@ -1418,13 +1380,6 @@ export class PushManager {
       this.threadStateMisses?.add(threadId);
       return undefined;
     }
-  }
-
-  private badgeFor(userId: string, threads: readonly ThreadView[], openAsks: readonly OpenAsk[], nowMs: number): number {
-    if (this.otherNeedsCountFn) {
-      return countThreadNeeds(threads, openAsks, nowMs) + this.otherNeedsCountFn(userId);
-    }
-    return this.todayFn ? countNeeds(this.todayFn(userId)) : countThreadNeeds(threads, openAsks, nowMs);
   }
 
   private candidatesFor(userId: string, nowMs: number): CandidateItem[] {
@@ -1660,7 +1615,7 @@ export class PushManager {
           continue;
         }
 
-        const badge = this.badgeFor(userId, threads, openAsks, nowMs);
+        const { badge, summaryCount } = this.countsFn(userId, threads, openAsks, nowMs);
 
         // If a quiet window just ended, send at most one summary notification when anything waits.
         const brief = prefs.brief ? this.briefFn?.(userId) : undefined;
@@ -1679,7 +1634,7 @@ export class PushManager {
             && !this.isTold(userId, summaryKey)
             && await this.deliverBrief(userId, subs, brief, badge, keys, avail.origin, burstFailedDevices, summaryKey);
           if (this.stopped) return;
-          if (briefTookSummary || this.isTold(userId, summaryKey) || badge === 0) {
+          if (briefTookSummary || this.isTold(userId, summaryKey) || summaryCount === 0) {
             this.clearQuietPending(userId);
             this.markTold(userId, summaryKey, nowIso);
             this.clearRetry(userId, summaryKey);
@@ -1693,7 +1648,7 @@ export class PushManager {
               const summaryPayload: PushPayload = {
                 v: 1,
                 kind: "summary",
-                title: badge === 1 ? "1 thing needs you" : `${badge} things need you`,
+                title: summaryCount === 1 ? "1 update in Peers" : `${summaryCount} updates in Peers`,
                 body: "Open Peers to catch up.",
                 url: "/#/today",
                 tag: "peers-quiet-summary",
