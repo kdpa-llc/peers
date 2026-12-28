@@ -74,7 +74,7 @@
     "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {
-    "@napi-rs/canvas": "1.1.0",
+    "@napi-rs/canvas": "1.2.1",
     "@types/node": "^22.20.3",
     "esbuild": "0.28.2",
     "typescript": "^5.9.3"
